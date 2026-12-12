@@ -3,6 +3,8 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { StickerFormatType } = require('discord.js');
+const { MessageFlags } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const {
@@ -12,8 +14,11 @@ const {
   handlePanelEditorCommand,
   handlePanelEditorModal,
   handlePanelEditorSelect,
+  panelDefinitions,
+  renderPanelEmbed,
 } = require('../src/commands/panelEditor');
 const { setConfigValue } = require('../src/utils/discord');
+const { issueTicket } = require('../src/commands/tickets');
 
 const managerId = '1666064708795306156';
 const managerRoleId = '1556064708795306157';
@@ -68,6 +73,8 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   const env = setup(t);
   const opened = await handlePanelEditorCommand({ ...managerInteraction(env), commandName: 'panel-editor' }, { db: env.db });
   assert.equal(opened.components[0].components[0].data.custom_id, 'gv:panel_editor:select');
+  const editorKeys = opened.components[0].components[0].options.map((option) => option.data.value);
+  assert.ok(['economy_games', 'economy_game_result', 'ticket_citation', 'police_dashboard'].every((key) => editorKeys.includes(key)));
 
   const preview = await handlePanelEditorSelect(managerInteraction(env, {
     customId: 'gv:panel_editor:select',
@@ -137,9 +144,12 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(saved.buttonLabels[0].label, 'Open wallet');
   assert.equal(env.sends.length, 2);
   assert.equal(env.sends[0].embeds[0].data.image.url, 'https://example.com/gv-header.png');
-  assert.equal(env.sends[1].embeds[0].data.title, 'GV GR • Community Economy');
-  assert.match(env.sends[1].embeds[0].data.fields[0].name, /COMMUNITY SERVICES/);
-  assert.ok(env.sends[1].components.flatMap((row) => row.components).some((button) => button.data.custom_id === 'gv:economy:wallet'));
+  assert.equal(env.sends[1].flags, MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(env.sends[1].components[0].toJSON()), /GV GR • Community Economy/);
+  assert.match(JSON.stringify(env.sends[1].components[0].toJSON()), /COMMUNITY SERVICES/);
+  assert.ok(env.sends[1].components[0].components
+    .flatMap((component) => component.components ?? [])
+    .some((button) => button.data?.custom_id === 'gv:economy:wallet'));
   assert.equal(env.deleted.length, 1);
 
   const secondPreview = await handlePanelEditorSelect(managerInteraction(env, {
@@ -174,6 +184,163 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(getPanelEditorConfig(env.db, 'economy').headerImageUrl, '');
   assert.equal(getPanelEditorConfig(env.db, 'economy').headerMessageId, null);
   assert.equal(env.deleted.length, 2);
+});
+
+test('panel editor turns available server sticker IDs into panel images and rejects Lottie stickers', async (t) => {
+  const env = setup(t);
+  const panelPreview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const imageButtonId = panelPreview.components[0].components[2].data.custom_id;
+  const imageModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: imageButtonId,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  const stickerId = '123456789012345678';
+  const stickerUrl = `https://cdn.discordapp.com/stickers/${stickerId}.png`;
+  const submitSticker = (format) => managerInteraction(env, {
+    guild: {
+      ...env.guild,
+      stickers: {
+        fetch: async (id) => {
+          assert.equal(id, stickerId);
+          return { available: true, format, url: stickerUrl };
+        },
+      },
+    },
+    customId: imageModal.data.custom_id,
+    fields: { getTextInputValue: () => stickerId },
+  });
+
+  const lottieResponse = await handlePanelEditorModal(submitSticker(StickerFormatType.Lottie), { db: env.db });
+  assert.match(lottieResponse.content, /PNG, APNG, or GIF/i);
+
+  const stickerPreview = await handlePanelEditorModal(submitSticker(StickerFormatType.APNG), { db: env.db });
+  assert.equal(stickerPreview.embeds[0].data.image.url, stickerUrl);
+  const saved = await handlePanelEditorButton(managerInteraction(env, {
+    customId: stickerPreview.components[1].components[0].data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(saved.content, /customization saved/i);
+  assert.equal(getPanelEditorConfig(env.db, 'economy').headerImageUrl, stickerUrl);
+  assert.equal(env.sends[0].embeds[0].data.image.url, stickerUrl);
+});
+
+test('panel editor exposes editable arcade and game-result templates while citation facts remain separate', (t) => {
+  const env = setup(t);
+  for (const key of ['economy_games', 'economy_game_result', 'ticket_citation']) {
+    assert.ok(panelDefinitions[key], `Missing panel editor template: ${key}`);
+  }
+
+  const arcade = renderPanelEmbed(env.db, 'economy_games', { max_bet: '$12,000 Dollars' });
+  assert.match(arcade.data.description, /\$12,000 Dollars/);
+
+  const gameResult = renderPanelEmbed(env.db, 'economy_game_result', {
+    game_name: 'Blackjack',
+    player_id: managerId,
+    result: 'won a Blackjack hand.',
+    wager: '$50 Dollars',
+    payout: '$100 Dollars',
+  });
+  assert.match(gameResult.data.title, /Blackjack Result/);
+  assert.match(gameResult.data.description, /won a Blackjack hand/);
+  assert.match(gameResult.data.description, /\$100 Dollars/);
+
+  const citation = renderPanelEmbed(env.db, 'ticket_citation', {
+    ticket_id: 1234,
+    status: 'OPEN',
+    member: '<@driver>',
+    officer: '<@officer>',
+    fine: '$250',
+    reason: 'Speeding',
+    deadline: 'in 48 hours',
+  });
+  assert.match(citation.data.title, /#1234/);
+  assert.match(citation.data.description, /<@driver>/);
+  assert.doesNotMatch(citation.data.description, /Speeding|in 48 hours|Officer/);
+});
+
+test('citation editor changes only display text and refreshes saved public ticket panels', async (t) => {
+  const env = setup(t);
+  const ticket = issueTicket(env.db, {
+    guildId: config.SERVER_ID,
+    userId: 'citation-driver',
+    issuerId: managerId,
+    reason: 'Speeding',
+    fineAmount: 250,
+  });
+  env.db.prepare('UPDATE tickets SET public_channel_id = ?, public_message_id = ? WHERE ticket_id = ?')
+    .run(channelId, oldMessageId, ticket.ticket_id);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['ticket_citation'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const textButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:text:'));
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: textButton.data.custom_id,
+    showModal: async (value) => value,
+  }), { db: env.db });
+  assert.deepEqual(modal.components.map((row) => row.components[0].data.custom_id), ['title', 'description', 'footer']);
+  const updatedPreview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      title: 'GV GR Ticket #{{ticket_id}}',
+      description: 'Please review this citation.',
+      footer: 'Questions? Use Contact Officer.',
+    }[key]) },
+  }), { db: env.db });
+  assert.match(updatedPreview.embeds[0].data.description, /Example citation reason/);
+  assert.match(updatedPreview.embeds[0].data.description, /Payment deadline/);
+  const saveButton = updatedPreview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'));
+  const saved = await handlePanelEditorButton(managerInteraction(env, {
+    customId: saveButton.data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(saved.content, /1\)/);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Please review this citation/);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Payment deadline/);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Speeding/);
+  assert.equal(env.edits[0].flags, MessageFlags.IsComponentsV2);
+  assert.equal(getPanelEditorConfig(env.db, 'ticket_citation').title, 'GV GR Ticket #{{ticket_id}}');
+});
+
+test('police dashboard can be edited in Panel Editor and its public message is refreshed', async (t) => {
+  const env = setup(t);
+  setConfigValue(env.db, 'POLICE_DASHBOARD_PANEL_CHANNEL_ID', channelId);
+  setConfigValue(env.db, 'POLICE_DASHBOARD_PANEL_MESSAGE_ID', oldMessageId);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['police_dashboard'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const textButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:text:'));
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: textButton.data.custom_id,
+    showModal: async (value) => value,
+  }), { db: env.db });
+  const textPreview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      title: 'GV GR Public Police Panel',
+      description: 'Public overview with private officer actions.',
+      footer: 'GV GR Police',
+    }[key]) },
+  }), { db: env.db });
+  const saveButton = textPreview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'));
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: saveButton.data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.equal(env.edits[0].flags, MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /GV GR Public Police Panel/);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /private officer actions/);
 });
 
 test('panel editor refreshes the existing Vehicle Registration panel without changing its button IDs', async (t) => {
@@ -214,7 +381,7 @@ test('panel editor refreshes the existing Vehicle Registration panel without cha
   ]);
 });
 
-test('Town Jobs editor customizes all visible text, sections, button labels and emojis, color, and footer across restarts', async (t) => {
+test('Town Jobs editor only changes display text and its in-panel top image', async (t) => {
   const env = setup(t);
   const roleId = '1666064708795306151';
   setConfigValue(env.db, 'TOWN_JOBS_PANEL_CHANNEL_ID', channelId);
@@ -227,6 +394,10 @@ test('Town Jobs editor customizes all visible text, sections, button labels and 
   let preview = await handlePanelEditorSelect(managerInteraction(env, {
     customId: 'gv:panel_editor:select', values: ['townjobs'], update: async (payload) => payload,
   }), { db: env.db });
+  assert.match(getPanelEditorConfig(env.db, 'townjobs').headerImageUrl, /placehold\.co/);
+  assert.deepEqual(preview.components.flatMap((row) => row.components).map((button) => button.data.custom_id.split(':')[2]), [
+    'text', 'image', 'save', 'cancel',
+  ]);
   const textModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: preview.components[0].components[0].data.custom_id, showModal: async (modal) => modal,
   }), { db: env.db });
@@ -235,26 +406,15 @@ test('Town Jobs editor customizes all visible text, sections, button labels and 
     fields: { getTextInputValue: (key) => ({
       title: 'Greenville Careers',
       description: 'Select a civilian career and read its task before joining.',
-      footer: 'Questions? Contact Town Services.',
-      author: 'Greenville Town Services',
-      buttons: 'Join Mechanic|🔧',
     }[key]) },
   }), { db: env.db });
 
-  const sectionsModal = await handlePanelEditorButton(managerInteraction(env, {
-    customId: preview.components[0].components[4].data.custom_id, showModal: async (modal) => modal,
-  }), { db: env.db });
-  preview = await handlePanelEditorModal(managerInteraction(env, {
-    customId: sectionsModal.data.custom_id,
-    fields: { getTextInputValue: () => '1|Vehicle Service|Repair eligible civilian vehicles around Greenville.' },
-  }), { db: env.db });
-
-  const colorModal = await handlePanelEditorButton(managerInteraction(env, {
+  const imageModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: preview.components[0].components[1].data.custom_id, showModal: async (modal) => modal,
   }), { db: env.db });
   preview = await handlePanelEditorModal(managerInteraction(env, {
-    customId: colorModal.data.custom_id,
-    fields: { getTextInputValue: () => '#21A67A' },
+    customId: imageModal.data.custom_id,
+    fields: { getTextInputValue: () => 'https://example.com/town-jobs.png' },
   }), { db: env.db });
 
   const saved = await handlePanelEditorButton(managerInteraction(env, {
@@ -263,25 +423,18 @@ test('Town Jobs editor customizes all visible text, sections, button labels and 
   assert.match(saved.content, /customization saved/);
   assert.equal(env.edits.length, 1);
   const rendered = env.edits[0];
-  assert.equal(rendered.embeds[0].data.title, 'Greenville Careers');
-  assert.equal(rendered.embeds[0].data.description, 'Select a civilian career and read its task before joining.');
-  assert.equal(rendered.embeds[0].data.color, 0x21a67a);
-  assert.equal(rendered.embeds[0].data.author.name, 'Greenville Town Services');
-  assert.equal(rendered.embeds[0].data.footer.text, 'Questions? Contact Town Services.');
-  assert.equal(rendered.embeds[0].data.fields[0].name, 'Vehicle Service');
-  assert.match(rendered.embeds[0].data.fields[0].value, /Repair eligible civilian vehicles around Greenville/);
-  assert.equal(rendered.components[0].components[0].data.label, 'Join Mechanic');
-  assert.equal(rendered.components[0].components[0].data.emoji.name, '🔧');
-  assert.equal(JSON.stringify(rendered.embeds[0].data).includes(roleId), false);
+  assert.equal(rendered.flags, 32768);
+  assert.deepEqual(rendered.embeds, []);
+  const container = rendered.components[0].toJSON();
+  assert.equal(container.components[0].items[0].media.url, 'https://example.com/town-jobs.png');
+  const display = container.components.filter((component) => component.type === 10).map((component) => component.content).join('\n');
+  assert.match(display, /Greenville Careers/);
+  assert.match(display, /Select a civilian career/);
+  assert.equal(JSON.stringify(container).includes(roleId), false);
+  assert.deepEqual(container.components.filter((component) => component.type === 1).flatMap((row) => row.components).map((button) => button.label), ['Mechanic']);
 
   env.reopen();
-  const { getTownJobsSettings, makeJobComponents, makeJobEmbed } = require('../src/commands/townJobs');
   const persistedSettings = getPanelEditorConfig(env.db, 'townjobs');
   assert.equal(persistedSettings.title, 'Greenville Careers');
-  assert.equal(persistedSettings.colorHex, '#21A67A');
-  const restored = applyPanelCustomization(env.db, 'townjobs', makeJobEmbed(getTownJobsSettings(env.db)), makeJobComponents(getTownJobsSettings(env.db).options));
-  assert.equal(restored.embed.data.title, 'Greenville Careers');
-  assert.equal(restored.embed.data.footer.text, 'Questions? Contact Town Services.');
-  assert.equal(restored.components[0].components[0].data.emoji.name, '🔧');
-  assert.equal(JSON.stringify(restored.embed.data).includes(roleId), false);
+  assert.equal(persistedSettings.headerImageUrl, 'https://example.com/town-jobs.png');
 });

@@ -6,7 +6,7 @@ const test = require('node:test');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { setConfigValue } = require('../src/utils/discord');
-const { buildWelcomeComponents, buildWelcomeEmbed, welcomeNewMember } = require('../src/events/memberJoin');
+const { buildWelcomeEmbed, welcomeNewMember } = require('../src/events/memberJoin');
 
 const welcomeId = '1666064708795306156';
 const howToJoinId = '1666064708795306157';
@@ -22,13 +22,20 @@ function makeTempDatabase(t) {
   return db;
 }
 
-test('welcome embed uses the new member avatar thumbnail and links to configured channels', async (t) => {
+test('welcome embed preserves the avatar while panel editor customizes buttons linked to configured channels', async (t) => {
   const db = makeTempDatabase(t);
   for (const [key, value] of [
     ['WELCOME_CHANNEL_ID', welcomeId],
     ['HOW_TO_JOIN_CHANNEL_ID', howToJoinId],
     ['SERVER_RULES_CHANNEL_ID', rulesId],
   ]) setConfigValue(db, key, value);
+  db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, button_labels_json, updated_by, updated_at)
+    VALUES ('welcome', ?, 'manager-id', ?)
+  `).run(JSON.stringify([
+    { label: 'Start Here', emoji: '🚀' },
+    { label: 'Community Rules', emoji: '🛡️' },
+  ]), new Date().toISOString());
 
   const avatarUrl = 'https://cdn.discordapp.com/avatars/player/avatar.png';
   const guild = {
@@ -63,15 +70,16 @@ test('welcome embed uses the new member avatar thumbnail and links to configured
   assert.equal(embed.thumbnail.url, avatarUrl);
   assert.notEqual(embed.thumbnail.url, guild.iconURL());
 
-  const buttonRows = buildWelcomeComponents(guild.id, howToJoinId, rulesId);
-  assert.deepEqual(buttonRows[0].components.map((button) => button.data.label), ['How to Join', 'Server Rules']);
-  assert.deepEqual(buttonRows[0].components.map((button) => button.data.url), [
+  const customizedButtons = (await welcomeNewMember(member, db, client)).components[0].components;
+  assert.deepEqual(customizedButtons.map((button) => button.data.label), ['Start Here', 'Community Rules']);
+  assert.deepEqual(customizedButtons.map((button) => button.data.emoji.name), ['🚀', '🛡️']);
+  assert.deepEqual(customizedButtons.map((button) => button.data.url), [
     `https://discord.com/channels/${guild.id}/${howToJoinId}`,
     `https://discord.com/channels/${guild.id}/${rulesId}`,
   ]);
 
-  await welcomeNewMember(member, db, client);
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].allowedMentions, { users: [member.id] });
   assert.equal(sent[0].embeds[0].data.thumbnail.url, avatarUrl);
+  assert.deepEqual(sent[0].components[0].components.map((button) => button.data.label), ['Start Here', 'Community Rules']);
 });

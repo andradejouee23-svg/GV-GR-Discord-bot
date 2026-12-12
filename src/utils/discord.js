@@ -18,8 +18,8 @@ function setConfigValue(db, key, value) {
 }
 
 function getRoleIds(db, group) {
-  const keys = { staff: 'STAFF_ROLE_IDS', management: 'MANAGEMENT_ROLE_IDS', owners: 'OWNER_ROLE_IDS' };
-  const settingKeys = { staff: 'role_staff', management: 'role_management', owners: 'role_owners' };
+  const keys = { staff: 'STAFF_ROLE_IDS', police: 'POLICE_ROLE_IDS', management: 'MANAGEMENT_ROLE_IDS', owners: 'OWNER_ROLE_IDS' };
+  const settingKeys = { staff: 'role_staff', police: 'role_police', management: 'role_management', owners: 'role_owners' };
   return getConfigValue(db, settingKeys[group]) ?? getConfigValue(db, keys[group]) ?? [];
 }
 

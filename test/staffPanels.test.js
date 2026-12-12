@@ -49,6 +49,32 @@ test('staff, management, and Owner access remain distinct', (t) => {
   assert.equal(canRefreshStaffPanel(manager, guild, db), true);
 });
 
+test('blacklist commands are retired while existing blacklist records and appeals remain stored', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-legacy-blacklist-'));
+  const filename = path.join(directory, 'test.sqlite');
+  let db = createDatabase(filename);
+  t.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  assert.equal(commands.some((command) => command.name === 'blacklist'), false);
+  db.prepare(`
+    INSERT INTO blacklist_records (record_id, roblox_username, discord_username, reason, created_by, created_at, updated_at)
+    VALUES ('legacy-record', 'LegacyPlayer', 'LegacyDiscord', 'Historical note', 'legacy-staff', '2025-01-01', '2025-01-01')
+  `).run();
+  db.prepare(`
+    INSERT INTO blacklist_appeals (
+      appeal_id, record_id, applicant_id, roblox_username, discord_username,
+      reconsideration_reason, incident_explanation, return_reason, submitted_at
+    ) VALUES ('legacy-appeal', 'legacy-record', 'legacy-player', 'LegacyPlayer', 'LegacyDiscord',
+      'Historical appeal', 'Historical incident', 'Historical return', '2025-01-02')
+  `).run();
+  db.close();
+  db = createDatabase(filename);
+  assert.equal(db.prepare('SELECT status FROM blacklist_records WHERE record_id = ?').get('legacy-record').status, 'active');
+  assert.equal(db.prepare('SELECT status FROM blacklist_appeals WHERE appeal_id = ?').get('legacy-appeal').status, 'pending');
+});
+
 test('Temporary Admin is no longer registered and staff can check out without a form', async (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-staff-checkout-'));
   const db = createDatabase(path.join(directory, 'test.sqlite'));
@@ -201,6 +227,10 @@ test('management and Owner dashboard buttons work; Owner toggles user-only delet
   }, { db });
   assert.ok(managementPanel.components.flatMap((row) => row.components).some((button) => button.data.custom_id === 'mgmt:economy'));
   assert.ok(managementPanel.components.flatMap((row) => row.components).some((button) => button.data.custom_id === 'mgmt:forms' && button.data.label === 'Forms'));
+  const managementControls = managementPanel.components.flatMap((row) => row.components).map((button) => button.data.custom_id);
+  for (const control of ['mgmt:townjobs', 'mgmt:universal_forms', 'mgmt:panel_editor', 'mgmt:applications', 'mgmt:police_dashboard']) {
+    assert.ok(managementControls.includes(control), `Missing management navigation control: ${control}`);
+  }
   const formsPanel = await handleManagementButton(createInteraction('mgmt:forms', manager), { db });
   assert.equal(formsPanel.ephemeral, true);
   assert.equal(formsPanel.components[0].components[0].toJSON().custom_id, 'mgmt:forms:select');

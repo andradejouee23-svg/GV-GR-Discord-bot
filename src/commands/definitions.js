@@ -2,8 +2,9 @@ const {
   ChannelType,
   SlashCommandBuilder,
 } = require('discord.js');
+const { applicationCommands } = require('./applications');
 
-const commands = [
+const commandBuilders = [
   new SlashCommandBuilder()
     .setName('staff-panel')
     .setDescription('Post or refresh the GV GR staff duty panel.'),
@@ -18,24 +19,23 @@ const commands = [
     .addIntegerOption((option) => option.setName('amount').setDescription('Number of recent messages to inspect').setRequired(true).setMinValue(1).setMaxValue(100)),
   new SlashCommandBuilder()
     .setName('management-dashboard')
-    .setDescription('Open the private staff management dashboard.'),
+    .setDescription('Open the private staff and system management dashboard.'),
   new SlashCommandBuilder()
     .setName('panel-editor')
-    .setDescription('Customize existing GV GR panels (management).'),
+    .setDescription('Customize existing panels or create custom panels (management).'),
   new SlashCommandBuilder()
     .setName('forms')
-    .setDescription('Manage existing form question labels and placeholder examples (management).')
+    .setDescription('Manage GV GR forms and reusable form workflows (management).')
+    .addSubcommand((subcommand) => subcommand.setName('builder').setDescription('Create reusable forms and link them to Discord buttons.'))
     .addSubcommand((subcommand) => subcommand.setName('list').setDescription('List form questions or inspect one form.')
       .addStringOption((option) => option.setName('form').setDescription('Form to inspect').addChoices(
         { name: 'Player Report', value: 'report' },
-        { name: 'Blacklist Appeal', value: 'blacklist_appeal' },
         { name: 'Vehicle Registration', value: 'vehicle_registration' },
         { name: 'RP Session', value: 'session' },
       )))
     .addSubcommand((subcommand) => subcommand.setName('edit').setDescription('Edit a question label or placeholder example.')
       .addStringOption((option) => option.setName('form').setDescription('Form to edit').setRequired(true).addChoices(
         { name: 'Player Report', value: 'report' },
-        { name: 'Blacklist Appeal', value: 'blacklist_appeal' },
         { name: 'Vehicle Registration', value: 'vehicle_registration' },
         { name: 'RP Session', value: 'session' },
       ))
@@ -65,7 +65,14 @@ const commands = [
       .addStringOption((option) => option.setName('color').setDescription('Embed HEX color, such as #36A765').setMaxLength(7))
       .addStringOption((option) => option.setName('footer').setDescription('Announcement footer text').setMaxLength(200))
       .addStringOption((option) => option.setName('button-label').setDescription('Join button label').setMaxLength(80))
-      .addStringOption((option) => option.setName('button-emoji').setDescription('Join button emoji').setMaxLength(100)))
+      .addStringOption((option) => option.setName('button-emoji').setDescription('Join button emoji').setMaxLength(100))
+      .addStringOption((option) => option.setName('button-url').setDescription('Optional HTTPS link button URL').setMaxLength(512))
+      .addStringOption((option) => option.setName('button-url-label').setDescription('Link button label').setMaxLength(80))
+      .addStringOption((option) => option.setName('button-url-emoji').setDescription('Link button emoji').setMaxLength(100))
+      .addIntegerOption((option) => option.setName('reward-amount').setDescription('Dollars per link reward; default 50, 0 disables it').setMinValue(0).setMaxValue(1_000_000_000))
+      .addBooleanOption((option) => option.setName('remove-button-url').setDescription('Remove the optional link button')))
+    .addSubcommand((subcommand) => subcommand.setName('players').setDescription('Set the displayed in-game player count (management).')
+      .addIntegerOption((option) => option.setName('count').setDescription('Manual count, including unregistered players').setRequired(true).setMinValue(0).setMaxValue(10000)))
     .addSubcommand((subcommand) => subcommand.setName('start').setDescription('Start an RP session.')
       .addUserOption((option) => option.setName('host').setDescription('Staff member hosting the session').setRequired(true)))
     .addSubcommand((subcommand) => subcommand.setName('end').setDescription('End the active RP session.'))
@@ -136,6 +143,7 @@ const commands = [
           { name: 'Vehicle registration panel', value: 'VEHICLE_REGISTRATION_CHANNEL_ID' },
           { name: 'Vehicle application review', value: 'VEHICLE_REVIEW_CHANNEL_ID' },
           { name: 'Approved vehicle media', value: 'VEHICLE_MEDIA_CHANNEL_ID' },
+          { name: 'Public citation tickets', value: 'TICKET_CHANNEL_ID' },
           { name: 'Welcome messages', value: 'WELCOME_CHANNEL_ID' },
           { name: 'How to Join channel', value: 'HOW_TO_JOIN_CHANNEL_ID' },
           { name: 'Server Rules channel', value: 'SERVER_RULES_CHANNEL_ID' },
@@ -145,6 +153,7 @@ const commands = [
       .addStringOption((option) => option.setName('group').setDescription('Role group').setRequired(true)
         .addChoices(
           { name: 'Staff', value: 'staff' },
+          { name: 'Police', value: 'police' },
           { name: 'Management', value: 'management' },
           { name: 'Owners', value: 'owners' },
         ))
@@ -179,29 +188,25 @@ const commands = [
       .addIntegerOption((option) => option.setName('id').setDescription('Application ID').setRequired(true).setMinValue(1))
       .addStringOption((option) => option.setName('expires-at').setDescription('Future ISO date/time; omit to clear').setMaxLength(40))),
   new SlashCommandBuilder()
-    .setName('blacklist')
-    .setDescription('Submit usernames and review the private blacklist list (management).')
-    .addSubcommand((subcommand) => subcommand.setName('panel').setDescription('Post or refresh the blacklist management panel.')
-      .addChannelOption((option) => option.setName('channel').setDescription('Panel channel').addChannelTypes(ChannelType.GuildText)))
-    .addSubcommand((subcommand) => subcommand.setName('configure').setDescription('Set blacklist record and appeal channels (management).')
-      .addChannelOption((option) => option.setName('panel-channel').setDescription('Blacklist management panel').addChannelTypes(ChannelType.GuildText))
-      .addChannelOption((option) => option.setName('record-channel').setDescription('Private admin username submission channel').addChannelTypes(ChannelType.GuildText))
-      .addChannelOption((option) => option.setName('appeal-channel').setDescription('Private appeal review channel').addChannelTypes(ChannelType.GuildText)))
-    .addSubcommand((subcommand) => subcommand.setName('list').setDescription('View active blacklisted Roblox usernames (management).'))
-    .addSubcommand((subcommand) => subcommand.setName('appeal').setDescription('Submit an appeal for a saved blacklist record.'))
-    .addSubcommand((subcommand) => subcommand.setName('respond').setDescription('Respond to a request for more appeal information.')
-      .addStringOption((option) => option.setName('appeal-id').setDescription('Appeal ID').setRequired(true).setMaxLength(32))
-      .addStringOption((option) => option.setName('text').setDescription('Additional explanation or evidence').setRequired(true).setMaxLength(1500)))
-    .addSubcommand((subcommand) => subcommand.setName('search').setDescription('Search saved blacklist records and appeals (management).')
-      .addStringOption((option) => option.setName('query').setDescription('Name, user ID, record/appeal ID, or status').setRequired(true).setMaxLength(100)))
-    .addSubcommand((subcommand) => subcommand.setName('view').setDescription('View a complete blacklist record (management).')
-      .addStringOption((option) => option.setName('id').setDescription('Blacklist record ID').setRequired(true).setMaxLength(32)))
-    .addSubcommand((subcommand) => subcommand.setName('edit').setDescription('Edit a blacklist record with confirmation (management).')
-      .addStringOption((option) => option.setName('id').setDescription('Blacklist record ID').setRequired(true).setMaxLength(32)))
-    .addSubcommand((subcommand) => subcommand.setName('remove').setDescription('Remove an active blacklist record without deleting history (management).')
-      .addStringOption((option) => option.setName('id').setDescription('Blacklist record ID').setRequired(true).setMaxLength(32)))
-    .addSubcommand((subcommand) => subcommand.setName('history').setDescription('View blacklist record edit history (management).')
-      .addStringOption((option) => option.setName('id').setDescription('Blacklist record ID').setRequired(true).setMaxLength(32))),
+    .setName('ticket')
+    .setDescription('Manage traffic citations and fine payments.')
+    .addSubcommand((subcommand) => subcommand.setName('issue').setDescription('Post a public citation with wallet payment controls (police).')
+      .addUserOption((option) => option.setName('member').setDescription('Player receiving the citation').setRequired(true))
+      .addIntegerOption((option) => option.setName('fine').setDescription('Fine in virtual dollars').setRequired(true).setMinValue(1).setMaxValue(1000000000))
+      .addStringOption((option) => option.setName('reason').setDescription('Citation reason').setRequired(true).setMaxLength(500)))
+    .addSubcommand((subcommand) => subcommand.setName('mine').setDescription('View and pay your outstanding citations.'))
+    .addSubcommand((subcommand) => subcommand.setName('pay').setDescription('Pay an outstanding citation from your wallet.')
+      .addIntegerOption((option) => option.setName('ticket-id').setDescription('Ticket number').setRequired(true).setMinValue(1)))
+    .addSubcommand((subcommand) => subcommand.setName('list').setDescription('View recent open citations (police).'))
+    .addSubcommand((subcommand) => subcommand.setName('cancel').setDescription('Void an unpaid citation (police).')
+      .addIntegerOption((option) => option.setName('ticket-id').setDescription('Ticket number').setRequired(true).setMinValue(1))
+      .addStringOption((option) => option.setName('reason').setDescription('Reason for voiding').setRequired(true).setMaxLength(500)))
+    .addSubcommand((subcommand) => subcommand.setName('delete').setDescription('Delete a paid or void citation (police).')
+      .addIntegerOption((option) => option.setName('ticket-id').setDescription('Ticket number').setRequired(true).setMinValue(1))),
+  new SlashCommandBuilder()
+    .setName('police-dashboard')
+    .setDescription('Post or refresh the public Police Dashboard (police).')
+    .addChannelOption((option) => option.setName('channel').setDescription('Public panel channel; defaults to this channel').addChannelTypes(ChannelType.GuildText)),
   new SlashCommandBuilder()
     .setName('townjobs')
     .setDescription('Configure the GV GR Town Jobs role panel.')
@@ -257,6 +262,7 @@ const commands = [
     .addSubcommand((subcommand) => subcommand.setName('configure').setDescription('Configure economy rewards, drops, and colors (management).')
       .addChannelOption((option) => option.setName('channel').setDescription('Economy panel channel'))
       .addChannelOption((option) => option.setName('drop-channel').setDescription('Automatic cash drop channel'))
+      .addChannelOption((option) => option.setName('victory-channel').setDescription('Public channel for player-shared game results'))
       .addIntegerOption((option) => option.setName('minimum-reward').setDescription('Minimum Work reward').setMinValue(1).setMaxValue(1000000))
       .addIntegerOption((option) => option.setName('maximum-reward').setDescription('Maximum Work reward').setMinValue(1).setMaxValue(1000000))
       .addIntegerOption((option) => option.setName('cooldown-minutes').setDescription('Work cooldown in minutes').setMinValue(1).setMaxValue(10080))
@@ -324,7 +330,10 @@ const commands = [
     .addSubcommand((subcommand) => subcommand.setName('item-toggle').setDescription('Enable or disable a shop item (management).')
       .addStringOption((option) => option.setName('item-id').setDescription('Item ID').setRequired(true))
       .addBooleanOption((option) => option.setName('enabled').setDescription('Enable item for purchase').setRequired(true)))
-    .addSubcommand((subcommand) => subcommand.setName('manage').setDescription('View economy management controls and shop inventory (management).'))
+    .addSubcommand((subcommand) => subcommand.setName('manage').setDescription('View economy management controls and shop inventory (management).')),
+  new SlashCommandBuilder()
+    .setName('game')
+    .setDescription('Play GV GR economy games.')
     .addSubcommand((subcommand) => subcommand.setName('blackjack').setDescription('Play blackjack for dollars.')
       .addIntegerOption((option) => option.setName('bet').setDescription('Wager from your wallet').setRequired(true).setMinValue(1).setMaxValue(1000000000)))
     .addSubcommand((subcommand) => subcommand.setName('coinflip').setDescription('Bet dollars on heads or tails.')
@@ -367,6 +376,31 @@ const commands = [
     .addSubcommand((subcommand) => subcommand.setName('resume').setDescription('Resume salaries with a fresh 30-minute schedule.'))
     .addSubcommand((subcommand) => subcommand.setName('history').setDescription('View recent salary payments.')
       .addRoleOption((option) => option.setName('role').setDescription('Filter by Town Job role'))),
+];
+
+const managementCommands = new Set([
+  'staff-panel',
+  'clear-bot-messages',
+  'management-dashboard',
+  'panel-editor',
+  'forms',
+  'owner-dashboard',
+  'staffwarn',
+  'staffnotes',
+  'staffhistory',
+  'staffannounce',
+  'mod',
+  'staffconfig',
+  'police-dashboard',
+  'townjobs',
+  'salary',
+]);
+const commands = [
+  ...commandBuilders.filter((command) => !managementCommands.has(command.name)),
+  ...commandBuilders.filter((command) => managementCommands.has(command.name)),
 ].map((command) => command.toJSON());
+
+commands.push(applicationCommands);
+commands.sort((left, right) => Number(managementCommands.has(left.name)) - Number(managementCommands.has(right.name)));
 
 module.exports = { commands };

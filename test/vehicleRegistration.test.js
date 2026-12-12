@@ -339,9 +339,11 @@ test('Staff Panel vehicle management selects members and safely manages their re
   let picker;
   const dashboard = await handleManagementButton(managerInteraction(env, {
     customId: 'mgmt:vehicles',
-    update: async (payload) => { picker = payload; return payload; },
+    reply: async (payload) => { picker = payload; return payload; },
+    update: async () => { throw new Error('Member vehicle lookup must not edit the shared staff panel.'); },
   }), { db });
   assert.equal(picker.components[0].components[0].data.custom_id, 'mgmt:vehicle:member');
+  assert.equal(picker.ephemeral, true);
   assert.equal(dashboard.components[0].components[0].data.type, 5);
 
   let listed;

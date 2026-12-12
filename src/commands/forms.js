@@ -1,5 +1,7 @@
 const {
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ModalBuilder,
   StringSelectMenuBuilder,
   TextInputBuilder,
@@ -8,6 +10,7 @@ const {
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, makeEmbed, setConfigValue } = require('../utils/discord');
+const { formDashboardPayload } = require('./universalForms');
 
 const formCatalog = {
   report: {
@@ -17,13 +20,6 @@ const formCatalog = {
       reason: { label: 'Reason for the report', placeholder: 'Example: harassment or exploiting.' },
       description: { label: 'What happened?', placeholder: 'Describe what happened and when.' },
       evidence: { label: 'Evidence link (optional)', placeholder: 'Link a screenshot, clip, or other evidence.' },
-    },
-  },
-  blacklist_appeal: {
-    label: 'Blacklist Appeal',
-    questions: {
-      roblox_name: { label: 'Roblox Username', placeholder: 'Enter your exact Roblox username.' },
-      reconsideration: { label: 'Reason for appealing', placeholder: 'Explain why management should reconsider.' },
     },
   },
   vehicle_registration: {
@@ -65,7 +61,12 @@ function formsDashboardPayload(db) {
     components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId('mgmt:forms:select')
       .setPlaceholder('Choose a form')
-      .addOptions(Object.entries(formCatalog).map(([value, form]) => ({ label: form.label, value }))))],
+      .addOptions(Object.entries(formCatalog).map(([value, form]) => ({ label: form.label, value })))),
+    new ActionRowBuilder().addComponents(new ButtonBuilder()
+      .setCustomId('mgmt:uf:dashboard')
+      .setLabel('Open Universal Form Builder')
+      .setEmoji('🧩')
+      .setStyle(ButtonStyle.Primary))],
   };
 }
 
@@ -114,6 +115,9 @@ async function handleFormsCommand(interaction, ctx) {
   if (interaction.commandName !== 'forms') return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const action = interaction.options.getSubcommand();
+  if (action === 'builder') {
+    return interaction.reply({ ...formDashboardPayload(ctx.db, interaction.guildId), ephemeral: true });
+  }
   if (action === 'list') {
     const formKey = interaction.options.getString('form');
     if (formKey) {

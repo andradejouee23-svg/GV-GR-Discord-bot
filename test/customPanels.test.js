@@ -1,0 +1,260 @@
+const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync } = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { createDatabase } = require('../src/database');
+const {
+  handleCustomPanelButton,
+  handleCustomPanelChannelSelect,
+  handleCustomPanelModal,
+  handleCustomPanelSelect,
+  panelPreviewPayload,
+  parsePanelButtons,
+} = require('../src/commands/customPanels');
+const { addOrUpdateQuestion, createUniversalForm, setFormEnabled } = require('../src/commands/universalForms');
+const { setConfigValue } = require('../src/utils/discord');
+
+const guildId = '1551269087492047058';
+const managerId = '1666064708795306156';
+const managerRoleId = '1666064708795306158';
+const oldChannelId = '1666064708795306159';
+const newChannelId = '1666064708795306160';
+
+function openStore(t) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-custom-panels-'));
+  const db = createDatabase(path.join(directory, 'panels.sqlite'));
+  t.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return db;
+}
+
+function managerGuild() {
+  return {
+    members: {
+      fetch: async (userId) => ({
+        id: userId,
+        roles: { cache: new Map(userId === managerId ? [[managerRoleId, {}]] : []) },
+      }),
+    },
+  };
+}
+
+function insertPanel(db, { panelId, channelId = null, messageId = null }) {
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO custom_panels
+      (panel_id, guild_id, name, title, description, color_hex, footer_text, channel_id, message_id, created_by, created_at, updated_at)
+    VALUES (?, ?, 'Test panel', 'Panel title', '', '#4388D1', '', ?, ?, ?, ?, ?)
+  `).run(panelId, guildId, channelId, messageId, managerId, now, now);
+}
+
+function managerInteraction(customId, db, client) {
+  return {
+    customId,
+    guildId,
+    guild: { ...managerGuild(), members: { ...managerGuild().members, me: {} } },
+    user: { id: managerId },
+    client,
+    values: [newChannelId],
+    update: async (payload) => payload,
+    reply: async (payload) => payload,
+  };
+}
+
+test('management can create and edit a custom panel and save validated buttons', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const client = {};
+  const create = managerInteraction('gv:custom_panel:create', db, client);
+  create.showModal = async (modal) => modal;
+  assert.equal((await handleCustomPanelButton(create, { db })).toJSON().custom_id, 'gv:custom_panel:modal:create');
+
+  const createValues = {
+    name: 'Community panel',
+    title: '',
+    description: 'Useful player tools.',
+    color: '#4388D1',
+    footer: '',
+  };
+  await handleCustomPanelModal({
+    ...managerInteraction('gv:custom_panel:modal:create', db, client),
+    fields: { getTextInputValue: (key) => createValues[key] },
+  }, { db });
+  const panel = db.prepare('SELECT * FROM custom_panels WHERE guild_id = ?').get(guildId);
+  assert.equal(panel.name, 'Community panel');
+  assert.equal(panel.title, '');
+
+  const edit = managerInteraction(`gv:custom_panel:edit:${panel.panel_id}`, db, client);
+  edit.showModal = async (modal) => modal;
+  assert.equal((await handleCustomPanelButton(edit, { db })).toJSON().custom_id, `gv:custom_panel:modal:edit:${panel.panel_id}`);
+  const editValues = { name: 'Player panel', title: 'Player tools', description: '', color: '22AA44', footer: '' };
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:edit:${panel.panel_id}`, db, client),
+    fields: { getTextInputValue: (key) => editValues[key] },
+  }, { db });
+  assert.equal(db.prepare('SELECT name, title FROM custom_panels WHERE panel_id = ?').get(panel.panel_id).title, 'Player tools');
+
+  const buttonEdit = managerInteraction(`gv:custom_panel:buttons:${panel.panel_id}`, db, client);
+  buttonEdit.showModal = async (modal) => modal;
+  assert.equal((await handleCustomPanelButton(buttonEdit, { db })).toJSON().custom_id, `gv:custom_panel:modal:buttons:${panel.panel_id}`);
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
+    fields: { getTextInputValue: () => 'Wallet||secondary|wallet\nShop||secondary|shop' },
+  }, { db });
+  const originalButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panel.panel_id);
+  assert.equal(originalButtons.length, 2);
+
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
+    fields: { getTextInputValue: () => 'Shop||secondary|shop\nWallet||secondary|wallet' },
+  }, { db });
+  const reorderedButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panel.panel_id);
+  assert.deepEqual(reorderedButtons, [
+    { button_id: originalButtons[1].button_id, label: 'Shop' },
+    { button_id: originalButtons[0].button_id, label: 'Wallet' },
+  ]);
+
+  const versions = await handleCustomPanelButton(managerInteraction(`gv:custom_panel:versions:${panel.panel_id}`, db, client), { db });
+  assert.equal(versions.components[0].components[0].data.custom_id, `gv:custom_panel:version_select:${panel.panel_id}`);
+  const originalVersion = db.prepare('SELECT version_id, snapshot_json FROM custom_panel_versions WHERE panel_id = ?')
+    .all(panel.panel_id)
+    .find((version) => {
+      const snapshot = JSON.parse(version.snapshot_json);
+      return snapshot.panel.title === 'Player tools'
+        && snapshot.buttons.map((button) => button.label).join(',') === 'Wallet,Shop';
+    });
+  assert.ok(originalVersion);
+  const preview = await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:version_select:${panel.panel_id}`, db, client),
+    values: [originalVersion.version_id],
+  }, { db });
+  assert.equal(preview.components[0].components[0].data.custom_id,
+    `gv:custom_panel:restore:${panel.panel_id}:${originalVersion.version_id}`);
+  await handleCustomPanelButton(managerInteraction(
+    `gv:custom_panel:restore:${panel.panel_id}:${originalVersion.version_id}`, db, client,
+  ), { db });
+  const restoredPanel = db.prepare('SELECT title FROM custom_panels WHERE panel_id = ?').get(panel.panel_id);
+  const restoredButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panel.panel_id);
+  assert.equal(restoredPanel.title, 'Player tools');
+  assert.deepEqual(restoredButtons, originalButtons);
+
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
+    fields: { getTextInputValue: () => 'Website|🌐|primary|link:https://example.com/rules' },
+  }, { db });
+  const linkPreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panel.panel_id));
+  assert.equal(linkPreview.components[0].components[0].toJSON().style, 5);
+  assert.equal(linkPreview.components[0].components[0].toJSON().url, 'https://example.com/rules');
+  const maximumUrl = `https://example.com/${'a'.repeat(492)}`;
+  assert.equal(maximumUrl.length, 512);
+  assert.equal(parsePanelButtons(db, guildId, `Long URL||primary|link:${maximumUrl}`).error, undefined);
+  assert.match(parsePanelButtons(db, guildId, `Long URL||primary|link:${maximumUrl}x`).error, /valid HTTPS URL/i);
+
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:edit:${panel.panel_id}`, db, client),
+    fields: { getTextInputValue: (key) => ({ name: 'Player panel', title: '', description: '', color: '#4388D1', footer: '' })[key] },
+  }, { db });
+  const blankTitleEdit = managerInteraction(`gv:custom_panel:edit:${panel.panel_id}`, db, client);
+  blankTitleEdit.showModal = async (modal) => modal.toJSON();
+  const blankTitleModal = await handleCustomPanelButton(blankTitleEdit, { db });
+  assert.equal(blankTitleModal.components[1].components[0].value, undefined);
+  assert.equal(panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panel.panel_id)).embeds[0].toJSON().title, undefined);
+});
+
+test('custom panel actions accept only supported features, enabled forms, and panel keys', (t) => {
+  const db = openStore(t);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Test form',
+    destinationChannelId: newChannelId,
+  });
+  addOrUpdateQuestion(db, formId, null, { label: 'Details', answerType: 'short', required: true });
+  assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
+
+  const parsed = parsePanelButtons(db, guildId, [
+    'Wallet||secondary|wallet',
+    `Apply|📝|success|form:${formId}`,
+    'Economy||primary|panel:economy',
+  ].join('\n'));
+  assert.equal(parsed.buttons.length, 3);
+  assert.equal(parsed.buttons[1].type, 'form');
+  assert.match(parsePanelButtons(db, guildId, 'Run code||danger|shell').error, /supported feature/i);
+  assert.match(parsePanelButtons(db, guildId, 'Apply||success|form:missing').error, /enabled Universal Form/i);
+  assert.match(parsePanelButtons(db, guildId, 'Wallet||invalid|wallet').error, /supported style/i);
+});
+
+test('custom panel preview renders without an optional footer and publishes one reusable message', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'a'.repeat(32);
+  const oldMessageId = '1666064708795306161';
+  insertPanel(db, { panelId, channelId: oldChannelId, messageId: oldMessageId });
+  assert.equal(panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId)).embeds[0].toJSON().title, 'Panel title');
+
+  let edited = 0;
+  let sent = 0;
+  let deleted = 0;
+  const oldMessage = {
+    id: oldMessageId,
+    author: { id: 'bot-id' },
+    edit: async (payload) => { edited += 1; return { ...oldMessage, ...payload }; },
+    delete: async () => { deleted += 1; },
+  };
+  const oldChannel = {
+    id: oldChannelId,
+    isTextBased: () => true,
+    send: async () => { throw new Error('Republishing must not send a duplicate.'); },
+    permissionsFor: () => ({ has: () => true }),
+    messages: { fetch: async () => oldMessage },
+  };
+  const newChannel = {
+    id: newChannelId,
+    isTextBased: () => true,
+    send: async (payload) => { sent += 1; return { id: 'new-message', ...payload }; },
+    permissionsFor: () => ({ has: () => true }),
+  };
+  const client = {
+    user: { id: 'bot-id' },
+    channels: { fetch: async (id) => id === oldChannelId ? oldChannel : newChannel },
+  };
+  const sameChannel = {
+    ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
+    values: [oldChannelId],
+  };
+  await handleCustomPanelChannelSelect(sameChannel, { db });
+  assert.equal(edited, 1);
+  assert.equal(sent, 0);
+
+  await handleCustomPanelChannelSelect(managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client), { db });
+  assert.equal(sent, 1);
+  assert.equal(deleted, 1);
+  assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?').get(panelId).message_id, 'new-message');
+});
+
+test('custom panel archive is management-only and disables published controls', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'b'.repeat(32);
+  insertPanel(db, { panelId, channelId: oldChannelId, messageId: 'old-message' });
+  let disabledComponents;
+  const client = {
+    user: { id: 'bot-id' },
+    channels: {
+      fetch: async () => ({
+        isTextBased: () => true,
+        messages: {
+          fetch: async () => ({
+            author: { id: 'bot-id' },
+            edit: async (payload) => { disabledComponents = payload.components; },
+          }),
+        },
+      }),
+    },
+  };
+  const interaction = managerInteraction(`gv:custom_panel:archive_confirm:${panelId}`, db, client);
+  await handleCustomPanelButton(interaction, { db });
+  assert.equal(db.prepare('SELECT archived_at IS NOT NULL AS archived FROM custom_panels WHERE panel_id = ?').get(panelId).archived, 1);
+  assert.deepEqual(disabledComponents, []);
+});

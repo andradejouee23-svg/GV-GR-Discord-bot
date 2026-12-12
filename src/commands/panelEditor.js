@@ -4,8 +4,10 @@ const {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  MessageFlags,
   ModalBuilder,
   StringSelectMenuBuilder,
+  StickerFormatType,
   TextInputBuilder,
   TextInputStyle,
   PermissionFlagsBits,
@@ -19,11 +21,22 @@ const panelDefinitions = {
   staff: { label: 'Staff Duty Panel', title: '🕐 GV GR STAFF DUTY', description: 'Clock in, clock out, or check who is currently on duty.', color: '#8B63C7' },
   economy: { label: 'Economy Panel', title: '💰 GV GR | ECONOMY', description: 'Manage your virtual roleplay money from one place.', color: '#1F7AE0' },
   economy_daily: { label: 'Daily Economy Panel', title: '💰 GV GR | DAILY ECONOMY', description: 'Wallet, games, and shop.', color: '#1F7AE0' },
+  economy_games: { label: 'Games Arcade', title: '🎮 GV GR Games Arcade', description: 'Choose a game below. Wagers are limited to {{max_bet}}. Completed results are private unless you choose to share them.', color: '#1F7AE0' },
+  economy_game_result: { label: 'Economy Game Results', title: '🎮 {{game_name}} Result', description: '<@{{player_id}}> {{result}}\n\n**Wager:** {{wager}}\n**Payout:** {{payout}}', color: '#1F7AE0' },
+  ticket_citation: { label: 'Public Citation Ticket', title: '🚔 Citation • Ticket #{{ticket_id}}', description: 'A citation was issued to {{member}}. Review the details below and pay using your GV GR wallet.', color: '#E6B83F' },
+  police_dashboard: { label: 'Police Dashboard', title: '🚓 GV GR Police Dashboard', description: 'Public dashboard • Police and Management controls are role-restricted. Ticket results and lookups are private.', color: '#8B63C7' },
   shop: { label: 'Economy Shop', title: '🛍️ GV GR Shop', description: 'Browse available GV GR products.', color: '#9B5DE5' },
-  townjobs: { label: 'Town Jobs Panel', title: 'GV GR | TOWN JOBS', description: 'Choose a Town Job below.', color: '#8B63C7' },
+  townjobs: {
+    label: 'Town Jobs Panel',
+    title: 'GV GR | TOWN JOBS',
+    description: 'Choose a Town Job below.',
+    color: '#8B63C7',
+    headerImageUrl: 'https://placehold.co/1200x360/2B2D31/8B63C7.png?text=GV+GR+Town+Jobs',
+  },
   vehicle: { label: 'Vehicle Registration Panel', title: '🚘 GV GR VEHICLE REGISTRATION', description: 'Register your roleplay vehicle before driving it in Greenville. Applications are reviewed by GV GR staff.', color: '#36A765' },
+  atsv: { label: 'ATSV Traffic Test', title: '🚦 GV GR • ATSV TRAFFIC TEST', description: 'Complete the traffic knowledge test to receive ATSV certification.', color: '#4388D1' },
+  driver_license: { label: 'Driver Application', title: '🪪 GV GR • DRIVER APPLICATION', description: 'Apply for GV GR driver certification. A real-life driver license is not required.', color: '#4388D1' },
   welcome: { label: 'Welcome Messages', title: 'WELCOME TO GV GR!', description: 'Welcome to Greenville RP. We are glad you are here.', color: '#36A765' },
-  blacklist: { label: 'Blacklist Management', title: '🛡️ GV GR • BLACKLIST MANAGEMENT', description: 'Manage saved blacklist records and appeals.', color: '#8B63C7' },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
 };
 
@@ -38,18 +51,44 @@ function isHttpsUrl(value) {
   catch { return false; }
 }
 
+function interpolatePanelText(value, variables = {}) {
+  return String(value ?? '').replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (token, key) => (
+    Object.hasOwn(variables, key) ? String(variables[key]) : token
+  ));
+}
+
+function renderPanelEmbed(db, panelKey, variables = {}) {
+  const data = getPanelEditorConfig(db, panelKey);
+  const embed = makeEmbed(
+    parseHex(data.colorHex) ?? config.EMBED_COLORS.info,
+    interpolatePanelText(data.title, variables),
+    interpolatePanelText(data.description, variables) || ' ',
+  );
+  if (data.authorText) embed.setAuthor({ name: interpolatePanelText(data.authorText, variables) });
+  if (data.footerText) embed.setFooter({ text: interpolatePanelText(data.footerText, variables) });
+  if (data.fields.length) {
+    embed.addFields(data.fields.slice(0, 25).map((field) => ({
+      name: interpolatePanelText(field.name, variables),
+      value: interpolatePanelText(field.value, variables),
+      inline: Boolean(field.inline),
+    })));
+  }
+  if (data.headerImageUrl) embed.setImage(data.headerImageUrl);
+  return embed;
+}
+
 function getPanelEditorConfig(db, panelKey) {
   const defaults = panelDefinitions[panelKey];
   if (!defaults) throw new Error('Unknown panel type.');
   const row = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
   return {
     panelKey,
-    title: row?.title ?? defaults.title,
-    description: row?.description ?? defaults.description,
+    title: row?.title ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_TITLE') : null) ?? defaults.title,
+    description: row?.description ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_DESCRIPTION') : null) ?? defaults.description,
     footerText: row?.footer_text ?? '',
     authorText: row?.author_text ?? '',
     colorHex: row?.color_hex ?? defaults.color,
-    headerImageUrl: row?.header_image_url ?? '',
+    headerImageUrl: row?.header_image_url ?? defaults.headerImageUrl ?? '',
     headerImagePosition: row?.header_image_position === 'bottom' ? 'bottom' : 'top',
     fields: row ? JSON.parse(row.fields_json ?? '[]') : [],
     buttonLabels: row ? JSON.parse(row.button_labels_json) : [],
@@ -58,15 +97,15 @@ function getPanelEditorConfig(db, panelKey) {
   };
 }
 
-function applyPanelCustomization(db, panelKey, embed, components = []) {
+function applyPanelCustomization(db, panelKey, embed, components = [], variables = {}) {
   const row = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
   if (!row) return { embed, components };
   const color = parseHex(row.color_hex);
-  if (row.title) embed.setTitle(row.title);
-  if (row.description != null) embed.setDescription(row.description || ' ');
+  if (row.title) embed.setTitle(interpolatePanelText(row.title, variables));
+  if (row.description != null) embed.setDescription(interpolatePanelText(row.description, variables) || ' ');
   if (color !== null) embed.setColor(color);
-  embed.setFooter(row.footer_text ? { text: row.footer_text } : null);
-  if (row.author_text) embed.setAuthor({ name: row.author_text });
+  embed.setFooter(row.footer_text ? { text: interpolatePanelText(row.footer_text, variables) } : null);
+  if (row.author_text) embed.setAuthor({ name: interpolatePanelText(row.author_text, variables) });
   if (row.header_image_url && row.header_image_position === 'bottom') embed.setImage(row.header_image_url);
   const fieldOverrides = JSON.parse(row.fields_json ?? '[]');
   if (fieldOverrides.length) {
@@ -74,7 +113,12 @@ function applyPanelCustomization(db, panelKey, embed, components = []) {
     fieldOverrides.forEach((field, position) => {
       const index = Number.isSafeInteger(field.index) ? field.index : position;
       const current = fields[index] ?? { name: `Section ${index + 1}`, value: ' ' };
-      fields[index] = { ...current, name: field.name || current.name, value: field.value || current.value, inline: field.inline ?? current.inline };
+      fields[index] = {
+        ...current,
+        name: field.name ? interpolatePanelText(field.name, variables) : current.name,
+        value: field.value ? interpolatePanelText(field.value, variables) : current.value,
+        inline: field.inline ?? current.inline,
+      };
     });
     embed.setFields(fields.slice(0, 25));
   }
@@ -84,8 +128,8 @@ function applyPanelCustomization(db, panelKey, embed, components = []) {
     for (const component of rowBuilder.components ?? []) {
       const override = labels[buttonIndex++];
       if (!override) continue;
-      if (override.label) component.setLabel(override.label);
-      if (override.emoji) component.setEmoji(override.emoji);
+      if (override.label) component.setLabel(interpolatePanelText(override.label, variables));
+      if (override.emoji) component.setEmoji(interpolatePanelText(override.emoji, variables));
     }
   }
   return { embed, components };
@@ -123,6 +167,41 @@ function panelMenu() {
 }
 
 function editorButtons(draft) {
+  if (draft.panel_key === 'ticket_citation') {
+    return [
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Title, Description & Footer').setStyle(ButtonStyle.Primary),
+      ),
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`).setLabel('Save & Update Citations').setEmoji('✅').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
+      ),
+    ];
+  }
+  if (draft.panel_key === 'police_dashboard') {
+    return [
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Title, Description & Footer').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:color:${draft.draft_id}`).setLabel('Edit HEX Color').setStyle(ButtonStyle.Secondary),
+      ),
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`).setLabel('Save & Update Dashboard').setEmoji('✅').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
+      ),
+    ];
+  }
+  if (draft.panel_key === 'townjobs') {
+    return [
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Text Display').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`).setLabel('Replace / Remove Top Image').setStyle(ButtonStyle.Secondary),
+      ),
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`).setLabel('Save & Update Panel').setEmoji('✅').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
+      ),
+    ];
+  }
   return [
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Text & Buttons').setStyle(ButtonStyle.Primary),
@@ -141,10 +220,46 @@ function editorButtons(draft) {
 function editorPreview(draft) {
   const data = draft.data;
   const color = parseHex(data.colorHex);
-  const embed = makeEmbed(color ?? config.EMBED_COLORS.info, `Preview • ${data.title}`, data.description || ' ');
-  if (data.authorText) embed.setAuthor({ name: data.authorText });
-  if (data.footerText) embed.setFooter({ text: data.footerText });
-  if (data.fields?.length) embed.addFields(...data.fields.slice(0, 10).map((field) => ({ name: field.name, value: field.value, inline: Boolean(field.inline) })));
+  const previewVariables = {
+    ticket_id: '1234',
+    status: 'OPEN',
+    member: '@Example Driver',
+    member_id: '123456789012345678',
+    officer: '@Example Officer',
+    officer_id: '234567890123456789',
+    fine: '$500 Dollars',
+    reason: 'Example citation reason',
+    deadline: 'in 48 hours',
+    game_name: 'Blackjack',
+    player_id: '123456789012345678',
+    result: 'won a Blackjack hand.',
+    wager: '$50 Dollars',
+    payout: '$100 Dollars',
+    max_bet: '$500 Dollars',
+    currency: 'Dollars',
+  };
+  let description = interpolatePanelText(data.description, previewVariables);
+  if (draft.panel_key === 'ticket_citation') {
+    description = [
+      description,
+      '**Status:** OPEN',
+      '**Driver:** @Example Driver',
+      '**Officer:** @Example Officer',
+      '**Fine:** $500',
+      '**Reason:** Example citation reason',
+      '**Payment deadline:** in 48 hours',
+    ].filter(Boolean).join('\n\n');
+  }
+  const embed = makeEmbed(color ?? config.EMBED_COLORS.info,
+    `Preview • ${interpolatePanelText(data.title, previewVariables)}`,
+    description || ' ');
+  if (data.authorText) embed.setAuthor({ name: interpolatePanelText(data.authorText, previewVariables) });
+  if (data.footerText) embed.setFooter({ text: interpolatePanelText(data.footerText, previewVariables) });
+  if (data.fields?.length) embed.addFields(...data.fields.slice(0, 10).map((field) => ({
+    name: interpolatePanelText(field.name, previewVariables),
+    value: interpolatePanelText(field.value, previewVariables),
+    inline: Boolean(field.inline),
+  })));
   if (data.buttonLabels?.length) embed.addFields({ name: 'Button labels', value: data.buttonLabels.map((button, index) => `${index + 1}. ${button.label || '(unchanged)'}`).join('\n').slice(0, 1000) });
   const embeds = data.headerImageUrl && isHttpsUrl(data.headerImageUrl)
     ? data.headerImagePosition === 'bottom'
@@ -156,10 +271,37 @@ function editorPreview(draft) {
 
 function textModal(draft) {
   const data = draft.data;
+  if (draft.panel_key === 'townjobs') {
+    return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle('Edit Town Jobs Text')
+      .addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Panel title').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(256).setValue(data.title)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Display text').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(4000).setValue(data.description)),
+      );
+  }
+  if (draft.panel_key === 'ticket_citation') {
+    return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle('Edit Citation Display Text')
+      .addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Citation title').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(256).setValue(data.title).setPlaceholder('Use {{ticket_id}} for the ticket number.')),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Description above the citation details').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000).setValue(data.description)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('footer').setLabel('Bottom text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(500).setValue(data.footerText)),
+      );
+  }
+  if (draft.panel_key === 'police_dashboard') {
+    return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle('Edit Police Dashboard Text')
+      .addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Panel title').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(256).setValue(data.title)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Panel description').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000).setValue(data.description)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('footer').setLabel('Bottom text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(500).setValue(data.footerText)),
+      );
+  }
+  const templateHints = {
+    economy_games: 'Tokens: {{max_bet}}, {{currency}}',
+    economy_game_result: 'Tokens: {{game_name}}, {{player_id}}, {{result}}, {{wager}}, {{payout}}',
+  };
   return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle(`Edit ${panelDefinitions[draft.panel_key].label}`)
     .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Panel title').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(256).setValue(data.title).setPlaceholder('Write the title players should see.')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Panel description').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(4000).setValue(data.description).setPlaceholder('Add player-facing instructions and details.')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Panel title').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(256).setValue(data.title).setPlaceholder(templateHints[draft.panel_key] ?? 'Write the title players should see.')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Panel description').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(4000).setValue(data.description).setPlaceholder(templateHints[draft.panel_key] ?? 'Add player-facing instructions and details.')),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('footer').setLabel('Footer text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(2048).setValue(data.footerText)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('author').setLabel('Author text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(data.authorText)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons').setLabel('Button label|emoji per line, in order').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000).setValue(data.buttonLabels.map((item) => `${item.label ?? ''}|${item.emoji ?? ''}`).join('\n')).setPlaceholder('Example: Register|📝. Leave blank for defaults.')),
@@ -172,8 +314,8 @@ function colorModal(draft) {
 }
 
 function imageModal(draft) {
-  return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle('Panel Header Image')
-    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('HTTPS image URL (blank removes image)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512).setValue(draft.data.headerImageUrl).setPlaceholder('https://example.com/header.png')));
+  return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle(draft.panel_key === 'townjobs' ? 'Town Jobs Top Image' : 'Panel Header Image')
+    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('Image URL or server sticker ID').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512).setValue(draft.data.headerImageUrl).setPlaceholder('https://example.com/header.png or sticker ID')));
 }
 
 function sectionsModal(draft) {
@@ -184,16 +326,25 @@ function sectionsModal(draft) {
 
 function panelTarget(db, key) {
   const targets = {
+    police_dashboard: ['POLICE_DASHBOARD_PANEL_CHANNEL_ID', 'POLICE_DASHBOARD_PANEL_MESSAGE_ID'],
     staff: ['STAFF_ACTIVITY_CHANNEL_ID', 'panel_message'],
     economy: ['ECONOMY_PANEL_MESSAGE_CHANNEL_ID', 'ECONOMY_PANEL_MESSAGE_ID'],
     economy_daily: ['ECONOMY_DAILY_PANEL_MESSAGE_CHANNEL_ID', 'ECONOMY_DAILY_PANEL_MESSAGE_ID'],
     townjobs: ['TOWN_JOBS_PANEL_CHANNEL_ID', 'TOWN_JOBS_PANEL_MESSAGE_ID'],
     vehicle: ['VEHICLE_REGISTRATION_CHANNEL_ID', 'vehicle_panel_message_id'],
-    blacklist: ['BLACKLIST_PANEL_CHANNEL_ID', 'BLACKLIST_PANEL_MESSAGE_ID'],
+    atsv: ['ATSV_PANEL_CHANNEL_ID', 'ATSV_PANEL_MESSAGE_ID', 'ATSV_PANEL_MESSAGE_CHANNEL_ID'],
+    driver_license: ['DRIVER_LICENSE_PANEL_CHANNEL_ID', 'DRIVER_LICENSE_PANEL_MESSAGE_ID', 'DRIVER_LICENSE_PANEL_MESSAGE_CHANNEL_ID'],
   };
   if (!targets[key]) return null;
-  const [channelKey, messageKey] = targets[key];
-  return { channelId: getConfigValue(db, channelKey), messageId: getConfigValue(db, messageKey), channelKey, messageKey };
+  const [channelKey, messageKey, messageChannelKey] = targets[key];
+  return {
+    channelId: getConfigValue(db, channelKey),
+    messageId: getConfigValue(db, messageKey),
+    messageChannelId: messageChannelKey ? getConfigValue(db, messageChannelKey) : getConfigValue(db, channelKey),
+    channelKey,
+    messageKey,
+    messageChannelKey,
+  };
 }
 
 async function ensurePanelHeader(client, db, panelKey, channel) {
@@ -234,7 +385,28 @@ async function ensurePanelHeader(client, db, panelKey, channel) {
   return { created: true, messageId: imageMessage.id };
 }
 
+async function removeStoredPanelHeader(client, db, panelKey) {
+  const saved = db.prepare('SELECT header_channel_id, header_message_id FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
+  if (!saved?.header_channel_id || !saved.header_message_id) return true;
+  try {
+    const channel = await client.channels.fetch(saved.header_channel_id);
+    if (!channel?.isTextBased()) return false;
+    const message = await channel.messages.fetch(saved.header_message_id);
+    if (message.author?.id !== client.user?.id) return false;
+    await message.delete();
+  } catch (error) {
+    if (error.code !== 10003 && error.code !== 10008) {
+      console.error(`Could not remove the previous ${panelKey} panel header:`, error.message);
+      return false;
+    }
+  }
+  db.prepare('UPDATE panel_editor_configs SET header_channel_id = NULL, header_message_id = NULL WHERE panel_key = ?').run(panelKey);
+  return true;
+}
+
 async function renderPanelPayload(db, key, client) {
+  if (key === 'townjobs') return require('./townJobs').townJobsPanelPayload(db);
+  if (key === 'police_dashboard') return require('./tickets').policeDashboardPayload(db);
   let embed;
   let components;
   if (key === 'staff') {
@@ -245,28 +417,22 @@ async function renderPanelPayload(db, key, client) {
   } else if (key === 'economy') {
     const economy = require('./economy');
     const settings = economy.getEconomySettings(db);
-    embed = economy.economyPanelEmbed(settings);
-    components = economy.economyPanelComponents();
+    return economy.economyPanelPayload(settings, db);
   } else if (key === 'economy_daily') {
     const economy = require('./economy');
     const settings = economy.getEconomySettings(db);
-    embed = economy.economyDailyPanelEmbed(settings);
-    components = economy.economyDailyPanelComponents();
-  } else if (key === 'townjobs') {
-    const townjobs = require('./townJobs');
-    const settings = townjobs.getTownJobsSettings(db);
-    embed = townjobs.makeJobEmbed(settings);
-    components = townjobs.makeJobComponents(settings.options);
+    return economy.economyDailyPanelPayload(settings, db);
   } else if (key === 'vehicle') {
     const vehicles = require('./vehicles');
     embed = vehicles.vehiclePanelEmbed();
     components = vehicles.vehiclePanelComponents();
-  } else if (key === 'blacklist') {
-    const blacklist = require('./blacklist');
-    embed = blacklist.panelEmbed(db);
-    components = blacklist.panelComponents();
+  } else if (key === 'atsv' || key === 'driver_license') {
+    const applications = require('./applications');
+    const payload = applications.applicationPanelPayload(key);
+    embed = payload.embed;
+    components = payload.components;
   } else if (key === 'forms') {
-    embed = makeEmbed(config.EMBED_COLORS.info, '📝 GV GR • FORMS', 'Player reports, vehicle registration, and blacklist appeals. Customize this forms information panel through the editor.');
+    embed = makeEmbed(config.EMBED_COLORS.info, '📝 GV GR • FORMS', 'Player reports, vehicle registration, and RP session forms. Customize this forms information panel through the editor.');
     components = [];
   } else {
     return null;
@@ -276,6 +442,15 @@ async function renderPanelPayload(db, key, client) {
 }
 
 async function refreshExistingPanel(client, db, panelKey, data) {
+  if (panelKey === 'ticket_citation') {
+    const refreshed = await require('./tickets').refreshTicketMessages(client, db);
+    return {
+      refreshed: refreshed.count > 0,
+      count: refreshed.count,
+      failed: refreshed.failed,
+      reason: refreshed.count > 0 ? null : 'no-existing-panel',
+    };
+  }
   const target = panelTarget(db, panelKey);
   if (!target || !validId(target.channelId)) return { refreshed: false, reason: 'no-existing-panel' };
   let channel;
@@ -286,17 +461,28 @@ async function refreshExistingPanel(client, db, panelKey, data) {
     try { guild = await client.guilds.fetch(config.SERVER_ID); } catch { return { refreshed: false, reason: 'guild' }; }
   }
   const permissions = channel.permissionsFor(guild.members.me);
-  if (!permissions?.has(PermissionFlagsBits.ViewChannel) || !permissions.has(PermissionFlagsBits.SendMessages) || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
+  if (!permissions?.has(PermissionFlagsBits.ViewChannel) || !permissions.has(PermissionFlagsBits.SendMessages)) {
     return { refreshed: false, reason: 'permissions' };
   }
   const payload = await renderPanelPayload(db, panelKey, client);
   if (!payload) return { refreshed: false, reason: 'renderer' };
+  if ((!(payload.flags & MessageFlags.IsComponentsV2)
+      || (data.headerImageUrl && data.headerImagePosition !== 'bottom'))
+    && !permissions.has(PermissionFlagsBits.EmbedLinks)) {
+    return { refreshed: false, reason: 'permissions' };
+  }
   let oldMessage;
+  let oldMessageChannel = channel;
   if (validId(target.messageId)) {
-    try { oldMessage = await channel.messages.fetch(target.messageId); } catch {}
+    if (validId(target.messageChannelId) && target.messageChannelId !== channel.id) {
+      try { oldMessageChannel = await client.channels.fetch(target.messageChannelId); } catch {}
+    }
+    if (oldMessageChannel?.isTextBased()) {
+      try { oldMessage = await oldMessageChannel.messages.fetch(target.messageId); } catch {}
+    }
   }
   let headerMessage = null;
-  if (data.headerImageUrl && data.headerImagePosition !== 'bottom') {
+  if (panelKey !== 'townjobs' && data.headerImageUrl && data.headerImagePosition !== 'bottom') {
     const imageEmbed = new EmbedBuilder().setColor(parseHex(data.colorHex) ?? config.EMBED_COLORS.info).setImage(data.headerImageUrl);
     headerMessage = await channel.send({ embeds: [imageEmbed], allowedMentions: { parse: [] } });
     const newMessage = await channel.send({ ...payload, allowedMentions: { parse: [] } });
@@ -304,20 +490,35 @@ async function refreshExistingPanel(client, db, panelKey, data) {
     const savedConfig = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
     if (savedConfig?.header_channel_id && savedConfig.header_message_id) {
       try {
-        const previousHeader = await channel.messages.fetch(savedConfig.header_message_id);
+        const previousHeaderChannel = await client.channels.fetch(savedConfig.header_channel_id);
+        const previousHeader = previousHeaderChannel?.isTextBased()
+          ? await previousHeaderChannel.messages.fetch(savedConfig.header_message_id)
+          : null;
         if (previousHeader.author?.id === client.user?.id) await previousHeader.delete();
       } catch {}
     }
     db.prepare('UPDATE panel_editor_configs SET header_channel_id = ?, header_message_id = ? WHERE panel_key = ?')
       .run(channel.id, headerMessage.id, panelKey);
     setConfigValue(db, target.messageKey, newMessage.id);
+    if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
   } else if (oldMessage?.author?.id === client.user?.id) {
-    await oldMessage.edit(payload);
+    if (oldMessageChannel.id === channel.id) {
+      await oldMessage.edit(payload);
+    } else {
+      const newMessage = await channel.send(payload);
+      await oldMessage.delete().catch(() => {});
+      setConfigValue(db, target.messageKey, newMessage.id);
+    }
+    if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
   } else {
     const newMessage = await channel.send(payload);
     setConfigValue(db, target.messageKey, newMessage.id);
+    if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
   }
-  if (!data.headerImageUrl || data.headerImagePosition === 'bottom') {
+  let headerRemoved = true;
+  if (panelKey === 'townjobs') {
+    headerRemoved = await removeStoredPanelHeader(client, db, panelKey);
+  } else if (!data.headerImageUrl || data.headerImagePosition === 'bottom') {
     const savedConfig = db.prepare('SELECT header_channel_id, header_message_id FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
     if (savedConfig?.header_channel_id && savedConfig.header_message_id) {
       try {
@@ -328,7 +529,7 @@ async function refreshExistingPanel(client, db, panelKey, data) {
       db.prepare('UPDATE panel_editor_configs SET header_channel_id = NULL, header_message_id = NULL WHERE panel_key = ?').run(panelKey);
     }
   }
-  return { refreshed: true };
+  return { refreshed: true, headerRemoved };
 }
 
 async function saveConfiguration(interaction, ctx, draft) {
@@ -349,13 +550,23 @@ async function saveConfiguration(interaction, ctx, draft) {
   let refreshed = { refreshed: false, reason: 'no-existing-panel' };
   try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, data); }
   catch (error) { console.error(`Could not refresh edited ${draft.panel_key} panel:`, error.message); }
-  const note = refreshed.refreshed ? ' Existing panel message was refreshed.' : refreshed.reason === 'no-existing-panel' ? ' The customization will apply the next time this panel is generated.' : ' Settings were saved; refresh the panel after checking its channel and bot permissions.';
+  const note = refreshed.refreshed
+    ? ` Existing panel message${refreshed.count === 1 ? '' : 's'} refreshed${Number.isInteger(refreshed.count) ? ` (${refreshed.count})` : ''}.${refreshed.failed ? ` ${refreshed.failed} message(s) could not be refreshed.` : ''}${refreshed.headerRemoved === false ? ' An older standalone image message could not be removed.' : ''}`
+    : refreshed.reason === 'no-existing-panel'
+      ? ' The customization will apply the next time this panel is generated.'
+      : ' Settings were saved; refresh the panel after checking its channel and bot permissions.';
   return interaction.update({ content: `${panelDefinitions[draft.panel_key].label} customization saved.${note}`, embeds: [], components: [] });
 }
 
 async function openPanelEditor(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
-  return interaction.reply({ embeds: [makeEmbed(config.EMBED_COLORS.management, '🎨 GV GR • PANEL EDITOR', 'Choose a panel to customize. Text, button labels, HEX color, and top or bottom image placement are saved separately for each panel.')], components: panelMenu(), ephemeral: true });
+  const customPanels = require('./customPanels');
+  return interaction.reply({
+    embeds: [makeEmbed(config.EMBED_COLORS.management, '🎨 GV GR • PANEL EDITOR',
+      'Customize an existing panel or create a new custom panel. Custom panels support safe feature actions, Universal Form links, preview, and message updates.')],
+    components: [...panelMenu(), ...customPanels.customPanelMenu(ctx.db, interaction.guildId)],
+    ephemeral: true,
+  });
 }
 
 async function handlePanelEditorCommand(interaction, ctx) {
@@ -369,6 +580,9 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+  if (draft.panel_key === 'townjobs' && ['color', 'position', 'sections'].includes(match[1])) {
+    return interaction.reply({ content: 'Town Jobs only supports editing its display text and top image.', ephemeral: true });
+  }
   if (match[1] === 'text') return interaction.showModal(textModal(draft));
   if (match[1] === 'color') return interaction.showModal(colorModal(draft));
   if (match[1] === 'image') return interaction.showModal(imageModal(draft));
@@ -405,28 +619,61 @@ async function handlePanelEditorModal(interaction, ctx) {
   if (match[1] === 'text') {
     const title = interaction.fields.getTextInputValue('title').trim();
     const description = interaction.fields.getTextInputValue('description').trim();
-    const buttonText = interaction.fields.getTextInputValue('buttons').trim();
     if (!title || title.length > 256 || description.length > 4096) return interaction.reply({ content: 'Panel title or description is invalid.', ephemeral: true });
-    const buttonLabels = buttonText ? buttonText.split('\n').map((line) => {
-      const [label = '', emoji = ''] = line.split('|');
-      return { label: label.trim().slice(0, 80), emoji: emoji.trim().slice(0, 100) };
-    }) : [];
-    if (buttonLabels.some((item) => !item.label)) return interaction.reply({ content: 'Each button override line must include a label before the optional |emoji.', ephemeral: true });
-    Object.assign(data, {
-      title,
-      description,
-      footerText: interaction.fields.getTextInputValue('footer').trim(),
-      authorText: interaction.fields.getTextInputValue('author').trim(),
-      buttonLabels,
-    });
+    if (draft.panel_key === 'ticket_citation') {
+      Object.assign(data, {
+        title,
+        description,
+        footerText: interaction.fields.getTextInputValue('footer').trim(),
+      });
+    } else if (draft.panel_key === 'police_dashboard') {
+      Object.assign(data, {
+        title,
+        description,
+        footerText: interaction.fields.getTextInputValue('footer').trim(),
+      });
+    } else if (draft.panel_key === 'townjobs') {
+      Object.assign(data, { title, description, footerText: '', authorText: '', buttonLabels: [], headerImagePosition: 'top' });
+    } else {
+      const buttonText = interaction.fields.getTextInputValue('buttons').trim();
+      const buttonLabels = buttonText ? buttonText.split('\n').map((line) => {
+        const [label = '', emoji = ''] = line.split('|');
+        return { label: label.trim().slice(0, 80), emoji: emoji.trim().slice(0, 100) };
+      }) : [];
+      if (buttonLabels.some((item) => !item.label)) return interaction.reply({ content: 'Each button override line must include a label before the optional |emoji.', ephemeral: true });
+      Object.assign(data, {
+        title,
+        description,
+        footerText: interaction.fields.getTextInputValue('footer').trim(),
+        authorText: interaction.fields.getTextInputValue('author').trim(),
+        buttonLabels,
+      });
+    }
   } else if (match[1] === 'color') {
     const color = interaction.fields.getTextInputValue('color').trim();
     if (parseHex(color) === null) return interaction.reply({ content: 'Enter a valid six-digit HEX color, such as #5865F2.', ephemeral: true });
     data.colorHex = color.startsWith('#') ? color.toUpperCase() : `#${color.toUpperCase()}`;
   } else if (match[1] === 'image') {
-    const image = interaction.fields.getTextInputValue('image').trim();
-    if (!isHttpsUrl(image)) return interaction.reply({ content: 'Header image must be a valid HTTPS URL.', ephemeral: true });
+    let image = interaction.fields.getTextInputValue('image').trim();
+    if (/^\d{17,20}$/.test(image)) {
+      let sticker;
+      try {
+        sticker = await interaction.guild.stickers.fetch(image);
+      } catch (error) {
+        console.error(`Could not fetch Discord sticker ${image} for panel editor:`, error.message);
+        return interaction.reply({ content: 'I could not find that sticker in this server. Check its ID and make sure the sticker is available.', ephemeral: true });
+      }
+      if (sticker.available === false) {
+        return interaction.reply({ content: 'That sticker is currently unavailable in this server.', ephemeral: true });
+      }
+      if (![StickerFormatType.PNG, StickerFormatType.APNG, StickerFormatType.GIF].includes(sticker.format)) {
+        return interaction.reply({ content: 'That sticker format cannot be displayed as a panel image. Use a PNG, APNG, or GIF sticker; Lottie stickers must be converted first.', ephemeral: true });
+      }
+      image = sticker.url;
+    }
+    if (!isHttpsUrl(image)) return interaction.reply({ content: 'Enter a valid HTTPS image URL or a sticker ID from this server.', ephemeral: true });
     data.headerImageUrl = image;
+    if (draft.panel_key === 'townjobs') data.headerImagePosition = 'top';
   } else {
     const raw = interaction.fields.getTextInputValue('fields').trim();
     const fields = raw ? raw.split('\n').map((line) => {
@@ -446,10 +693,15 @@ module.exports = {
   applyPanelCustomization,
   getPanelEditorConfig,
   ensurePanelHeader,
+  removeStoredPanelHeader,
+  refreshExistingPanel,
   openPanelEditor,
   handlePanelEditorButton,
   handlePanelEditorCommand,
   handlePanelEditorModal,
   handlePanelEditorSelect,
   panelDefinitions,
+  renderPanelPayload,
+  interpolatePanelText,
+  renderPanelEmbed,
 };

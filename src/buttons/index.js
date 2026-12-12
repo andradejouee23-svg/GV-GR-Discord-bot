@@ -1,17 +1,18 @@
 const { handleClockButton } = require('../commands/clock');
-const { handleSessionJoin } = require('../commands/operations');
-const { handleSessionPanelButton } = require('../commands/operations');
+const { handleSessionJoin, handleSessionPanelButton, handleSessionReward } = require('../commands/operations');
 const { handleAnnouncementManagerInteraction } = require('../commands/announcementManager');
 const { handleVehicleButton } = require('../commands/vehicles');
 const { handleTownJobButton } = require('../commands/townJobs');
 const { handleEconomyButton } = require('../commands/economy');
-const { handleBlacklistButton } = require('../commands/blacklist');
+const { handlePoliceButton } = require('../commands/tickets');
 const { updateReport } = require('../commands/safety');
 const { handleStaffCenterButton, handleShiftReminder } = require('../commands/staffCenter');
 
 async function handleButton(interaction, ctx) {
-  if (interaction.customId.startsWith('gv:blacklist:')) {
-    return handleBlacklistButton(interaction, ctx);
+  if (interaction.customId.startsWith('gv:ticket:')
+    || interaction.customId.startsWith('gv:police:')
+    || interaction.customId === 'gv:economy:tickets') {
+    return handlePoliceButton(interaction, ctx);
   }
   if (interaction.customId.startsWith('gv:economy:')) {
     return handleEconomyButton(interaction, ctx);
@@ -53,6 +54,12 @@ async function handleButton(interaction, ctx) {
       return interaction.reply({ content: 'That session button is invalid.', ephemeral: true });
     }
     return handleSessionJoin(interaction, ctx, sessionId);
+  }
+
+  if (interaction.customId.startsWith('gv:session_reward:')) {
+    const match = interaction.customId.match(/^gv:session_reward:(\d{1,12})$/);
+    if (!match) return interaction.reply({ content: 'That session reward button is invalid.', ephemeral: true });
+    return handleSessionReward(interaction, ctx, Number(match[1]));
   }
 
   if (interaction.customId.startsWith('gv:report:')) return updateReport(interaction, ctx);

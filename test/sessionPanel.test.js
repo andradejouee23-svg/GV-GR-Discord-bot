@@ -145,6 +145,116 @@ test('staff panel starts and ends a branded RP session announcement through butt
   assert.equal(db.prepare('SELECT status FROM sessions WHERE id = 2').get().status, 'completed');
 });
 
+test('Quick Start keeps its link, privately awards once per session, and updates a manual player count', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-session-reward-'));
+  const db = createDatabase(path.join(directory, 'session.sqlite'));
+  t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
+  setConfigValue(db, 'role_staff', [staffRoleId]);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  setConfigValue(db, 'SESSION_CHANNEL_ID', sessionChannelId);
+  setConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL', 'https://example.com/join');
+  setConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT', 50);
+
+  const memberFor = (id, roleId) => ({
+    id,
+    user: { username: id === staffId ? 'Host' : 'Manager' },
+    roles: { cache: new Map([[roleId, {}]]) },
+  });
+  const members = new Map([
+    [staffId, memberFor(staffId, staffRoleId)],
+    [managerId, memberFor(managerId, managerRoleId)],
+  ]);
+  let publishedMessage;
+  const sent = [];
+  const channel = {
+    id: sessionChannelId,
+    guildId: config.SERVER_ID,
+    isTextBased: () => true,
+    send: async (payload) => {
+      sent.push(payload);
+      const message = {
+        id: 'quick-start-message',
+        channelId: sessionChannelId,
+        author: { id: 'session-bot' },
+        embeds: payload.embeds,
+        components: payload.components,
+        edit: async (updated) => {
+          if (updated.embeds) message.embeds = updated.embeds;
+          if (updated.components) message.components = updated.components;
+          return message;
+        },
+      };
+      if (payload.components) publishedMessage = message;
+      return message;
+    },
+    messages: { fetch: async (id) => id === publishedMessage?.id ? publishedMessage : null },
+  };
+  const guild = {
+    id: config.SERVER_ID,
+    ownerId: 'owner',
+    iconURL: () => null,
+    members: { fetch: async (id) => members.get(id) ?? null, me: {} },
+  };
+  const client = { user: { id: 'session-bot' }, channels: { fetch: async () => channel } };
+
+  let startReply;
+  await handleButton({
+    customId: 'gv:session_panel:quick-start',
+    user: { id: staffId, username: 'Host' },
+    guild,
+    client,
+    reply: async (payload) => { startReply = payload; return payload; },
+  }, { db, client });
+
+  assert.match(startReply.content, /Session #1 started/);
+  assert.equal(sent.filter((payload) => payload.components).length, 1);
+  const buttons = publishedMessage.components[0].components.map((button) => button.toJSON());
+  assert.equal(buttons[0].custom_id, 'gv:session_join:1');
+  assert.equal(buttons[1].style, 5);
+  assert.equal(buttons[1].url, 'https://example.com/join');
+  assert.equal(buttons[2].custom_id, 'gv:session_reward:1');
+  assert.equal(db.prepare('SELECT reward_amount FROM sessions WHERE id = 1').get().reward_amount, 50);
+
+  let firstClaim;
+  await handleButton({
+    customId: buttons[2].custom_id,
+    user: { id: 'player-id', username: 'Player' },
+    channelId: sessionChannelId,
+    message: publishedMessage,
+    reply: async (payload) => { firstClaim = payload; return payload; },
+  }, { db, client });
+  assert.equal(firstClaim.ephemeral, true);
+  assert.match(firstClaim.content, /received \*\*\$50 Dollars\*\*/);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('player-id').wallet_balance, 50);
+  assert.equal(db.prepare('SELECT lifetime_earnings FROM economy_accounts WHERE user_id = ?').get('player-id').lifetime_earnings, 50);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE user_id = ? AND type = 'session_join_reward'").get('player-id').count, 1);
+
+  let duplicateClaim;
+  await handleButton({
+    customId: buttons[2].custom_id,
+    user: { id: 'player-id', username: 'Player' },
+    channelId: sessionChannelId,
+    message: publishedMessage,
+    reply: async (payload) => { duplicateClaim = payload; return payload; },
+  }, { db, client });
+  assert.match(duplicateClaim.content, /already claimed/i);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('player-id').wallet_balance, 50);
+
+  let countReply;
+  await handleOperationsCommand({
+    commandName: 'session',
+    user: { id: managerId, username: 'Manager' },
+    guild,
+    client,
+    options: { getSubcommand: () => 'players', getInteger: () => 12 },
+    reply: async (payload) => { countReply = payload; return payload; },
+  }, { db, client });
+  assert.match(countReply.content, /12 players in game/);
+  assert.equal(db.prepare('SELECT display_player_count FROM sessions WHERE id = 1').get().display_player_count, 12);
+  assert.equal(publishedMessage.embeds[0].data.fields.find((field) => field.name === 'Players in game').value, '12');
+  assert.equal(publishedMessage.components[0].components[1].data.url, 'https://example.com/join');
+});
+
 test('management can edit Quick Start defaults and the saved image, style, and button persist after restart', async (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-session-defaults-'));
   const databasePath = path.join(directory, 'session.sqlite');
@@ -164,6 +274,10 @@ test('management can edit Quick Start defaults and the saved image, style, and b
     footer: 'GV GR • Friday Night',
     'button-label': 'Join the convoy',
     'button-emoji': '🚘',
+    'button-url': 'https://example.com/greenville',
+    'button-url-label': 'Open the game',
+    'button-url-emoji': '🎮',
+    'reward-amount': 50,
   };
   let reply;
   await handleOperationsCommand({
@@ -174,6 +288,7 @@ test('management can edit Quick Start defaults and the saved image, style, and b
       getSubcommand: () => 'configure',
       getString: (key) => values[key] ?? null,
       getBoolean: () => false,
+      getInteger: (key) => key === 'reward-amount' ? values['reward-amount'] : null,
     },
     reply: async (payload) => { reply = payload; return payload; },
   }, { db });
@@ -186,8 +301,34 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   assert.equal(defaults.imageUrl, values['image-url']);
   assert.equal(defaults.color, 0x36a765);
   assert.equal(defaults.footer, values.footer);
+  assert.equal(defaults.rewardAmount, 50);
   const joinButton = makeSessionButtons(42, defaults)[0].components[0].toJSON();
   assert.equal(joinButton.label, 'Join the convoy');
   assert.equal(joinButton.emoji.name, '🚘');
   assert.equal(joinButton.custom_id, 'gv:session_join:42');
+  const linkButton = makeSessionButtons(42, defaults)[0].components[1].toJSON();
+  assert.equal(linkButton.label, 'Open the game');
+  assert.equal(linkButton.emoji.name, '🎮');
+  assert.equal(linkButton.url, 'https://example.com/greenville');
+  const rewardButton = makeSessionButtons(42, defaults)[0].components[2].toJSON();
+  assert.equal(rewardButton.label, 'Claim $50');
+  assert.equal(rewardButton.custom_id, 'gv:session_reward:42');
+
+  await handleOperationsCommand({
+    commandName: 'session',
+    guild,
+    user: { id: managerId },
+    options: {
+      getSubcommand: () => 'configure',
+      getString: () => null,
+      getBoolean: () => false,
+      getInteger: (key) => key === 'reward-amount' ? 0 : null,
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  const disabledDefaults = getSessionQuickStartDefaults(db);
+  assert.equal(disabledDefaults.rewardAmount, 0);
+  const linkOnlyButtons = makeSessionButtons(42, disabledDefaults)[0].components.map((button) => button.toJSON());
+  assert.equal(linkOnlyButtons.length, 2);
+  assert.equal(linkOnlyButtons[1].url, 'https://example.com/greenville');
 });

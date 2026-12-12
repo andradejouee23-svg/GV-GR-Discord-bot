@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { MessageFlags } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
@@ -10,18 +11,21 @@ const {
   claimDailyReward,
   claimEconomyCashDrop,
   claimWorkReward,
+  createTransferConfirmation,
   createManualEconomyCashDrop,
   createShopItem,
   depositToBank,
   editShopItem,
   getEconomyLeaderboard,
   getEconomySettings,
+  economyPanelPayload,
   getWallet,
   handleEconomyGameSelect,
   handleEconomyCommand,
   handleEconomyManagementButton,
   handleEconomyManagementSelect,
   handleEconomyModal,
+  handleTransferUserSelect,
   purchaseShopItem,
   processEconomyDailyPanel,
   processEconomyCashDrops,
@@ -35,9 +39,24 @@ const {
 } = require('../src/commands/economy');
 const { setConfigValue } = require('../src/utils/discord');
 
+test('economy panel places all action buttons inside its Components V2 container', (t) => {
+  const store = makeTempDatabase(t);
+  const payload = economyPanelPayload(getEconomySettings(store.db), store.db);
+  assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+  assert.deepEqual(payload.embeds, []);
+  const children = payload.components[0].components;
+  assert.ok(children.some((component) => component.data?.divider === true));
+  const buttons = children.flatMap((component) => component.components ?? [])
+    .filter((component) => component.data?.custom_id?.startsWith('gv:economy:'));
+  assert.ok(buttons.some((button) => button.data.custom_id === 'gv:economy:wallet'));
+  assert.ok(buttons.some((button) => button.data.custom_id === 'gv:economy:games'));
+  assert.ok(buttons.some((button) => button.data.custom_id === 'gv:economy:tickets'));
+});
+
 const managementRoleId = '1556064708795306157';
 const managerId = 'economy-manager';
 const channelId = '1666064708795306156';
+let interactionCounter = 0;
 
 function makeTempDatabase(t) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-economy-'));
@@ -56,6 +75,16 @@ function makeTempDatabase(t) {
       return db;
     },
   };
+}
+
+function savePanelTemplate(db, panelKey, title, description) {
+  db.prepare(`
+    INSERT INTO panel_editor_configs (
+      panel_key, title, description, color_hex, updated_by, updated_at
+    ) VALUES (?, ?, ?, '#1F7AE0', 'test-manager', ?)
+    ON CONFLICT(panel_key) DO UPDATE SET title = excluded.title,
+      description = excluded.description, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+  `).run(panelKey, title, description, new Date().toISOString());
 }
 
 function createPanelEnvironment(db) {
@@ -89,6 +118,7 @@ function createPanelEnvironment(db) {
     let lastReply;
     return {
       commandName: 'economy',
+      id: `test-interaction-${++interactionCounter}`,
       guild,
       client,
       user: { id: userId, username: userId === managerId ? 'Manager' : 'Player' },
@@ -157,15 +187,15 @@ test('default Town Job and vehicle exception review products are visible, purcha
   assert.equal(items.length, 2);
   assert.match(items[0].name, /Town Job Upgrade Request/);
   assert.match(items[0].description, /staff approval is required/i);
-  assert.match(items[1].name, /Blacklisted Vehicle Exception Review/);
-  assert.match(items[1].description, /does not bypass blacklist status/i);
+  assert.match(items[1].name, /Vehicle Restriction Exception Review/);
+  assert.match(items[1].description, /does not guarantee approval/i);
 
   const account = getWallet(store.db, 'catalog-player');
   store.db.prepare('UPDATE economy_accounts SET wallet_balance = 2000 WHERE user_id = ?').run(account.user_id);
   const env = createPanelEnvironment(store.db);
   const listing = await handleEconomyCommand(env.interaction('shop', {}, account.user_id), { db: store.db });
   assert.match(listing.embeds[0].data.description, /Town Job Upgrade Request/);
-  assert.match(listing.embeds[0].data.description, /Blacklisted Vehicle Exception Review/);
+  assert.match(listing.embeds[0].data.description, /Vehicle Restriction Exception Review/);
   const buyId = listing.components.flatMap((row) => row.components)
     .find((button) => button.data.custom_id === `gv:economy:shop:buy:${ids[0]}`).data.custom_id;
   let purchasePrompt;
@@ -358,6 +388,138 @@ test('Discord shop, bank, inventory, and transaction controls reach their persis
   assert.match(invalidDeposit.content, /not have enough wallet cash/);
 });
 
+test('player transfers require a private confirmation and notify the recipient once', async (t) => {
+  const store = makeTempDatabase(t);
+  const env = createPanelEnvironment(store.db);
+  const senderId = '1556064708795306151';
+  const recipientId = '1556064708795306152';
+  const sender = getWallet(store.db, senderId);
+  store.db.prepare('UPDATE economy_accounts SET wallet_balance = 200 WHERE user_id = ?').run(sender.user_id);
+
+  assert.throws(() => createTransferConfirmation(store.db, {
+    senderId,
+    recipientId: senderId,
+    amount: 10,
+    creationKey: 'self-transfer',
+  }), /yourself/);
+  assert.throws(() => createTransferConfirmation(store.db, {
+    senderId,
+    recipientId,
+    amount: 201,
+    creationKey: 'insufficient-transfer',
+  }), /enough wallet cash/);
+
+  const cancelledPrompt = await handleEconomyCommand(env.interaction('transfer', {
+    getUser: () => ({ id: recipientId }),
+    getInteger: () => 40,
+    getString: () => 'Thanks',
+  }, senderId), { db: store.db });
+  assert.equal(cancelledPrompt.ephemeral, true);
+  assert.match(cancelledPrompt.embeds[0].data.title, /Confirm Player Transfer/);
+  assert.equal(getWallet(store.db, senderId).wallet_balance, 200);
+  const cancelledId = cancelledPrompt.components[0].components[1].data.custom_id;
+  let cancelled;
+  await handleButton({
+    customId: cancelledId,
+    user: { id: senderId },
+    update: async (payload) => { cancelled = payload; return payload; },
+  }, { db: store.db });
+  assert.match(cancelled.content, /cancelled/i);
+  assert.equal(getWallet(store.db, senderId).wallet_balance, 200);
+
+  const prompt = await handleEconomyCommand(env.interaction('transfer', {
+    getUser: () => ({ id: recipientId }),
+    getInteger: () => 50,
+    getString: () => 'Ride share',
+  }, senderId), { db: store.db });
+  const confirmationId = prompt.components[0].components[0].data.custom_id;
+  let denied;
+  await handleButton({
+    customId: confirmationId,
+    user: { id: recipientId },
+    reply: async (payload) => { denied = payload; return payload; },
+  }, { db: store.db });
+  assert.match(denied.content, /belongs to another player/);
+
+  const notifications = [];
+  let completed;
+  await handleButton({
+    customId: confirmationId,
+    user: { id: senderId },
+    client: { users: { fetch: async (id) => ({
+      id,
+      send: async (payload) => { notifications.push(payload); },
+    }) } },
+    update: async (payload) => { completed = payload; return payload; },
+    followUp: async (payload) => payload,
+  }, { db: store.db });
+  assert.match(completed.content, /Transferred \*\*\$50\*\*/);
+  assert.equal(getWallet(store.db, senderId).wallet_balance, 150);
+  assert.equal(getWallet(store.db, recipientId).wallet_balance, 50);
+  assert.equal(notifications.length, 1);
+  assert.match(notifications[0].content, /received \*\*\$50\*\*/);
+  assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type IN ('player_transfer', 'player_transfer_received')").get().count, 2);
+
+  let repeated;
+  await handleButton({
+    customId: confirmationId,
+    user: { id: senderId },
+    reply: async (payload) => { repeated = payload; return payload; },
+  }, { db: store.db });
+  assert.match(repeated.content, /no longer pending/);
+  assert.equal(getWallet(store.db, senderId).wallet_balance, 150);
+  assert.equal(notifications.length, 1);
+
+  let recipientModal;
+  await handleTransferUserSelect({
+    customId: 'gv:economy:transfer:recipient',
+    values: [recipientId],
+    user: { id: senderId },
+    showModal: async (modal) => { recipientModal = modal; return modal; },
+  });
+  assert.equal(recipientModal.data.custom_id, `gv:economy:modal:transfer:${recipientId}`);
+  let modalPrompt;
+  await handleEconomyModal({
+    customId: recipientModal.data.custom_id,
+    id: 'panel-transfer-modal',
+    user: { id: senderId },
+    fields: { getTextInputValue: (key) => key === 'amount' ? '10' : 'Panel payment' },
+    reply: async (payload) => { modalPrompt = payload; return payload; },
+  }, { db: store.db });
+  assert.match(modalPrompt.embeds[0].data.description, /\$10/);
+  const panelConfirmation = store.db.prepare('SELECT * FROM economy_transfer_confirmations WHERE creation_key = ?')
+    .get('panel-transfer-modal');
+  assert.equal(panelConfirmation.recipient_id, recipientId);
+  assert.equal(panelConfirmation.status, 'pending');
+  assert.equal(getWallet(store.db, senderId).wallet_balance, 150);
+  let panelCancelled;
+  await handleButton({
+    customId: modalPrompt.components[0].components[1].data.custom_id,
+    user: { id: senderId },
+    update: async (payload) => { panelCancelled = payload; return payload; },
+  }, { db: store.db });
+  assert.match(panelCancelled.content, /cancelled/i);
+
+  const expired = createTransferConfirmation(store.db, {
+    senderId,
+    recipientId,
+    amount: 10,
+    creationKey: 'expired-transfer',
+    now: new Date('2000-01-01T00:00:00.000Z'),
+  });
+  store.db.prepare('UPDATE economy_transfer_confirmations SET expires_at = ? WHERE confirmation_id = ?')
+    .run('1999-12-31T23:59:59.000Z', expired.confirmation_id);
+  let expiredReply;
+  await handleButton({
+    customId: `gv:economy:transfer:confirm:${expired.confirmation_id}`,
+    user: { id: senderId },
+    update: async (payload) => { expiredReply = payload; return payload; },
+  }, { db: store.db });
+  assert.match(expiredReply.content, /expired/i);
+  assert.equal(store.db.prepare('SELECT status FROM economy_transfer_confirmations WHERE confirmation_id = ?').get(expired.confirmation_id).status, 'expired');
+  assert.equal(getWallet(store.db, senderId).wallet_balance, 150);
+});
+
 test('economy purchase slash command resolves product names and only charges after confirmation', async (t) => {
   const store = makeTempDatabase(t);
   const env = createPanelEnvironment(store.db);
@@ -430,6 +592,7 @@ test('economy game slash commands and decision buttons connect to persistent gam
 
   const blackjack = await handleEconomyCommand(env.interaction('blackjack', { getInteger: () => 100 }, playerId), { db: store.db });
   assert.match(blackjack.embeds[0].data.title, /Blackjack/);
+  assert.equal(blackjack.ephemeral, true);
   assert.equal(blackjack.components.length, 1);
   if (blackjack.components[0].components.some((button) => button.data.custom_id.endsWith(':stand'))) {
     const standId = blackjack.components[0].components[1].data.custom_id;
@@ -439,6 +602,7 @@ test('economy game slash commands and decision buttons connect to persistent gam
     let settled;
     await handleButton({ customId: standId, user: { id: playerId }, update: async (payload) => { settled = payload; return payload; } }, { db: store.db });
     assert.equal(settled.components.length, 1);
+    assert.equal(settled.components[0].components[0].data.label, 'Share Result');
     const shareId = settled.components[0].components[0].data.custom_id;
     const publicMessages = [];
     const publicChannel = { id: channelId, isTextBased: () => true, send: async (payload) => { publicMessages.push(payload); return { id: 'public-game-result' }; } };
@@ -446,17 +610,38 @@ test('economy game slash commands and decision buttons connect to persistent gam
     await handleButton({ customId: shareId, user: { id: 'another-player' }, channel: publicChannel, reply: async (payload) => { deniedShare = payload; return payload; } }, { db: store.db });
     assert.match(deniedShare.content, /Only the player who completed/);
     assert.equal(publicMessages.length, 0);
+    setConfigValue(store.db, 'ECONOMY_VICTORY_CHANNEL_ID', channelId);
+    savePanelTemplate(store.db, 'economy_game_result',
+      '🏆 {{game_name}} Update',
+      '<@{{player_id}}> {{result}}\nWager {{wager}} • payout {{payout}}');
     let shared;
-    await handleButton({ customId: shareId, user: { id: playerId }, channel: publicChannel, update: async (payload) => { shared = payload; return payload; } }, { db: store.db });
-    assert.match(shared.content, /shared in this channel/);
+    await handleButton({
+      customId: shareId,
+      user: { id: playerId },
+      channel: publicChannel,
+      channelId,
+      client: { channels: { fetch: async () => publicChannel } },
+      deferUpdate: async () => {},
+      followUp: async (payload) => { shared = payload; return payload; },
+    }, { db: store.db });
+    assert.match(shared.content, /shared in <#.*>/);
     assert.equal(publicMessages.length, 1);
     assert.deepEqual(publicMessages[0].allowedMentions, { parse: [] });
+    assert.equal(publicMessages[0].components[0].components[0].data.label, 'Play Game');
+    assert.match(publicMessages[0].embeds[0].data.title, /Blackjack Update/);
+    assert.match(publicMessages[0].embeds[0].data.description, /payout \$[\d,]+/);
     assert.equal(store.db.prepare("SELECT status FROM economy_game_publications WHERE publication_id = ?").get(shareId.split(':').at(-1)).status, 'published');
   }
 
+  setConfigValue(store.db, 'ECONOMY_GAME_MAX_BET', 12000);
+  savePanelTemplate(store.db, 'economy_games',
+    '🎮 Custom Arcade',
+    'Custom wager display: {{max_bet}}');
   let gameMenu;
   await handleButton({ customId: 'gv:economy:games', user: { id: playerId }, reply: async (payload) => { gameMenu = payload; return payload; } }, { db: store.db });
   assert.equal(gameMenu.ephemeral, true);
+  assert.match(gameMenu.embeds[0].data.title, /Custom Arcade/);
+  assert.match(gameMenu.embeds[0].data.description, /\$12,000/);
   assert.equal(gameMenu.components[0].components[0].data.custom_id, 'gv:economy:games:select');
   assert.equal(gameMenu.components[0].components[0].options.length, 7);
   let wagerModal;
@@ -486,9 +671,9 @@ test('economy game slash commands and decision buttons connect to persistent gam
   if (chickenProgress.components[0]?.components.some((button) => button.data.custom_id.endsWith(':cashout'))) {
     let cashedOut;
     await handleButton({ customId: chickenProgress.components[0].components[1].data.custom_id, user: { id: playerId }, update: async (payload) => { cashedOut = payload; return payload; } }, { db: store.db });
-    assert.equal(cashedOut.components[0].components[0].data.label, 'Share Result in Chat');
+    assert.equal(cashedOut.components[0].components[0].data.label, 'Share Result');
   } else {
-    assert.equal(chickenProgress.components[0].components[0].data.label, 'Share Result in Chat');
+    assert.equal(chickenProgress.components[0].components[0].data.label, 'Share Result');
   }
 });
 
@@ -809,7 +994,7 @@ test('economy schema upgrades legacy wallet rows additively without resetting ba
   getWallet(store.db, 'legacy-wallet', '2026-10-31T12:00:00.000Z');
   store.db.prepare('UPDATE economy_accounts SET wallet_balance = 4321 WHERE user_id = ?').run('legacy-wallet');
   store.db.exec('ALTER TABLE economy_accounts DROP COLUMN last_daily_reward_at');
-  store.db.exec('DROP INDEX economy_transactions_idempotency; ALTER TABLE economy_transactions DROP COLUMN idempotency_key;');
+  store.db.exec('DROP INDEX economy_transactions_idempotency; DROP INDEX economy_transactions_job_activity; ALTER TABLE economy_transactions DROP COLUMN idempotency_key; ALTER TABLE economy_transactions DROP COLUMN job_role_id;');
   store.db.exec('ALTER TABLE economy_cash_drops DROP COLUMN claimed_message_updated_at; ALTER TABLE economy_cash_drops DROP COLUMN claimed_at; ALTER TABLE economy_cash_drops DROP COLUMN claimed_by;');
   const reopened = store.reopen();
   const columns = new Set(reopened.pragma('table_info(economy_accounts)').map((column) => column.name));
@@ -817,6 +1002,7 @@ test('economy schema upgrades legacy wallet rows additively without resetting ba
   const cashDropColumns = new Set(reopened.pragma('table_info(economy_cash_drops)').map((column) => column.name));
   assert.ok(columns.has('last_daily_reward_at'));
   assert.ok(transactionColumns.has('idempotency_key'));
+  assert.ok(transactionColumns.has('job_role_id'));
   assert.ok(cashDropColumns.has('claimed_by'));
   assert.ok(cashDropColumns.has('claimed_at'));
   assert.ok(cashDropColumns.has('claimed_message_updated_at'));
@@ -849,6 +1035,23 @@ test('Work rewards are bounded, cooldown-safe, atomic, and survive restarts', (t
   assert.equal(persisted.wallet_balance, second.account.wallet_balance);
   assert.equal(persisted.lifetime_earnings, second.account.lifetime_earnings);
   assert.equal(persisted.last_work_at, '2026-10-31T12:30:00.000Z');
+});
+
+test('job-specific Work cooldowns are isolated by Town Job and recorded for review', (t) => {
+  const store = makeTempDatabase(t);
+  const settings = { minimumReward: 50, maximumReward: 150, cooldownMinutes: 30 };
+  const mechanic = { id: 'a1b2c3d4', roleId: '1666064708795306151', cooldownMinutes: 10 };
+  const driver = { id: 'd4c3b2a1', roleId: '1666064708795306152', cooldownMinutes: 5 };
+  const start = new Date('2026-10-31T12:00:00.000Z');
+
+  assert.equal(claimWorkReward(store.db, 'worker-2', settings, start, mechanic).claimed, true);
+  const mechanicCooldown = claimWorkReward(store.db, 'worker-2', settings, new Date('2026-10-31T12:05:00.000Z'), mechanic);
+  assert.equal(mechanicCooldown.claimed, false);
+  assert.equal(mechanicCooldown.nextClaimAt, '2026-10-31T12:10:00.000Z');
+  assert.equal(claimWorkReward(store.db, 'worker-2', settings, new Date('2026-10-31T12:05:00.000Z'), driver).claimed, true);
+  assert.equal(claimWorkReward(store.db, 'worker-2', settings, new Date('2026-10-31T12:10:00.000Z'), mechanic).claimed, true);
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM economy_transactions WHERE type = ? AND job_role_id = ?')
+    .get('work', mechanic.roleId).count, 2);
 });
 
 test('Work checks current Town Jobs roles, explains the current job, and changes immediately with the role', async (t) => {
@@ -884,6 +1087,17 @@ test('Work checks current Town Jobs roles, explains the current job, and changes
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'work'").get().count, 0);
 
   player.roles.cache.set(firstRole, { name: 'City Mechanic' });
+  setConfigValue(store.db, 'TOWN_JOBS_ROLE_OPTIONS', [
+    { id: 'a1b2c3d4', roleId: firstRole, label: 'City Mechanic', description: 'Repair civilian vehicles around town.', emoji: '🛠️', action: 'give', style: 'primary', enabled: false },
+    { id: 'd4c3b2a1', roleId: secondRole, label: 'Roadside Assistance', description: 'Help stranded drivers return safely.', emoji: '🚗', action: 'give', style: 'success' },
+  ]);
+  const disabledJob = await clickWork();
+  assert.match(disabledJob.content, /active Town Job role/i);
+  assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'work'").get().count, 0);
+  setConfigValue(store.db, 'TOWN_JOBS_ROLE_OPTIONS', [
+    { id: 'a1b2c3d4', roleId: firstRole, label: 'City Mechanic', description: 'Repair civilian vehicles around town.', emoji: '🛠️', action: 'give', style: 'primary' },
+    { id: 'd4c3b2a1', roleId: secondRole, label: 'Roadside Assistance', description: 'Help stranded drivers return safely.', emoji: '🚗', action: 'give', style: 'success' },
+  ]);
   const firstWork = await clickWork();
   assert.match(firstWork.embeds[0].data.title, /City Mechanic/);
   assert.match(firstWork.embeds[0].data.description, /Repair civilian vehicles/);
@@ -930,9 +1144,10 @@ test('management configures and updates one panel; Wallet and Work stay private'
   assert.match(refreshed.content, /refreshed/);
   assert.equal(env.posts.length, 1);
   assert.equal(env.edits.length, 1);
-  const panelButtons = env.posts[0].components.flatMap((row) => row.components);
+  const panelButtons = env.posts[0].components[0].components
+    .flatMap((component) => component.components ?? []);
   assert.deepEqual(panelButtons.map((button) => button.data.label), [
-    'My Wallet', 'Work', 'Bank', 'Shop', 'Leaderboard', 'Games Arcade', 'History', 'Daily Rewards', 'Delivery Rush', 'Inventory',
+    'My Wallet', 'Work', 'Bank', 'Shop', 'Leaderboard', 'Games Arcade', 'History', 'Send Money', 'Daily Rewards', 'Delivery Rush', 'Inventory', 'Tickets',
   ]);
   assert.ok(panelButtons.every((button) => !button.data.disabled));
 
@@ -970,8 +1185,10 @@ test('compact Economy panel publishes at 11 AM Eastern once per date with only W
   const posted = await processEconomyDailyPanel(env.client, store.db, new Date('2026-11-09T16:00:00.000Z'));
   assert.equal(posted.posted, true);
   assert.equal(env.posts.length, 1);
-  assert.deepEqual(env.posts[0].components.flatMap((row) => row.components).map((button) => button.data.label), ['Wallet', 'Games', 'Shop']);
-  assert.deepEqual(env.posts[0].components.flatMap((row) => row.components).map((button) => button.data.custom_id), [
+  const dailyButtons = env.posts[0].components[0].components
+    .flatMap((component) => component.components ?? []);
+  assert.deepEqual(dailyButtons.map((button) => button.data.label), ['Wallet', 'Games', 'Shop']);
+  assert.deepEqual(dailyButtons.map((button) => button.data.custom_id), [
     'gv:economy:wallet', 'gv:economy:games', 'gv:economy:shop',
   ]);
   assert.equal(JSON.parse(store.db.prepare("SELECT value FROM settings WHERE key = 'ECONOMY_DAILY_PANEL_LAST_DATE'").get().value), '2026-11-09');

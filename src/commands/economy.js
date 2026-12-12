@@ -3,11 +3,17 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ContainerBuilder,
+  MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   StringSelectMenuBuilder,
+  TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
+  UserSelectMenuBuilder,
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement: ensureStaffManagement } = require('./staff');
@@ -33,11 +39,16 @@ const {
   setConfigValue,
   validId,
 } = require('../utils/discord');
-const { applyPanelCustomization, ensurePanelHeader } = require('./panelEditor');
+const {
+  applyPanelCustomization,
+  ensurePanelHeader,
+  renderPanelEmbed,
+} = require('./panelEditor');
 
 function getEconomySettings(db) {
   return {
     channelId: getConfigValue(db, 'ECONOMY_PANEL_CHANNEL_ID'),
+    victoryChannelId: getConfigValue(db, 'ECONOMY_VICTORY_CHANNEL_ID'),
     messageChannelId: getConfigValue(db, 'ECONOMY_PANEL_MESSAGE_CHANNEL_ID'),
     messageId: getConfigValue(db, 'ECONOMY_PANEL_MESSAGE_ID'),
     minimumReward: Number(getConfigValue(db, 'ECONOMY_WORK_MIN_REWARD') ?? config.ECONOMY_WORK_MIN_REWARD),
@@ -253,6 +264,69 @@ function transferToPlayer(db, fromUserId, toUserId, amount, description = 'Playe
     recordEconomyTransaction(db, { userId: toUserId, relatedUserId: fromUserId, type: 'player_transfer_received', amount, walletAfter: recipientWallet, bankAfter: recipient.bank_balance, description: `Incoming transfer from <@${fromUserId}>`, idempotencyKey: senderKey ? `${idempotencyKey}:recipient` : null, now });
     return { sender: getWallet(db, fromUserId, now), recipient: getWallet(db, toUserId, now), amount };
   })();
+}
+
+function createTransferConfirmation(db, { senderId, recipientId, amount, description = '', creationKey, now = new Date() }) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Transfer confirmation time is invalid.');
+  if (senderId === recipientId) throw new Error('You cannot transfer money to yourself.');
+  if (!validId(senderId) || !validId(recipientId)) throw new Error('Choose a valid server member.');
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
+    throw new Error('Transfer amount must be from 1 to 1,000,000,000.');
+  }
+  if (typeof creationKey !== 'string' || !creationKey) throw new Error('Transfer confirmation key is missing.');
+  const cleanDescription = String(description).trim().slice(0, 100);
+  const nowIso = nowDate.toISOString();
+  const existing = db.prepare('SELECT * FROM economy_transfer_confirmations WHERE creation_key = ?').get(creationKey);
+  if (existing) return existing;
+  const account = getWallet(db, senderId, nowIso);
+  if (account.wallet_balance < amount) throw new Error('You do not have enough wallet cash to make that transfer.');
+  const confirmationId = randomUUID();
+  const expiresAt = new Date(nowDate.getTime() + 10 * 60_000).toISOString();
+  db.prepare(`
+    INSERT INTO economy_transfer_confirmations
+      (confirmation_id, sender_id, recipient_id, amount, description, creation_key, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(confirmationId, senderId, recipientId, amount, cleanDescription, creationKey, nowIso, expiresAt);
+  return db.prepare('SELECT * FROM economy_transfer_confirmations WHERE confirmation_id = ?').get(confirmationId);
+}
+
+function transferConfirmationPayload(confirmation, currencyName) {
+  const expiresAt = Math.floor(new Date(confirmation.expires_at).getTime() / 1000);
+  return {
+    embeds: [makeEmbed(config.EMBED_COLORS.info, '💸 Confirm Player Transfer',
+      `Send **${formatCurrency(confirmation.amount, currencyName)}** to <@${confirmation.recipient_id}>?${confirmation.description ? `\n**Note:** ${confirmation.description}` : ''}\n\nThis confirmation is private, can only be used by you, and expires <t:${expiresAt}:R>.`)],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`gv:economy:transfer:confirm:${confirmation.confirmation_id}`).setLabel('Confirm Transfer').setEmoji('✅').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`gv:economy:transfer:cancel:${confirmation.confirmation_id}`).setLabel('Cancel').setEmoji('✖️').setStyle(ButtonStyle.Secondary),
+    )],
+    ephemeral: true,
+  };
+}
+
+function transferAmountModal(recipientId) {
+  const modal = new ModalBuilder()
+    .setCustomId(`gv:economy:modal:transfer:${recipientId}`)
+    .setTitle('Send Money');
+  const amount = new TextInputBuilder()
+    .setCustomId('amount')
+    .setLabel('Amount (1–1,000,000,000)')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(10)
+    .setPlaceholder('Enter a whole-dollar amount');
+  const description = new TextInputBuilder()
+    .setCustomId('description')
+    .setLabel('Optional note')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(false)
+    .setMaxLength(100)
+    .setPlaceholder('For example: Thanks for the ride!');
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(amount),
+    new ActionRowBuilder().addComponents(description),
+  );
+  return modal;
 }
 
 function createShopItem(db, item, createdBy, now = new Date().toISOString()) {
@@ -710,17 +784,32 @@ async function processEconomyCashDrops(client, db, now = new Date()) {
   return postPendingCashDrop(client, db, pending, nowDate);
 }
 
-function claimWorkReward(db, userId, settings, now = new Date()) {
+function claimWorkReward(db, userId, settings, now = new Date(), job = null) {
   const invalid = validateWorkSettings(settings);
   if (invalid) throw new Error(invalid);
   const nowDate = now instanceof Date ? now : new Date(now);
   if (!Number.isFinite(nowDate.getTime())) throw new Error('Work claim time is invalid.');
   const nowIso = nowDate.toISOString();
-  const cooldownMs = settings.cooldownMinutes * 60_000;
+  const cooldownMinutes = job?.cooldownMinutes ?? settings.cooldownMinutes;
+  if (!Number.isSafeInteger(cooldownMinutes) || cooldownMinutes < 1 || cooldownMinutes > 10080) {
+    throw new Error('Job cooldown must be between 1 minute and 7 days.');
+  }
+  const cooldownMs = cooldownMinutes * 60_000;
+  if (job && (job.enabled === false || job.available === false)) {
+    throw new Error('This Town Job is currently unavailable.');
+  }
+  if (job && !validId(job.roleId)) throw new Error('This Town Job configuration is invalid.');
   return db.transaction(() => {
     const account = ensureEconomyAccount(db, userId, nowIso);
-    if (account.last_work_at) {
-      const lastWorkTime = Date.parse(account.last_work_at);
+    const lastWorkAt = job?.cooldownMinutes != null
+      ? db.prepare(`
+        SELECT created_at FROM economy_transactions
+        WHERE user_id = ? AND job_role_id = ? AND type = 'work'
+        ORDER BY created_at DESC LIMIT 1
+      `).get(userId, job.roleId)?.created_at
+      : account.last_work_at;
+    if (lastWorkAt) {
+      const lastWorkTime = Date.parse(lastWorkAt);
       if (Number.isFinite(lastWorkTime)) {
         const nextWorkTime = lastWorkTime + cooldownMs;
         if (nowDate.getTime() < nextWorkTime) {
@@ -740,9 +829,9 @@ function claimWorkReward(db, userId, settings, now = new Date()) {
       WHERE user_id = ?
     `).run(walletBalance, lifetimeEarnings, nowIso, userId);
     db.prepare(`
-      INSERT INTO economy_transactions (id, user_id, type, amount, wallet_after, bank_after, created_at, metadata_json)
-      VALUES (?, ?, 'work', ?, ?, ?, ?, '{}')
-    `).run(randomUUID(), userId, reward, walletBalance, account.bank_balance, nowIso);
+      INSERT INTO economy_transactions (id, user_id, type, amount, wallet_after, bank_after, created_at, metadata_json, job_role_id)
+      VALUES (?, ?, 'work', ?, ?, ?, ?, '{}', ?)
+    `).run(randomUUID(), userId, reward, walletBalance, account.bank_balance, nowIso, job?.roleId ?? null);
     return {
       claimed: true,
       reward,
@@ -770,13 +859,15 @@ function economyPanelEmbed(settings) {
     ? `Every ${settings.cashDropIntervalMinutes} min • ${formatCurrency(settings.cashDropAmount, settings.currencyName)} • up to ${settings.cashDropMaxClaims} claim${settings.cashDropMaxClaims === 1 ? '' : 's'}`
     : 'Cash drops are currently paused.';
   return makeEmbed(settings.panelColor, '💰 GV GR • COMMUNITY ECONOMY',
-    'Earn, save, shop, and play. Wallet balances and transaction history are private.')
+    'Earn, save, transfer, shop, and play. Personal balances and transaction history stay private.')
     .addFields(
-      { name: '💼 Earn', value: `Select a Town Job to unlock Work: ${formatCurrency(settings.minimumReward, settings.currencyName)}–${formatCurrency(settings.maximumReward, settings.currencyName)} every ${settings.cooldownMinutes} min.\nDelivery Rush: ${formatCurrency(settings.deliveryMinimumReward, settings.currencyName)}–${formatCurrency(settings.deliveryMaximumReward * 2, settings.currencyName)}.`, inline: true },
-      { name: '💳 Spend & save', value: 'Check your wallet and bank, browse the shop, or view your inventory.', inline: true },
-      { name: '🎮 Games', value: 'Blackjack • Coin Flip • Roulette • Chicken Road', inline: true },
-      { name: '🎁 Bonuses', value: `Daily reward: ${formatCurrency(settings.dailyReward, settings.currencyName)} every ${settings.dailyRewardCooldownHours} hours.\nCash drops: ${dropInfo}`, inline: true },
-      { name: '🏆 Track progress', value: 'Open the leaderboard or browse your complete transaction history.', inline: true },
+      { name: '💼 Earn', value: `Town Jobs: ${formatCurrency(settings.minimumReward, settings.currencyName)}–${formatCurrency(settings.maximumReward, settings.currencyName)} every ${settings.cooldownMinutes} min.\nDelivery Rush: ${formatCurrency(settings.deliveryMinimumReward, settings.currencyName)}–${formatCurrency(settings.deliveryMaximumReward * 2, settings.currencyName)}.`, inline: true },
+      { name: '🏦 Banking', value: 'Private wallet and bank access, deposits, withdrawals, and confirmed player-to-player transfers.', inline: true },
+      { name: '🛍️ Shopping', value: 'Browse the shop and review your inventory.', inline: true },
+      { name: '🎮 Games', value: 'Blackjack • Coin Flip • Roulette • Chicken Road • Dice Duel • Scratch Card • Slots', inline: true },
+      { name: '🎁 Rewards', value: `Daily reward: ${formatCurrency(settings.dailyReward, settings.currencyName)} every ${settings.dailyRewardCooldownHours} hours.\nCash drops: ${dropInfo}`, inline: true },
+      { name: '🏆 Progress', value: 'Open the leaderboard or browse your private transaction history.', inline: true },
+      { name: '🎫 Tickets', value: 'View outstanding citations and pay approved fines from your wallet.', inline: true },
     )
     .setFooter({ text: 'GV GR • Virtual currency only' });
 }
@@ -793,11 +884,13 @@ function economyPanelComponents() {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Games Arcade').setEmoji('🎮').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId('gv:economy:transactions').setLabel('History').setEmoji('📜').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('gv:economy:transfer').setLabel('Send Money').setEmoji('💸').setStyle(ButtonStyle.Success),
     ),
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('gv:economy:daily').setLabel('Daily Rewards').setEmoji('🎁').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('gv:economy:delivery:start').setLabel('Delivery Rush').setEmoji('🚗').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId('gv:economy:inventory').setLabel('Inventory').setEmoji('🎒').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('gv:economy:tickets').setLabel('Tickets').setEmoji('🎫').setStyle(ButtonStyle.Secondary),
     ),
   ];
 }
@@ -814,6 +907,60 @@ function economyDailyPanelComponents() {
     new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Games').setEmoji('🎮').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('gv:economy:shop').setLabel('Shop').setEmoji('🛍️').setStyle(ButtonStyle.Success),
   )];
+}
+
+function splitPanelText(content) {
+  const displays = [];
+  let remaining = content;
+  while (remaining.length > 3900) {
+    let splitAt = remaining.lastIndexOf('\n', 3899);
+    if (splitAt < 1) splitAt = 3900;
+    if (splitAt < remaining.length
+      && remaining.charCodeAt(splitAt - 1) >= 0xd800
+      && remaining.charCodeAt(splitAt - 1) <= 0xdbff
+      && remaining.charCodeAt(splitAt) >= 0xdc00
+      && remaining.charCodeAt(splitAt) <= 0xdfff) splitAt -= 1;
+    displays.push(remaining.slice(0, splitAt));
+    remaining = remaining.slice(splitAt).replace(/^\n/, '');
+  }
+  if (remaining) displays.push(remaining);
+  return displays;
+}
+
+function economyPanelPayloadFromEmbed(embed, components, accentColor) {
+  const sections = [
+    embed.data.author?.name ? `-# ${embed.data.author.name}` : '',
+    `## ${embed.data.title || 'GV GR Economy'}`,
+    embed.data.description || '',
+    ...(embed.data.fields ?? []).map((field) => `**${field.name}**\n${field.value}`),
+    embed.data.footer?.text ? `-# ${embed.data.footer.text}` : '',
+  ].filter(Boolean);
+  const textParts = splitPanelText(sections.join('\n\n'));
+  if (textParts.length > 6) throw new Error('Economy panel text is too long to fit in the Components V2 panel. Reduce its description or custom sections.');
+  const container = new ContainerBuilder().setAccentColor(embed.data.color ?? accentColor);
+  for (const text of textParts) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+  }
+  container.addSeparatorComponents(new SeparatorBuilder()
+    .setDivider(true)
+    .setSpacing(SeparatorSpacingSize.Small));
+  for (const row of components) container.addActionRowComponents(row);
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
+function economyPanelPayload(settings, db) {
+  const customized = applyPanelCustomization(db, 'economy', economyPanelEmbed(settings), economyPanelComponents());
+  return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor);
+}
+
+function economyDailyPanelPayload(settings, db) {
+  const customized = applyPanelCustomization(db, 'economy_daily', economyDailyPanelEmbed(settings), economyDailyPanelComponents());
+  return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor);
 }
 
 const deliveryScenarios = [
@@ -985,6 +1132,7 @@ async function configureEconomy(interaction, ctx) {
   const deliveryCooldownMinutes = options.getInteger('delivery-cooldown-minutes') ?? current.deliveryCooldownMinutes;
   const maximumBet = options.getInteger('maximum-bet') ?? current.maximumBet;
   const dropChannel = options.getChannel('drop-channel');
+  const victoryChannel = options.getChannel('victory-channel');
   const dropAmount = options.getInteger('drop-amount') ?? current.cashDropAmount;
   const dropClaims = options.getInteger('drop-claims') ?? current.cashDropMaxClaims;
   const dropInterval = options.getInteger('drop-interval-minutes') ?? current.cashDropIntervalMinutes;
@@ -1014,6 +1162,7 @@ async function configureEconomy(interaction, ctx) {
   const changes = [];
   if (channel) changes.push(['ECONOMY_PANEL_CHANNEL_ID', channel.id]);
   if (dropChannel) changes.push(['ECONOMY_CASH_DROP_CHANNEL_ID', dropChannel.id]);
+  if (victoryChannel) changes.push(['ECONOMY_VICTORY_CHANNEL_ID', victoryChannel.id]);
   if (options.getInteger('minimum-reward') !== null) changes.push(['ECONOMY_WORK_MIN_REWARD', minimumReward]);
   if (options.getInteger('maximum-reward') !== null) changes.push(['ECONOMY_WORK_MAX_REWARD', maximumReward]);
   if (options.getInteger('cooldown-minutes') !== null) changes.push(['ECONOMY_WORK_COOLDOWN_MINUTES', cooldownMinutes]);
@@ -1028,7 +1177,7 @@ async function configureEconomy(interaction, ctx) {
   if (typeof dropsEnabled === 'boolean') changes.push(['ECONOMY_CASH_DROPS_ENABLED', dropsEnabled]);
   if (panelColor !== null) changes.push(['ECONOMY_PANEL_COLOR', panelColor]);
   if (shopColor !== null) changes.push(['ECONOMY_SHOP_COLOR', shopColor]);
-  if (!changes.length) return interaction.reply({ content: 'Provide a panel channel or at least one Work setting to configure.', ephemeral: true });
+  if (!changes.length) return interaction.reply({ content: 'Provide a panel, cash drop, or victory channel, or at least one economy setting to configure.', ephemeral: true });
   ctx.db.transaction(() => {
     for (const [key, value] of changes) setConfigValue(ctx.db, key, value);
     recordEconomyAudit(ctx.db, { actorId: interaction.user.id, action: 'settings_updated', reason: 'Economy configuration updated', newValue: JSON.stringify(Object.fromEntries(changes)) });
@@ -1059,8 +1208,7 @@ async function publishEconomyPanel(interaction, ctx) {
     || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
     return interaction.reply({ content: 'The bot needs View Channel, Send Messages, and Embed Links permissions in the Economy Panel channel.', ephemeral: true });
   }
-  const customized = applyPanelCustomization(ctx.db, 'economy', economyPanelEmbed(settings), economyPanelComponents());
-  const payload = { embeds: [customized.embed], components: customized.components };
+  const payload = economyPanelPayload(settings, ctx.db);
   let message;
   let savedMessageId = settings.messageId;
   const header = await ensurePanelHeader(interaction.client, ctx.db, 'economy', channel);
@@ -1134,17 +1282,11 @@ async function sendEconomyDailyPanel(client, db, now = new Date(), { force = fal
   if (!guild?.members?.me) return { posted: false, reason: 'permissions' };
   const permissions = channel.permissionsFor(guild.members.me);
   if (!permissions?.has(PermissionFlagsBits.ViewChannel)
-    || !permissions.has(PermissionFlagsBits.SendMessages)
-    || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
+    || !permissions.has(PermissionFlagsBits.SendMessages)) {
     return { posted: false, reason: 'permissions' };
   }
-  const customized = applyPanelCustomization(db, 'economy_daily', economyDailyPanelEmbed(settings), economyDailyPanelComponents());
   try {
-    const message = await channel.send({
-      embeds: [customized.embed],
-      components: customized.components,
-      allowedMentions: { parse: [] },
-    });
+    const message = await channel.send(economyDailyPanelPayload(settings, db));
     setConfigValue(db, 'ECONOMY_DAILY_PANEL_LAST_DATE', clock.date);
     setConfigValue(db, 'ECONOMY_DAILY_PANEL_MESSAGE_CHANNEL_ID', channel.id);
     setConfigValue(db, 'ECONOMY_DAILY_PANEL_MESSAGE_ID', message.id);
@@ -1184,6 +1326,8 @@ async function work(interaction, ctx) {
   const currentRoles = new Set(member ? memberRoleIds(member) : []);
   const job = getTownJobOptions(ctx.db).find((option) => option
     && typeof option.roleId === 'string'
+    && option.enabled !== false
+    && option.available !== false
     && currentRoles.has(option.roleId));
   if (!job) {
     const channelId = getConfigValue(ctx.db, 'TOWN_JOBS_PANEL_CHANNEL_ID');
@@ -1192,7 +1336,7 @@ async function work(interaction, ctx) {
   }
   let result;
   try {
-    result = claimWorkReward(ctx.db, interaction.user.id, settings);
+    result = claimWorkReward(ctx.db, interaction.user.id, settings, new Date(), job);
   } catch (error) {
     return interaction.reply({ content: error.message, ephemeral: true });
   }
@@ -1270,13 +1414,109 @@ async function handleBankCommand(interaction, ctx) {
     }
     if (action === 'transfer') {
       const target = interaction.options.getUser('member', true);
-      const result = transferToPlayer(ctx.db, interaction.user.id, target.id, amount, description, new Date().toISOString(), interaction.id);
-      return interaction.reply({ embeds: [makeEmbed(config.EMBED_COLORS.info, '💸 Transfer Complete', `Transferred **${formatCurrency(amount, getEconomySettings(ctx.db).currencyName)}** to <@${target.id}>.\n**Sender wallet:** ${formatCurrency(result.sender.wallet_balance, getEconomySettings(ctx.db).currencyName)}\n**Recipient wallet:** ${formatCurrency(result.recipient.wallet_balance, getEconomySettings(ctx.db).currencyName)}`)], ephemeral: true });
+      const confirmation = createTransferConfirmation(ctx.db, {
+        senderId: interaction.user.id,
+        recipientId: target.id,
+        amount,
+        description,
+        creationKey: interaction.id,
+      });
+      return interaction.reply(transferConfirmationPayload(confirmation, getEconomySettings(ctx.db).currencyName));
     }
   } catch (error) {
     return interaction.reply({ content: error.message, ephemeral: true });
   }
   return interaction.reply({ content: 'Bank action not recognized.', ephemeral: true });
+}
+
+async function handleTransferUserSelect(interaction) {
+  if (interaction.customId !== 'gv:economy:transfer:recipient') return null;
+  const recipientId = interaction.values[0];
+  if (!validId(recipientId) || recipientId === interaction.user.id) {
+    return interaction.update({ content: 'Choose another valid server member. No money was moved.', embeds: [], components: [] });
+  }
+  return interaction.showModal(transferAmountModal(recipientId));
+}
+
+async function handleTransferConfirmation(interaction, ctx, action, confirmationId) {
+  const confirmation = ctx.db.prepare('SELECT * FROM economy_transfer_confirmations WHERE confirmation_id = ?').get(confirmationId);
+  if (!confirmation || confirmation.sender_id !== interaction.user.id) {
+    return interaction.reply({ content: 'This transfer confirmation is unavailable or belongs to another player.', ephemeral: true });
+  }
+  if (confirmation.status !== 'pending') {
+    return interaction.reply({ content: 'This transfer is no longer pending.', ephemeral: true });
+  }
+  if (action === 'cancel') {
+    const result = ctx.db.prepare(`
+      UPDATE economy_transfer_confirmations SET status = 'cancelled'
+      WHERE confirmation_id = ? AND sender_id = ? AND status = 'pending'
+    `).run(confirmationId, interaction.user.id);
+    return interaction.update({
+      content: result.changes ? 'Transfer cancelled. No money was moved.' : 'This transfer is no longer pending.',
+      embeds: [],
+      components: [],
+    });
+  }
+
+  let result;
+  try {
+    result = ctx.db.transaction(() => {
+      const current = ctx.db.prepare('SELECT * FROM economy_transfer_confirmations WHERE confirmation_id = ?').get(confirmationId);
+      if (!current || current.sender_id !== interaction.user.id || current.status !== 'pending') {
+        throw new Error('This transfer is no longer pending.');
+      }
+      const now = new Date();
+      if (current.expires_at <= now.toISOString()) {
+        ctx.db.prepare("UPDATE economy_transfer_confirmations SET status = 'expired' WHERE confirmation_id = ? AND status = 'pending'")
+          .run(confirmationId);
+        return { expired: true };
+      }
+      const transfer = transferToPlayer(
+        ctx.db,
+        current.sender_id,
+        current.recipient_id,
+        current.amount,
+        current.description || 'Player transfer',
+        now.toISOString(),
+        `transfer-confirmation:${confirmationId}`,
+      );
+      const completed = ctx.db.prepare(`
+        UPDATE economy_transfer_confirmations
+        SET status = 'completed', completed_at = ?
+        WHERE confirmation_id = ? AND status = 'pending'
+      `).run(now.toISOString(), confirmationId);
+      if (!completed.changes) throw new Error('This transfer is no longer pending.');
+      return { transfer, confirmation: current, expired: false };
+    })();
+  } catch (error) {
+    ctx.db.prepare("UPDATE economy_transfer_confirmations SET status = 'cancelled' WHERE confirmation_id = ? AND status = 'pending'")
+      .run(confirmationId);
+    return interaction.update({ content: error.message, embeds: [], components: [] });
+  }
+  if (result.expired) {
+    return interaction.update({
+      content: 'This transfer confirmation expired. Start a new transfer if you still want to send money.',
+      embeds: [],
+      components: [],
+    });
+  }
+
+  await interaction.update({
+    content: `Transferred **${formatCurrency(result.confirmation.amount, getEconomySettings(ctx.db).currencyName)}** to <@${result.confirmation.recipient_id}>.`,
+    embeds: [],
+    components: [],
+  });
+  try {
+    const recipient = await interaction.client.users.fetch(result.confirmation.recipient_id);
+    await recipient.send({
+      content: `You received **${formatCurrency(result.confirmation.amount, getEconomySettings(ctx.db).currencyName)}** from <@${interaction.user.id}>.`,
+      allowedMentions: { users: [interaction.user.id] },
+    });
+  } catch (error) {
+    console.error('Could not notify economy transfer recipient:', error.message);
+    await interaction.followUp({ content: 'The transfer completed, but I could not deliver a direct-message notification to the recipient.', ephemeral: true });
+  }
+  return result.transfer;
 }
 
 async function handleDailyRewardCommand(interaction, ctx) {
@@ -1428,8 +1668,15 @@ function createGamePublication(db, { userId, gameType, resultText, wager, payout
 }
 
 function shareGameComponents(publicationId) {
-  return [new ActionRowBuilder().addComponents(new ButtonBuilder()
-    .setCustomId(`gv:economy:share:${publicationId}`).setLabel('Share Result in Chat').setEmoji('📣').setStyle(ButtonStyle.Secondary))];
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`gv:economy:share:${publicationId}`)
+        .setLabel('Share Result')
+        .setEmoji('📣')
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  ];
 }
 
 function completedGamePayload(db, interaction, gameType, resultText, wager, payout, embed, components = []) {
@@ -1450,21 +1697,62 @@ async function shareGameResult(interaction, ctx, publicationId) {
   const claimed = ctx.db.prepare("UPDATE economy_game_publications SET status = 'publishing' WHERE publication_id = ? AND status = 'pending'")
     .run(publicationId);
   if (!claimed.changes) return interaction.reply({ content: 'This result is already being shared or has already been posted.', ephemeral: true });
+  let sendStarted = false;
   try {
-    const channel = interaction.channel ?? await interaction.client.channels.fetch(interaction.channelId);
-    if (!channel?.isTextBased() || !channel.send) throw new Error('The current channel cannot receive messages.');
+    await interaction.deferUpdate();
+    const settings = getEconomySettings(ctx.db);
+    if (!validId(settings.victoryChannelId)) {
+      ctx.db.prepare("UPDATE economy_game_publications SET status = 'pending' WHERE publication_id = ? AND status = 'publishing'")
+        .run(publicationId);
+      return interaction.followUp({
+        content: 'Game-result sharing is not configured yet. Ask management to set `victory-channel` with `/economy configure`.',
+        ephemeral: true,
+      });
+    }
+    const channel = settings.victoryChannelId === interaction.channelId && interaction.channel
+      ? interaction.channel
+      : await interaction.client.channels.fetch(settings.victoryChannelId);
+    if (!channel?.isTextBased() || !channel.send) throw new Error('The configured victory channel cannot receive messages.');
+    const variables = {
+      game_name: publication.game_type.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()),
+      player_id: publication.user_id,
+      result: publication.result_text,
+      wager: formatCurrency(publication.wager, settings.currencyName),
+      payout: formatCurrency(publication.payout, settings.currencyName),
+      currency: settings.currencyName,
+    };
+    const resultEmbed = renderPanelEmbed(ctx.db, 'economy_game_result', variables);
+    const resultComponents = applyPanelCustomization(ctx.db, 'economy_game_result', resultEmbed, [
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Play Game').setEmoji('🎮').setStyle(ButtonStyle.Primary),
+      ),
+    ], variables).components;
+    sendStarted = true;
     const message = await channel.send({
-      embeds: [makeEmbed(getEconomySettings(ctx.db).panelColor, `🎮 ${publication.game_type.replaceAll('_', ' ').toUpperCase()} RESULT`,
-        `<@${publication.user_id}> ${publication.result_text}\n\n**Wager:** ${formatCurrency(publication.wager, getEconomySettings(ctx.db).currencyName)}\n**Payout:** ${formatCurrency(publication.payout, getEconomySettings(ctx.db).currencyName)}`)],
+      embeds: [resultEmbed],
+      components: resultComponents,
       allowedMentions: { parse: [] },
     });
     ctx.db.prepare("UPDATE economy_game_publications SET status = 'published', channel_id = ?, message_id = ? WHERE publication_id = ? AND status = 'publishing'")
       .run(channel.id, message.id, publicationId);
-    return interaction.update({ content: 'Your result was shared in this channel.', embeds: [], components: [] });
+    return interaction.followUp({
+      content: `Your result was shared in <#${channel.id}>.`,
+      ephemeral: true,
+    });
   } catch (error) {
-    ctx.db.prepare("UPDATE economy_game_publications SET status = 'pending' WHERE publication_id = ? AND status = 'publishing'").run(publicationId);
+    const retrySafe = !sendStarted || (Number.isInteger(error.status) && error.status >= 400 && error.status < 500);
+    if (retrySafe) {
+      ctx.db.prepare("UPDATE economy_game_publications SET status = 'pending' WHERE publication_id = ? AND status = 'publishing'")
+        .run(publicationId);
+    }
     console.error('Could not share economy game result:', error.message);
-    return interaction.reply({ content: 'I could not post your result here. Check channel permissions and try again.', ephemeral: true });
+    const message = retrySafe
+      ? 'I could not post your result. Check the configured victory channel and bot permissions, then try again.'
+      : 'I could not confirm whether Discord posted the result. The request will not be retried automatically to prevent duplicate announcements; ask management to verify the channel before trying again.';
+    return interaction.followUp({
+      content: message,
+      ephemeral: true,
+    });
   }
 }
 
@@ -2001,7 +2289,7 @@ async function handleEconomyTransactions(interaction, ctx) {
 }
 
 async function handleEconomyCommand(interaction, ctx) {
-  if (interaction.commandName !== 'economy') return null;
+  if (!['economy', 'game'].includes(interaction.commandName)) return null;
   const action = interaction.options.getSubcommand();
   if (action === 'access-role') return configureEconomyAccessRole(interaction, ctx);
   if (action === 'wallet') return showWallet(interaction, ctx);
@@ -2027,6 +2315,29 @@ async function handleEconomyCommand(interaction, ctx) {
 }
 
 async function handleEconomyModal(interaction, ctx) {
+  const transferModal = interaction.customId.match(/^gv:economy:modal:transfer:(\d{17,20})$/);
+  if (transferModal) {
+    const rawAmount = interaction.fields.getTextInputValue('amount').trim();
+    if (!/^\d{1,10}$/.test(rawAmount)) {
+      return interaction.reply({ content: 'Enter a whole-dollar amount from 1 to 1,000,000,000.', ephemeral: true });
+    }
+    const amount = Number(rawAmount);
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
+      return interaction.reply({ content: 'Enter a whole-dollar amount from 1 to 1,000,000,000.', ephemeral: true });
+    }
+    try {
+      const confirmation = createTransferConfirmation(ctx.db, {
+        senderId: interaction.user.id,
+        recipientId: transferModal[1],
+        amount,
+        description: interaction.fields.getTextInputValue('description'),
+        creationKey: interaction.id,
+      });
+      return interaction.reply(transferConfirmationPayload(confirmation, getEconomySettings(ctx.db).currencyName));
+    } catch (error) {
+      return interaction.reply({ content: error.message, ephemeral: true });
+    }
+  }
   if (interaction.customId === 'gv:economy:modal:staff-drop') {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const settings = getEconomySettings(ctx.db);
@@ -2228,40 +2539,62 @@ async function handleEconomyModal(interaction, ctx) {
   }
 }
 
-async function handleEconomyButton(interaction, ctx) {
+async function handleEconomyButton(interaction, ctx, routedCustomId = interaction.customId) {
   const managementResult = await handleEconomyManagementButton(interaction, ctx);
   if (managementResult) return managementResult;
   const gameAction = await handleGameButton(interaction, ctx);
   if (gameAction) return gameAction;
-  if (interaction.customId === 'gv:economy:wallet') return showWallet(interaction, ctx);
-  if (interaction.customId === 'gv:economy:work') return work(interaction, ctx);
-  if (interaction.customId === 'gv:economy:games') {
+  const transferConfirmation = routedCustomId.match(/^gv:economy:transfer:(confirm|cancel):([a-f0-9-]{36})$/);
+  if (transferConfirmation) return handleTransferConfirmation(interaction, ctx, transferConfirmation[1], transferConfirmation[2]);
+  if (routedCustomId === 'gv:economy:wallet') return showWallet(interaction, ctx);
+  if (routedCustomId === 'gv:economy:work') return work(interaction, ctx);
+  if (routedCustomId === 'gv:economy:games') {
+    const settings = getEconomySettings(ctx.db);
+    const maxBet = formatCurrency(settings.maximumBet, settings.currencyName);
+    const embed = renderPanelEmbed(ctx.db, 'economy_games', {
+      max_bet: maxBet,
+      maximum_bet: maxBet,
+      currency: settings.currencyName,
+    });
     return interaction.reply({
-      content: `🎮 **GV GR Games Arcade**\nChoose a game below. Wagers are limited to ${formatCurrency(getEconomySettings(ctx.db).maximumBet, getEconomySettings(ctx.db).currencyName)}. Completed results are private unless you choose to share them in this channel.`,
+      embeds: [embed],
       components: economyGamesMenu(),
       ephemeral: true,
     });
   }
-  if (interaction.customId === 'gv:economy:bank') return showBankPanel(interaction, ctx);
-  if (interaction.customId === 'gv:economy:bank:deposit' || interaction.customId === 'gv:economy:bank:withdraw') {
-    const action = interaction.customId.endsWith('deposit') ? 'deposit' : 'withdraw';
+  if (routedCustomId === 'gv:economy:bank') return showBankPanel(interaction, ctx);
+  if (routedCustomId === 'gv:economy:transfer') {
+    return interaction.reply({
+      content: 'Choose who should receive the transfer. No money moves until you review and confirm the amount.',
+      components: [new ActionRowBuilder().addComponents(
+        new UserSelectMenuBuilder()
+          .setCustomId('gv:economy:transfer:recipient')
+          .setPlaceholder('Select a server member')
+          .setMinValues(1)
+          .setMaxValues(1),
+      )],
+      ephemeral: true,
+    });
+  }
+  if (routedCustomId === 'gv:economy:bank:deposit' || routedCustomId === 'gv:economy:bank:withdraw') {
+    const action = routedCustomId.endsWith('deposit') ? 'deposit' : 'withdraw';
     return interaction.showModal(amountModal(`gv:economy:modal:bank:${action}`, `Bank ${action}`));
   }
-  if (interaction.customId === 'gv:economy:shop') return interaction.reply(shopPagePayload(ctx.db));
-  if (interaction.customId === 'gv:economy:leaderboard') return handleEconomyLeaderboard(interaction, ctx);
-  if (interaction.customId === 'gv:economy:daily') return handleDailyRewardCommand(interaction, ctx);
-  if (interaction.customId === 'gv:economy:inventory') {
+  if (routedCustomId === 'gv:economy:shop') return interaction.reply(shopPagePayload(ctx.db));
+  if (routedCustomId === 'gv:economy:leaderboard') return handleEconomyLeaderboard(interaction, ctx);
+  if (routedCustomId === 'gv:economy:daily') return handleDailyRewardCommand(interaction, ctx);
+  if (routedCustomId === 'gv:economy:inventory') {
     const inventory = getPlayerInventory(ctx.db, interaction.user.id);
     const description = inventory.length
       ? inventory.map((entry) => `**${entry.item_name}** • Qty: ${entry.quantity}\n${entry.description || 'No description'}`).join('\n\n')
       : 'You do not own any shop items yet.';
     return interaction.reply({ embeds: [makeEmbed(getEconomySettings(ctx.db).panelColor, '🎒 Inventory', description.slice(0, 4000))], ephemeral: true });
   }
-  if (interaction.customId === 'gv:economy:transactions') {
+  if (routedCustomId === 'gv:economy:transactions') {
     const result = economyTransactionsEmbed(ctx.db, interaction.user.id, 'Your Transactions', 0, interaction.user.id);
     return interaction.reply({ embeds: [result.embed], components: result.components, ephemeral: true });
   }
-  const transactionPage = interaction.customId.match(/^gv:economy:transactions:page:([^:]+):([^:]+):(-?\d+)$/);
+  const transactionPage = routedCustomId.match(/^gv:economy:transactions:page:([^:]+):([^:]+):(-?\d+)$/);
   if (transactionPage) {
     const [, viewerId, targetId, rawPage] = transactionPage;
     if (viewerId !== interaction.user.id) {
@@ -2271,17 +2604,17 @@ async function handleEconomyButton(interaction, ctx) {
     const result = economyTransactionsEmbed(ctx.db, targetId, targetId === viewerId ? 'Your Transactions' : 'Member Transactions', Number(rawPage), viewerId);
     return interaction.update({ embeds: [result.embed], components: result.components });
   }
-  if (['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots'].some((game) => interaction.customId === `gv:economy:${game}`)) {
-    const game = interaction.customId.split(':').at(-1);
+  if (['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots'].some((game) => routedCustomId === `gv:economy:${game}`)) {
+    const game = routedCustomId.split(':').at(-1);
     return interaction.showModal(gameBetModal(game));
   }
-  const shopPage = interaction.customId.match(/^gv:economy:shop:page:(\d+)$/);
+  const shopPage = routedCustomId.match(/^gv:economy:shop:page:(\d+)$/);
   if (shopPage) {
     const payload = shopPagePayload(ctx.db, Number(shopPage[1]));
     delete payload.ephemeral;
     return interaction.update(payload);
   }
-  const purchaseConfirmation = interaction.customId.match(/^gv:economy:shop:(confirm|cancel):([a-f0-9]{32})$/);
+  const purchaseConfirmation = routedCustomId.match(/^gv:economy:shop:(confirm|cancel):([a-f0-9]{32})$/);
   if (purchaseConfirmation) {
     const [, action, confirmationId] = purchaseConfirmation;
     if (action === 'cancel') {
@@ -2314,7 +2647,7 @@ async function handleEconomyButton(interaction, ctx) {
       components: [],
     });
   }
-  const shopBuy = interaction.customId.match(/^gv:economy:shop:buy:([a-f0-9-]{36})$/);
+  const shopBuy = routedCustomId.match(/^gv:economy:shop:buy:([a-f0-9-]{36})$/);
   if (shopBuy) {
     let prepared;
     try {
@@ -2328,8 +2661,8 @@ async function handleEconomyButton(interaction, ctx) {
     }
     return interaction.reply(shopPurchaseConfirmationPayload(prepared));
   }
-  if (interaction.customId === 'gv:economy:delivery:start') return startDeliveryRush(interaction, ctx);
-  const cashDropMatch = interaction.customId.match(/^gv:economy:drop:claim:([a-f0-9-]{36})$/);
+  if (routedCustomId === 'gv:economy:delivery:start') return startDeliveryRush(interaction, ctx);
+  const cashDropMatch = routedCustomId.match(/^gv:economy:drop:claim:([a-f0-9-]{36})$/);
   if (cashDropMatch) {
     const result = claimEconomyCashDrop(ctx.db, cashDropMatch[1], interaction.user.id);
     const messages = {
@@ -2343,7 +2676,7 @@ async function handleEconomyButton(interaction, ctx) {
     await updateClaimedCashDropMessage(interaction.client, ctx.db, drop);
     return interaction.reply({ content: `Cash drop claimed: **${formatCurrency(result.amount)}** added to your wallet.`, ephemeral: true });
   }
-  const match = interaction.customId.match(/^gv:economy:delivery:choose:([a-f0-9-]{36}):(fast|safe|shortcut)$/);
+  const match = routedCustomId.match(/^gv:economy:delivery:choose:([a-f0-9-]{36}):(fast|safe|shortcut)$/);
   if (match) return chooseDeliveryRoute(interaction, ctx, match[1], match[2]);
   return interaction.reply({ content: 'This Economy Panel action is not available yet.', ephemeral: true });
 }
@@ -2353,14 +2686,17 @@ module.exports = {
   claimDailyReward,
   claimEconomyCashDrop,
   claimWorkReward,
+  createTransferConfirmation,
   createShopItem,
   depositToBank,
   deliveryRoutes,
   editShopItem,
   economyPanelComponents,
   economyPanelEmbed,
+  economyPanelPayload,
   economyDailyPanelComponents,
   economyDailyPanelEmbed,
+  economyDailyPanelPayload,
   ensureEconomyAccount,
   getEconomyLeaderboard,
   getEconomySettings,
@@ -2378,6 +2714,7 @@ module.exports = {
   handleEconomyModal,
   handleEconomyManagementButton,
   handleEconomyManagementSelect,
+  handleTransferUserSelect,
   listShopItems,
   makeDeliveryGameComponents,
   processEconomyCashDrops,
@@ -2392,6 +2729,7 @@ module.exports = {
   resolveDeliveryGame,
   resolveDeliveryOutcome,
   rewardForDeliveryOutcome,
+  recordEconomyTransaction,
   startDeliveryGame,
   transferToPlayer,
   validateDeliverySettings,

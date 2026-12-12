@@ -10,6 +10,7 @@ const { createPanelComponents } = require('../src/commands/clock');
 const { handleOperationsCommand } = require('../src/commands/operations');
 const {
   buildAnnouncementComponents,
+  claimPublishedReward,
   createDraft,
   handleAnnouncementManagerInteraction,
   isHttpsUrl,
@@ -214,4 +215,64 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
   await handleAnnouncementManagerInteraction(duplicateInteraction, { db, client });
   assert.match(duplicateInteraction.lastUpdate.content, /already been published/i);
   assert.equal(publishedMessages, 1);
+});
+
+test('announcement private buttons DM their configured text and reward buttons enforce persistent cooldowns', async (t) => {
+  const db = createTestDatabase(t);
+  const draftId = createDraft(db, managerId);
+  const data = {
+    ...templateData('custom', {}, { db }),
+    title: 'Community rewards',
+    buttons: [
+      { type: 'private', label: 'Get details', emoji: '', message: 'Your private details.' },
+      { type: 'reward', label: 'Claim reward', emoji: '💵', amount: 250, cooldownMinutes: 60 },
+    ],
+  };
+  db.prepare(`
+    UPDATE announcement_drafts
+    SET data_json = ?, status = 'published', channel_id = ?, message_id = ?
+    WHERE id = ?
+  `).run(JSON.stringify(data), destinationId, 'published-message', draftId);
+
+  let dm;
+  let privateReply;
+  await handleAnnouncementManagerInteraction({
+    customId: `gv:ann:private:${draftId}:0`,
+    message: { id: 'published-message' },
+    channelId: destinationId,
+    user: {
+      id: hostId,
+      send: async (payload) => { dm = payload; },
+    },
+    reply: async (payload) => { privateReply = payload; return payload; },
+  }, { db });
+  assert.equal(dm.content, 'Your private details.');
+  assert.deepEqual(dm.allowedMentions, { parse: [] });
+  assert.match(privateReply.content, /sent you a private message/i);
+  assert.equal(privateReply.ephemeral, true);
+
+  const firstClaim = claimPublishedReward(db, draftId, 1, hostId, new Date('2025-01-01T00:00:00Z'));
+  assert.equal(firstClaim.claimed, true);
+  assert.equal(firstClaim.amount, 250);
+  const wallet = db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get(hostId);
+  assert.equal(wallet.wallet_balance, 250);
+
+  const cooldownClaim = claimPublishedReward(db, draftId, 1, hostId, new Date('2025-01-01T00:30:00Z'));
+  assert.equal(cooldownClaim.claimed, false);
+  assert.equal(cooldownClaim.reason, 'cooldown');
+  const afterCooldown = claimPublishedReward(db, draftId, 1, hostId, new Date('2025-01-01T01:00:00Z'));
+  assert.equal(afterCooldown.claimed, true);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get(hostId).wallet_balance, 500);
+
+  const invalidDraftId = createDraft(db, managerId);
+  db.prepare(`
+    UPDATE announcement_drafts
+    SET data_json = ?, status = 'published'
+    WHERE id = ?
+  `).run(JSON.stringify({
+    ...data,
+    buttons: [{ type: 'reward', label: 'Invalid reward', amount: 250, cooldownMinutes: 10081 }],
+  }), invalidDraftId);
+  const invalidClaim = claimPublishedReward(db, invalidDraftId, 0, hostId, new Date('2025-01-01T00:00:00Z'));
+  assert.deepEqual(invalidClaim, { claimed: false, reason: 'unavailable' });
 });

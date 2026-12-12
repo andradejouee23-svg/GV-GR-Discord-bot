@@ -17,15 +17,49 @@ const { handleClearBotMessagesButton, handleClearBotMessagesCommand, handleClear
 const { handleOperationsCommand, handleSessionPanelModal, submitSessionModal } = require('./commands/operations');
 const { handleAnnouncementManagerInteraction } = require('./commands/announcementManager');
 const { handleVehicleCommand, handleVehicleModal, processVehicleExpirations } = require('./commands/vehicles');
-const { handleTownJobsCommand } = require('./commands/townJobs');
-const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
-const { handleBlacklistButton, handleBlacklistCommand, handleBlacklistModal, handleBlacklistSelect, processBlacklistExpirations } = require('./commands/blacklist');
+const {
+  handleApplicationsCommand,
+  handleApplicationsDashboardButton,
+  handleApplicationsDashboardChannelSelect,
+} = require('./commands/applications');
+const {
+  handleTownJobsCommand,
+  handleTownJobsManagementButton,
+  handleTownJobsManagementChannelSelect,
+  handleTownJobsManagementModal,
+  handleTownJobsManagementSelect,
+} = require('./commands/townJobs');
+const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleTransferUserSelect, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
 const { handlePanelEditorButton, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
+const {
+  handleCustomPanelButton,
+  handleCustomPanelChannelSelect,
+  handleCustomPanelModal,
+  handleCustomPanelSelect,
+} = require('./commands/customPanels');
 const { handleFormsCommand, handleFormsModal, handleFormsSelect } = require('./commands/forms');
+const {
+  handleFormReviewButton,
+  handleFormReviewModal,
+  handleLinkedFormButton,
+  handleUniversalFormsButton,
+  handleUniversalFormsButtonAction,
+  handleUniversalFormsModal,
+  handleUniversalFormsSelect,
+  submitFormPage,
+} = require('./commands/universalForms');
 const { handleSalaryCommand } = require('./commands/salaries');
 const { processTownJobsSalaries } = require('./services/economySalaries');
 const { handleSafetyCommand, submitReport } = require('./commands/safety');
 const { handleStaffCommand } = require('./commands/staff');
+const {
+  handlePoliceModal,
+  handlePoliceUserSelect,
+  handleTicketCommandRouter,
+  handleTicketModal,
+  processTicketDeadlines,
+  processTicketRetention,
+} = require('./commands/tickets');
 const {
   handleStaffCenterCommand,
   handleShiftReminder,
@@ -69,6 +103,16 @@ if (requireSetup()) {
   };
   const runStaffTasks = async () => {
     try {
+      await processTicketDeadlines(client, db);
+    } catch (error) {
+      console.error('Ticket deadline processing failed:', error);
+    }
+    try {
+      await processTicketRetention(client, db);
+    } catch (error) {
+      console.error('Ticket retention processing failed:', error);
+    }
+    try {
       await processShiftReminders(client, db);
       await processWeeklyGoalReminders(client, db);
       await processStaffOfWeek(client, db);
@@ -76,7 +120,6 @@ if (requireSetup()) {
       await processTownJobsSalaries(client, db);
       await processEconomyCashDrops(client, db);
       await processEconomyDailyPanel(client, db);
-      await processBlacklistExpirations(client, db);
     } catch (error) {
       console.error('Staff background task failed:', error);
     }
@@ -90,7 +133,6 @@ if (requireSetup()) {
       GatewayIntentBits.GuildMembers,
       GatewayIntentBits.GuildPresences,
       GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
     ],
     partials: [Partials.Message],
   });
@@ -131,9 +173,6 @@ if (requireSetup()) {
 
   client.on(Events.InteractionCreate, async (interaction) => {
     try {
-      if (interaction.isButton() && interaction.customId.startsWith('gv:blacklist:username:')) {
-        return handleBlacklistButton(interaction, context);
-      }
       if (!interaction.inGuild()) {
         if (interaction.isRepliable()) {
           await interaction.reply({ content: 'This bot can only be used inside the Greenville RP server.', ephemeral: true });
@@ -142,7 +181,7 @@ if (requireSetup()) {
       }
 
       if (interaction.isChatInputCommand()) {
-        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleBlacklistCommand, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleSafetyCommand];
+        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleSafetyCommand];
         for (const handler of handlers) {
           const result = await handler(interaction, context);
           if (result !== null && result !== undefined) return;
@@ -155,9 +194,20 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
+        const linkedFormResult = await handleLinkedFormButton(interaction, context);
+        if (linkedFormResult !== null) return linkedFormResult;
+        if (interaction.customId.startsWith('gv:custom_panel:')) return handleCustomPanelButton(interaction, context);
+        if (interaction.customId.startsWith('gv:formreview:')) return handleFormReviewButton(interaction, context);
         if (interaction.customId.startsWith('gv:panel_editor:')) return handlePanelEditorButton(interaction, context);
         if (interaction.customId.startsWith('gv:clear-bots:')) return handleClearBotMessagesButton(interaction, context);
+        if (interaction.customId.startsWith('mgmt:uf:')) {
+          const result = await handleUniversalFormsButtonAction(interaction, context);
+          if (result !== null) return result;
+          return handleUniversalFormsButton(interaction, context);
+        }
         if (interaction.customId === 'mgmt:economy') return handleEconomyManagementButton(interaction, context);
+        if (interaction.customId.startsWith('mgmt:applications:')) return handleApplicationsDashboardButton(interaction, context);
+        if (interaction.customId.startsWith('mgmt:townjobs:')) return handleTownJobsManagementButton(interaction, context);
         if (interaction.customId.startsWith('mgmt:shift_confirm:') || interaction.customId.startsWith('mgmt:shift_cancel:')) {
           return handleManagementShiftConfirm(interaction, context);
         }
@@ -176,9 +226,6 @@ if (requireSetup()) {
       )) {
         return handleAnnouncementManagerInteraction(interaction, context);
       }
-      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:blacklist:select:')) {
-        return handleBlacklistSelect(interaction, context);
-      }
       if (interaction.isStringSelectMenu() && interaction.customId === 'gv:panel_editor:select') {
         return handlePanelEditorSelect(interaction, context);
       }
@@ -187,6 +234,24 @@ if (requireSetup()) {
       }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:forms:')) {
         return handleFormsSelect(interaction, context);
+      }
+      if (interaction.isStringSelectMenu() && interaction.customId === 'mgmt:townjobs:select') {
+        return handleTownJobsManagementSelect(interaction, context);
+      }
+      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:uf:')) {
+        return handleUniversalFormsSelect(interaction, context);
+      }
+      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:custom_panel:')) {
+        return handleCustomPanelSelect(interaction, context);
+      }
+      if (interaction.isChannelSelectMenu() && interaction.customId.startsWith('gv:custom_panel:channel:')) {
+        return handleCustomPanelChannelSelect(interaction, context);
+      }
+      if (interaction.isChannelSelectMenu() && interaction.customId === 'mgmt:townjobs:channel') {
+        return handleTownJobsManagementChannelSelect(interaction, context);
+      }
+      if (interaction.isChannelSelectMenu() && interaction.customId.startsWith('mgmt:applications:channel:')) {
+        return handleApplicationsDashboardChannelSelect(interaction, context);
       }
       if (interaction.isChannelSelectMenu() && interaction.customId === 'mgmt:clear-bots:channel') {
         return handleClearBotMessagesSelect(interaction, context);
@@ -204,14 +269,23 @@ if (requireSetup()) {
         return handleManagementShiftActionSelect(interaction, context);
       }
       if (interaction.isUserSelectMenu()) {
+        if (interaction.customId === 'gv:economy:transfer:recipient') return handleTransferUserSelect(interaction);
+        if (['gv:police:license:select', 'gv:police:create_ticket:select'].includes(interaction.customId)) {
+          return handlePoliceUserSelect(interaction, context);
+        }
         if (interaction.customId === 'mgmt:staff_history') return handleManagementSelect(interaction, context);
         if (interaction.customId === 'mgmt:vehicle:member') return handleManagementSelect(interaction, context);
         if (interaction.customId === 'owner:select_staff') return handleOwnerHistorySelect(interaction, context);
       }
       if (interaction.isModalSubmit()) {
+        if (interaction.customId.startsWith('gv:ticket:')) return handleTicketModal(interaction, context);
+        if (interaction.customId.startsWith('gv:police:')) return handlePoliceModal(interaction, context);
+        if (interaction.customId.startsWith('gv:form:submit:')) return submitFormPage(interaction, context);
+        if (interaction.customId.startsWith('gv:formreview:note:')) return handleFormReviewModal(interaction, context);
+        if (interaction.customId.startsWith('mgmt:uf:modal:')) return handleUniversalFormsModal(interaction, context);
+        if (interaction.customId.startsWith('gv:custom_panel:modal:')) return handleCustomPanelModal(interaction, context);
         if (interaction.customId.startsWith('gv:panel_editor:')) return handlePanelEditorModal(interaction, context);
         if (interaction.customId.startsWith('mgmt:forms:')) return handleFormsModal(interaction, context);
-        if (interaction.customId.startsWith('gv:blacklist:')) return handleBlacklistModal(interaction, context);
         if (interaction.customId.startsWith('gv:economy:')) return handleEconomyModal(interaction, context);
         if (interaction.customId === 'gv:report_submit') return submitReport(interaction, context);
         if (interaction.customId.startsWith('gv:session_start:')) return submitSessionModal(interaction, context);
@@ -220,6 +294,7 @@ if (requireSetup()) {
         if (interaction.customId.startsWith('gv:vehicle:')) return handleVehicleModal(interaction, context);
         if (interaction.customId.startsWith('owner:modal:')) return handleOwnerActionModal(interaction, context);
         if (interaction.customId.startsWith('mgmt:vehicle:')) return require('./commands/vehicles').handleVehicleManagementModal(interaction, context);
+        if (interaction.customId.startsWith('mgmt:townjobs:modal:')) return handleTownJobsManagementModal(interaction, context);
         if (interaction.customId.startsWith('mgmt:shift_modal:')) return handleManagementShiftModal(interaction, context);
       }
     } catch (error) {
@@ -231,14 +306,6 @@ if (requireSetup()) {
         return;
       }
       await interaction.reply({ content: 'Something went wrong while handling that request. The error has been logged.', ephemeral: true }).catch(() => {});
-    }
-  });
-
-  client.on(Events.MessageCreate, async (message) => {
-    try {
-      await require('./commands/blacklist').handleBlacklistSubmissionMessage(message, context);
-    } catch (error) {
-      console.error('Private blacklist username handling failed:', error);
     }
   });
 
@@ -270,7 +337,10 @@ if (requireSetup()) {
   process.on('unhandledRejection', (error) => console.error('Unhandled promise rejection:', error));
 
   client.login(process.env.DISCORD_TOKEN).catch((error) => {
-    console.error('Could not log in. Verify DISCORD_TOKEN and check the Discord Developer Portal:', error.message);
+    console.error(
+      'Could not log in. Verify DISCORD_TOKEN. If Discord reports "Used disallowed intents", enable Server Members and Presence intents under Developer Portal → Bot → Privileged Gateway Intents.',
+      error.message,
+    );
     process.exitCode = 1;
     closeBot();
   });

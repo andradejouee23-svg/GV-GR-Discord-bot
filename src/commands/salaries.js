@@ -32,6 +32,56 @@ function salaryListEmbed(db) {
     `**System:** ${enabled ? 'Running' : 'Paused'}\n**Multiple-role policy:** ${policy === 'highest' ? 'Highest salary only' : 'Combine eligible salaries'}\n\n${description}`.slice(0, 4000));
 }
 
+function saveSalaryEntry(db, roleId, amount, actorId, now = new Date().toISOString()) {
+  const existing = db.prepare('SELECT role_id FROM economy_job_salaries WHERE role_id = ?').get(roleId);
+  db.transaction(() => {
+    if (existing) {
+      db.prepare('UPDATE economy_job_salaries SET salary = ?, updated_by = ?, updated_at = ? WHERE role_id = ?')
+        .run(amount, actorId, now, roleId);
+    } else {
+      db.prepare(`
+        INSERT INTO economy_job_salaries (role_id, salary, enabled, updated_by, updated_at)
+        VALUES (?, ?, 1, ?, ?)
+      `).run(roleId, amount, actorId, now);
+    }
+    recordEconomyAudit(db, {
+      actorId,
+      targetId: roleId,
+      action: existing ? 'salary_updated' : 'salary_added',
+      newValue: String(amount),
+      now,
+    });
+  })();
+  return existing ? 'updated' : 'added';
+}
+
+function setSalaryEntryEnabled(db, roleId, enabled, actorId, now = new Date().toISOString()) {
+  const result = db.prepare('UPDATE economy_job_salaries SET enabled = ?, updated_by = ?, updated_at = ? WHERE role_id = ?')
+    .run(enabled ? 1 : 0, actorId, now, roleId);
+  if (!result.changes) return false;
+  recordEconomyAudit(db, { actorId, targetId: roleId, action: 'salary_toggled', newValue: String(enabled), now });
+  return true;
+}
+
+function updateSalaryPolicy(db, actorId, policy) {
+  setConfigValue(db, 'TOWN_JOBS_SALARY_POLICY', policy);
+  recordEconomyAudit(db, { actorId, action: 'salary_policy_changed', newValue: policy });
+}
+
+function setSalarySystemEnabled(db, actorId, enabled, now = new Date().toISOString()) {
+  setConfigValue(db, 'TOWN_JOBS_SALARIES_ENABLED', enabled);
+  if (enabled) {
+    const nextDueAt = new Date(Date.parse(now) + 30 * 60_000).toISOString();
+    db.prepare('UPDATE economy_salary_schedules SET next_due_at = ?').run(nextDueAt);
+  }
+  recordEconomyAudit(db, {
+    actorId,
+    action: enabled ? 'salaries_resumed' : 'salaries_paused',
+    newValue: String(enabled),
+    now,
+  });
+}
+
 async function addSalary(interaction, ctx) {
   if (!await ensureEconomyManagement(interaction, ctx.db)) return;
   const role = interaction.options.getRole('role', true);
@@ -44,12 +94,7 @@ async function addSalary(interaction, ctx) {
   if (ctx.db.prepare('SELECT role_id FROM economy_job_salaries WHERE role_id = ?').get(role.id)) {
     return interaction.reply({ content: 'This role already has a salary entry. Use `/salary set` to change it.', ephemeral: true });
   }
-  const now = new Date().toISOString();
-  ctx.db.prepare(`
-    INSERT INTO economy_job_salaries (role_id, salary, enabled, updated_by, updated_at)
-    VALUES (?, ?, 1, ?, ?)
-  `).run(role.id, amount, interaction.user.id, now);
-  recordEconomyAudit(ctx.db, { actorId: interaction.user.id, targetId: role.id, action: 'salary_added', newValue: String(amount), now });
+  saveSalaryEntry(ctx.db, role.id, amount, interaction.user.id);
   return interaction.reply({ content: `Enabled **${job.label}** salary at ${formatAmount(amount)} every 30 minutes.`, ephemeral: true });
 }
 
@@ -62,10 +107,10 @@ async function setSalary(interaction, ctx) {
   if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
     return interaction.reply({ content: 'Salary must be a whole number from 1 to 1,000,000,000.', ephemeral: true });
   }
-  const result = ctx.db.prepare('UPDATE economy_job_salaries SET salary = ?, updated_by = ?, updated_at = ? WHERE role_id = ?')
-    .run(amount, interaction.user.id, new Date().toISOString(), role.id);
-  if (!result.changes) return interaction.reply({ content: 'This role has no salary entry. Use `/salary add` first.', ephemeral: true });
-  recordEconomyAudit(ctx.db, { actorId: interaction.user.id, targetId: role.id, action: 'salary_updated', newValue: String(amount) });
+  if (!ctx.db.prepare('SELECT role_id FROM economy_job_salaries WHERE role_id = ?').get(role.id)) {
+    return interaction.reply({ content: 'This role has no salary entry. Use `/salary add` first.', ephemeral: true });
+  }
+  saveSalaryEntry(ctx.db, role.id, amount, interaction.user.id);
   return interaction.reply({ content: `Updated **${job.label}** salary to ${formatAmount(amount)} every 30 minutes.`, ephemeral: true });
 }
 
@@ -83,10 +128,9 @@ async function toggleSalary(interaction, ctx) {
   if (!await ensureEconomyManagement(interaction, ctx.db)) return;
   const role = interaction.options.getRole('role', true);
   const enabled = interaction.options.getBoolean('enabled', true);
-  const result = ctx.db.prepare('UPDATE economy_job_salaries SET enabled = ?, updated_by = ?, updated_at = ? WHERE role_id = ?')
-    .run(enabled ? 1 : 0, interaction.user.id, new Date().toISOString(), role.id);
-  if (!result.changes) return interaction.reply({ content: 'That role has no salary entry. Use `/salary add` first.', ephemeral: true });
-  recordEconomyAudit(ctx.db, { actorId: interaction.user.id, targetId: role.id, action: 'salary_toggled', newValue: String(enabled) });
+  if (!setSalaryEntryEnabled(ctx.db, role.id, enabled, interaction.user.id)) {
+    return interaction.reply({ content: 'That role has no salary entry. Use `/salary add` first.', ephemeral: true });
+  }
   return interaction.reply({ content: `Salary payments for <@&${role.id}> are now **${enabled ? 'enabled' : 'disabled'}**.`, ephemeral: true });
 }
 
@@ -96,19 +140,13 @@ async function setSalaryPolicy(interaction, ctx) {
   if (!['highest', 'combined'].includes(policy)) {
     return interaction.reply({ content: 'Choose highest or combined salaries.', ephemeral: true });
   }
-  setConfigValue(ctx.db, 'TOWN_JOBS_SALARY_POLICY', policy);
-  recordEconomyAudit(ctx.db, { actorId: interaction.user.id, action: 'salary_policy_changed', newValue: policy });
+  updateSalaryPolicy(ctx.db, interaction.user.id, policy);
   return interaction.reply({ content: `Multiple-role salary policy is now **${policy === 'highest' ? 'highest eligible salary' : 'combined salaries'}**.`, ephemeral: true });
 }
 
 async function pauseSalaries(interaction, ctx, enabled) {
   if (!await ensureEconomyManagement(interaction, ctx.db)) return;
-  setConfigValue(ctx.db, 'TOWN_JOBS_SALARIES_ENABLED', enabled);
-  if (enabled) {
-    const nextDueAt = new Date(Date.now() + 30 * 60_000).toISOString();
-    ctx.db.prepare('UPDATE economy_salary_schedules SET next_due_at = ?').run(nextDueAt);
-  }
-  recordEconomyAudit(ctx.db, { actorId: interaction.user.id, action: enabled ? 'salaries_resumed' : 'salaries_paused', newValue: String(enabled) });
+  setSalarySystemEnabled(ctx.db, interaction.user.id, enabled);
   return interaction.reply({ content: enabled
     ? 'Town Jobs salaries resumed. Existing schedules restart from now; no paused-period back pay will be issued.'
     : 'Town Jobs salary payments are paused. Wallets and existing payment history are unchanged.', ephemeral: true });
@@ -152,5 +190,10 @@ async function handleSalaryCommand(interaction, ctx) {
 
 module.exports = {
   handleSalaryCommand,
+  salaryRows,
   salaryListEmbed,
+  saveSalaryEntry,
+  setSalaryEntryEnabled,
+  setSalarySystemEnabled,
+  updateSalaryPolicy,
 };

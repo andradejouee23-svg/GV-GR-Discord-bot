@@ -6,7 +6,19 @@ const test = require('node:test');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
-const { getTownJobOptions, handleTownJobsCommand } = require('../src/commands/townJobs');
+const { setConfigValue } = require('../src/utils/discord');
+const {
+  getTownJobOptions,
+  handleTownJobsCommand,
+  handleTownJobsManagementButton,
+  handleTownJobsManagementChannelSelect,
+  handleTownJobsManagementModal,
+  handleTownJobsManagementSelect,
+  makeJobComponents,
+  openTownJobsManagementDashboard,
+  townJobsManagementPayload,
+  townJobsPanelPayload,
+} = require('../src/commands/townJobs');
 
 const managerRoleId = '1556064708795306157';
 const managerId = 'town-jobs-manager';
@@ -47,6 +59,7 @@ function createEnvironment(t) {
   const channels = new Map();
   const channel = {
     id: panelChannelId,
+    type: 0,
     guildId: guild.id,
     isTextBased: () => true,
     permissionsFor: () => ({ has: () => true }),
@@ -76,6 +89,20 @@ function commandInteraction(env, subcommand, options = {}, userId = managerId) {
     options: { getSubcommand: () => subcommand, ...options },
     reply: async (payload) => { lastReply = payload; return payload; },
     get lastReply() { return lastReply; },
+  };
+}
+
+function managementInteraction(env, customId, overrides = {}) {
+  return {
+    customId,
+    guild: env.guild,
+    guildId: env.guild.id,
+    client: env.client,
+    user: { id: managerId },
+    reply: async (payload) => payload,
+    update: async (payload) => payload,
+    showModal: async (modal) => modal,
+    ...overrides,
   };
 }
 
@@ -142,13 +169,20 @@ test('management configures roles and updates one persistent panel message', asy
   assert.match(secondPublish.content, /updated/);
   assert.equal(env.posts.length, 1);
   assert.equal(env.edits.length, 1);
-  assert.equal(env.posts[0].embeds[0].data.title, 'Town Jobs');
-  const publicPanelText = JSON.stringify(env.posts[0].embeds[0].data);
+  assert.equal(env.posts[0].flags, 32768);
+  assert.deepEqual(env.posts[0].embeds, []);
+  const panel = env.posts[0].components[0].toJSON();
+  assert.equal(panel.type, 17);
+  assert.equal(panel.components[0].type, 12);
+  assert.match(panel.components[0].items[0].media.url, /GV\+GR\+Town\+Jobs/);
+  assert.ok(panel.components.some((component) => component.type === 14 && component.divider));
+  const publicPanelText = panel.components.filter((component) => component.type === 10).map((component) => component.content).join('\n');
   assert.doesNotMatch(publicPanelText, /<@&/);
   for (const roleId of jobRoleIds) assert.equal(publicPanelText.includes(roleId), false);
   assert.match(publicPanelText, /Serve the community/);
-  assert.equal(env.posts[0].components[0].components[0].data.custom_id, `gv:townjobs:role:${getTownJobOptions(env.db)[0].id}`);
-  assert.equal(env.posts[0].components[0].components[0].data.emoji.name, '🚓');
+  const roleButtons = panel.components.filter((component) => component.type === 1).flatMap((row) => row.components);
+  assert.equal(roleButtons[0].custom_id, `gv:townjobs:role:${getTownJobOptions(env.db)[0].id}`);
+  assert.equal(roleButtons[0].emoji.name, '🚓');
   assert.deepEqual(getTownJobOptions(env.db).map((job) => job.roleId), [jobRoleIds[0]]);
 
   const movedChannel = {
@@ -163,6 +197,98 @@ test('management configures roles and updates one persistent panel message', asy
   }), { db: env.db });
   assert.match(moved.content, /published/);
   assert.equal(env.retiredPanels, 1);
+});
+
+test('Town Jobs panel payload keeps image, text, divider and role actions inside one V2 container', (t) => {
+  const env = createEnvironment(t);
+  setConfigValue(env.db, 'TOWN_JOBS_ROLE_OPTIONS', [{
+    id: 'a1b2c3d4', roleId: jobRoleIds[0], label: 'Police', description: 'Serve the community.',
+    emoji: '🚓', action: 'give', style: 'primary',
+  }]);
+  const payload = townJobsPanelPayload(env.db);
+  const panel = payload.components[0].toJSON();
+  assert.equal(payload.flags, 32768);
+  assert.deepEqual(payload.embeds, []);
+  assert.deepEqual(panel.components.map((component) => component.type), [12, 10, 14, 1]);
+});
+
+test('management dashboard exposes per-job editing and audited salary controls', async (t) => {
+  const env = createEnvironment(t);
+  const job = {
+    id: 'a1b2c3d4',
+    roleId: jobRoleIds[0],
+    label: 'State Police',
+    description: 'Serve the community.',
+    emoji: '🚓',
+    action: 'toggle',
+    style: 'primary',
+  };
+  env.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('TOWN_JOBS_ROLE_OPTIONS', JSON.stringify([job]));
+
+  const dashboard = await openTownJobsManagementDashboard(managementInteraction(env, 'mgmt:townjobs'), { db: env.db });
+  assert.ok(dashboard.components.flatMap((row) => row.components).some((component) => component.toJSON().custom_id === 'mgmt:townjobs:select'));
+  const addModal = await handleTownJobsManagementButton(managementInteraction(env, 'mgmt:townjobs:add'), { db: env.db });
+  assert.equal(addModal.toJSON().custom_id, 'mgmt:townjobs:modal:add');
+  await handleTownJobsManagementModal(managementInteraction(env, 'mgmt:townjobs:modal:add', {
+    fields: {
+      getTextInputValue: (key) => ({
+        role_id: jobRoleIds[1],
+        label: 'Fire Service',
+        description: 'Support the community.',
+        emoji: '🚒',
+        action: 'give',
+      }[key]),
+    },
+  }), { db: env.db });
+  assert.equal(getTownJobOptions(env.db).length, 2);
+
+  const selected = await handleTownJobsManagementSelect(managementInteraction(env, 'mgmt:townjobs:select', {
+    values: [job.id],
+  }), { db: env.db });
+  assert.ok(selected.components.flatMap((row) => row.components).some((component) => component.toJSON().custom_id === `mgmt:townjobs:salary:${job.id}`));
+  assert.ok(selected.components.flatMap((row) => row.components).some((component) => component.toJSON().custom_id === `mgmt:townjobs:activity:${job.id}`));
+
+  await handleTownJobsManagementButton(managementInteraction(env, `mgmt:townjobs:enabled:${job.id}`), { db: env.db });
+  assert.equal(getTownJobOptions(env.db)[0].enabled, false);
+  await handleTownJobsManagementButton(managementInteraction(env, `mgmt:townjobs:available:${job.id}`), { db: env.db });
+  assert.equal(getTownJobOptions(env.db)[0].available, false);
+  const disabledButton = makeJobComponents(getTownJobOptions(env.db))[0].components[0].toJSON();
+  assert.equal(disabledButton.disabled, true);
+  const cooldownModal = await handleTownJobsManagementButton(managementInteraction(env, `mgmt:townjobs:cooldown:${job.id}`), { db: env.db });
+  assert.equal(cooldownModal.toJSON().custom_id, `mgmt:townjobs:modal:cooldown:${job.id}`);
+  await handleTownJobsManagementModal(managementInteraction(env, `mgmt:townjobs:modal:cooldown:${job.id}`, {
+    fields: { getTextInputValue: () => '45' },
+  }), { db: env.db });
+  assert.equal(getTownJobOptions(env.db)[0].cooldownMinutes, 45);
+  const activityView = await handleTownJobsManagementButton(managementInteraction(env, `mgmt:townjobs:activity:${job.id}`), { db: env.db });
+  assert.match(activityView.embeds[0].data.description, /No Work activity/);
+
+  const editModal = await handleTownJobsManagementButton(managementInteraction(env, `mgmt:townjobs:edit:${job.id}`), { db: env.db });
+  assert.equal(editModal.toJSON().custom_id, `mgmt:townjobs:modal:edit:${job.id}`);
+  const edited = { label: 'Traffic Police', description: 'Keep roads safe.', emoji: '🚔', action: 'give', style: 'success' };
+  await handleTownJobsManagementModal(managementInteraction(env, `mgmt:townjobs:modal:edit:${job.id}`, {
+    fields: { getTextInputValue: (key) => edited[key] },
+  }), { db: env.db });
+  assert.equal(getTownJobOptions(env.db)[0].label, 'Traffic Police');
+  assert.equal(getTownJobOptions(env.db)[0].cooldownMinutes, 45);
+  assert.equal(getTownJobOptions(env.db)[0].enabled, false);
+  assert.equal(getTownJobOptions(env.db)[0].available, false);
+
+  const salaryModal = await handleTownJobsManagementButton(managementInteraction(env, `mgmt:townjobs:salary:${job.id}`), { db: env.db });
+  assert.equal(salaryModal.toJSON().custom_id, `mgmt:townjobs:modal:salary:${job.id}`);
+  await handleTownJobsManagementModal(managementInteraction(env, `mgmt:townjobs:modal:salary:${job.id}`, {
+    fields: { getTextInputValue: () => '2500' },
+  }), { db: env.db });
+  assert.equal(env.db.prepare('SELECT salary, enabled FROM economy_job_salaries WHERE role_id = ?').get(job.roleId).salary, 2500);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS count FROM staff_audit_logs WHERE action = 'economy_salary_added'").get().count, 1);
+
+  await handleTownJobsManagementButton(managementInteraction(env, `mgmt:townjobs:salary_toggle:${job.id}`), { db: env.db });
+  assert.equal(env.db.prepare('SELECT enabled FROM economy_job_salaries WHERE role_id = ?').get(job.roleId).enabled, 0);
+
+  const published = await handleTownJobsManagementChannelSelect(managementInteraction(env, 'mgmt:townjobs:channel', {
+    values: [panelChannelId],
+  }), { db: env.db });
+  assert.match(published.content, /Town Jobs panel published/);
 });
 
 test('role buttons assign, toggle, remove, and respect configured role behavior', async (t) => {
@@ -196,6 +322,14 @@ test('role buttons assign, toggle, remove, and respect configured role behavior'
   assert.equal(member.roles.cache.has(giveJob.roleId), true);
   await click(giveJob.id);
   assert.match(reply.content, /already have/);
+  setConfigValue(env.db, 'TOWN_JOBS_ROLE_OPTIONS', [
+    job,
+    removeJob,
+    { ...giveJob, available: false },
+  ]);
+  await click(giveJob.id);
+  assert.match(reply.content, /currently unavailable/i);
+  assert.equal(member.roles.cache.has(giveJob.roleId), true);
   assert.deepEqual(getTownJobOptions(env.db).map((option) => option.roleId), jobRoleIds);
 });
 

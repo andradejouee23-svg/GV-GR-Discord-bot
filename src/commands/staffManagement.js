@@ -79,6 +79,15 @@ function managementComponents() {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('mgmt:forms').setLabel('Forms').setEmoji('📝').setStyle(ButtonStyle.Secondary),
     ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('mgmt:townjobs').setLabel('Jobs & Payroll').setEmoji('🏢').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('mgmt:universal_forms').setLabel('Universal Forms').setEmoji('📋').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('mgmt:panel_editor').setLabel('Panels').setEmoji('🎨').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('mgmt:applications').setLabel('Applications').setEmoji('🪪').setStyle(ButtonStyle.Secondary),
+    ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('mgmt:police_dashboard').setLabel('Police Dashboard').setEmoji('🚓').setStyle(ButtonStyle.Secondary),
+    ),
   ];
 }
 
@@ -203,9 +212,19 @@ async function handleManagementButton(interaction, ctx) {
     case 'mgmt:overview': return interaction.update({ embeds: [rosterEmbed(ctx.db)], components: managementComponents() });
     case 'mgmt:activity': return interaction.update({ embeds: [activityEmbed(ctx.db)], components: managementComponents() });
     case 'mgmt:leaderboard': return interaction.update({ embeds: [weeklyLeaderboardEmbed(ctx.db)], components: managementComponents() });
-    case 'mgmt:vehicles': return interaction.update({ ...require('../commands/vehicles').vehicleMemberPickerPayload() });
+    case 'mgmt:vehicles': return interaction.reply({
+      ...require('../commands/vehicles').vehicleMemberPickerPayload(),
+      ephemeral: true,
+    });
     case 'mgmt:clear-bots': return require('./clearBotMessages').openCleanupChannelPicker(interaction, ctx);
     case 'mgmt:forms': return require('./forms').openFormsDashboard(interaction, ctx);
+    case 'mgmt:townjobs': return require('./townJobs').openTownJobsManagementDashboard(interaction, ctx);
+    case 'mgmt:universal_forms': return interaction.update({
+      ...require('./universalForms').formDashboardPayload(ctx.db, interaction.guildId),
+    });
+    case 'mgmt:panel_editor': return require('./panelEditor').openPanelEditor(interaction, ctx);
+    case 'mgmt:applications': return require('./applications').openApplicationsManagementDashboard(interaction, ctx);
+    case 'mgmt:police_dashboard': return require('./tickets').openPoliceDashboard(interaction, ctx);
     default:
       if (interaction.customId.startsWith('mgmt:vehicle:')) {
         return require('./vehicles').handleVehicleManagementButton(interaction, ctx);

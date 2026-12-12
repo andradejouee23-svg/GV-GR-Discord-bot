@@ -1,4 +1,5 @@
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const Database = require('better-sqlite3');
 const config = require('../../config');
 
@@ -24,6 +25,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       started_at TEXT NOT NULL,
       ended_at TEXT,
       duration_seconds INTEGER,
+      reward_amount INTEGER NOT NULL DEFAULT 0 CHECK(reward_amount >= 0),
+      display_player_count INTEGER CHECK(display_player_count IS NULL OR display_player_count >= 0),
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'completed'))
     );
 
@@ -52,6 +55,14 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       user_id TEXT NOT NULL,
       username TEXT NOT NULL,
       joined_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS session_reward_claims (
+      session_id INTEGER NOT NULL REFERENCES sessions(id),
+      user_id TEXT NOT NULL,
+      amount INTEGER NOT NULL CHECK(amount > 0),
+      claimed_at TEXT NOT NULL,
       PRIMARY KEY (session_id, user_id)
     );
 
@@ -132,6 +143,17 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
 
     CREATE INDEX IF NOT EXISTS announcement_drafts_expiry
       ON announcement_drafts(status, expires_at);
+
+    CREATE TABLE IF NOT EXISTS announcement_button_claims (
+      announcement_id TEXT NOT NULL REFERENCES announcement_drafts(id) ON DELETE CASCADE,
+      button_index INTEGER NOT NULL CHECK(button_index >= 0),
+      user_id TEXT NOT NULL,
+      claimed_at TEXT NOT NULL,
+      PRIMARY KEY (announcement_id, button_index, user_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS announcement_button_claims_user
+      ON announcement_button_claims(user_id, claimed_at DESC);
 
     CREATE TABLE IF NOT EXISTS vehicle_application_drafts (
       id TEXT PRIMARY KEY,
@@ -262,7 +284,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       bank_after INTEGER NOT NULL DEFAULT 0 CHECK(bank_after >= 0),
       created_at TEXT NOT NULL,
       metadata_json TEXT NOT NULL DEFAULT '{}',
-      idempotency_key TEXT
+      idempotency_key TEXT,
+      job_role_id TEXT
     );
 
     CREATE INDEX IF NOT EXISTS economy_transactions_user_created
@@ -270,6 +293,60 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
 
     CREATE INDEX IF NOT EXISTS economy_transactions_type_created
       ON economy_transactions(type, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS economy_transfer_confirmations (
+      confirmation_id TEXT PRIMARY KEY,
+      sender_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      amount INTEGER NOT NULL CHECK(amount > 0),
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'completed', 'cancelled', 'expired')),
+      creation_key TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS economy_transfer_confirmations_sender
+      ON economy_transfer_confirmations(sender_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS tickets (
+      ticket_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      issuer_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      fine_amount INTEGER NOT NULL CHECK(fine_amount > 0),
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'paid', 'void')),
+      created_at TEXT NOT NULL,
+      due_at TEXT,
+      overdue_at TEXT,
+      public_channel_id TEXT,
+      public_message_id TEXT,
+      paid_at TEXT,
+      paid_by TEXT,
+      voided_at TEXT,
+      voided_by TEXT,
+      void_reason TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE INDEX IF NOT EXISTS tickets_user_status
+      ON tickets(user_id, status, created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS tickets_guild_status
+      ON tickets(guild_id, status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS ticket_events (
+      event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL REFERENCES tickets(ticket_id),
+      actor_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS ticket_events_ticket
+      ON ticket_events(ticket_id, event_id DESC);
 
     CREATE TABLE IF NOT EXISTS economy_shop_items (
       id TEXT PRIMARY KEY,
@@ -553,6 +630,167 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE INDEX IF NOT EXISTS panel_editor_drafts_expiry
       ON panel_editor_drafts(expires_at);
 
+    CREATE TABLE IF NOT EXISTS custom_panels (
+      panel_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      color_hex TEXT NOT NULL DEFAULT '#4388D1',
+      footer_text TEXT NOT NULL DEFAULT '',
+      image_url TEXT,
+      channel_id TEXT,
+      message_id TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      archived_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS custom_panels_guild_updated
+      ON custom_panels(guild_id, archived_at, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS custom_panel_buttons (
+      button_id TEXT PRIMARY KEY,
+      panel_id TEXT NOT NULL REFERENCES custom_panels(panel_id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      emoji TEXT NOT NULL DEFAULT '',
+      style TEXT NOT NULL DEFAULT 'primary' CHECK(style IN ('primary', 'secondary', 'success', 'danger')),
+      action_type TEXT NOT NULL CHECK(action_type IN ('feature', 'form', 'panel')),
+      action_value TEXT NOT NULL,
+      UNIQUE(panel_id, position)
+    );
+
+    CREATE INDEX IF NOT EXISTS custom_panel_buttons_order
+      ON custom_panel_buttons(panel_id, position);
+
+    CREATE TABLE IF NOT EXISTS custom_panel_versions (
+      version_id TEXT PRIMARY KEY,
+      panel_id TEXT NOT NULL REFERENCES custom_panels(panel_id),
+      reason TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS custom_panel_versions_history
+      ON custom_panel_versions(panel_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS universal_forms (
+      form_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      destination_channel_id TEXT,
+      review_role_ids_json TEXT NOT NULL DEFAULT '[]',
+      confirmation_message TEXT NOT NULL DEFAULT '',
+      workflow_type TEXT NOT NULL DEFAULT 'standard',
+      passing_score INTEGER NOT NULL DEFAULT 7,
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+      deleted_at TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS universal_forms_guild_updated
+      ON universal_forms(guild_id, deleted_at, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS universal_form_questions (
+      question_id TEXT PRIMARY KEY,
+      form_id TEXT NOT NULL REFERENCES universal_forms(form_id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      answer_type TEXT NOT NULL CHECK(answer_type IN ('short', 'long', 'number', 'choice', 'dropdown', 'yes_no')),
+      required INTEGER NOT NULL DEFAULT 1 CHECK(required IN (0, 1)),
+      options_json TEXT NOT NULL DEFAULT '[]',
+      correct_option INTEGER,
+      UNIQUE(form_id, position)
+    );
+
+    CREATE INDEX IF NOT EXISTS universal_form_questions_order
+      ON universal_form_questions(form_id, position);
+
+    CREATE TABLE IF NOT EXISTS universal_form_button_links (
+      guild_id TEXT NOT NULL,
+      component_id TEXT NOT NULL,
+      form_id TEXT NOT NULL REFERENCES universal_forms(form_id),
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(guild_id, component_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS universal_form_button_links_form
+      ON universal_form_button_links(form_id);
+
+    CREATE TABLE IF NOT EXISTS universal_form_drafts (
+      draft_id TEXT PRIMARY KEY,
+      form_id TEXT NOT NULL REFERENCES universal_forms(form_id),
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      page INTEGER NOT NULL DEFAULT 0,
+      answers_json TEXT NOT NULL DEFAULT '[]',
+      questions_json TEXT NOT NULL DEFAULT '[]',
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS universal_form_drafts_expiry
+      ON universal_form_drafts(expires_at);
+
+    CREATE TABLE IF NOT EXISTS universal_form_submissions (
+      submission_id TEXT PRIMARY KEY,
+      draft_id TEXT NOT NULL UNIQUE,
+      form_id TEXT NOT NULL REFERENCES universal_forms(form_id),
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      answers_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'reviewing', 'accepted', 'declined')),
+      result_score INTEGER,
+      result_status TEXT,
+      reviewer_id TEXT,
+      review_notes TEXT NOT NULL DEFAULT '',
+      destination_channel_id TEXT,
+      review_message_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS universal_form_submissions_form_created
+      ON universal_form_submissions(form_id, created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS universal_form_submissions_user_created
+      ON universal_form_submissions(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS universal_form_submission_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      submission_id TEXT NOT NULL REFERENCES universal_form_submissions(submission_id),
+      actor_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS universal_form_submission_history_submission
+      ON universal_form_submission_history(submission_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS driver_certifications (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      certification_type TEXT NOT NULL CHECK(certification_type IN ('atsv', 'driver_license')),
+      submission_id TEXT NOT NULL REFERENCES universal_form_submissions(submission_id),
+      issued_by TEXT NOT NULL,
+      issued_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
+      revoked_by TEXT,
+      revoked_at TEXT,
+      PRIMARY KEY (guild_id, user_id, certification_type)
+    );
+
+    CREATE INDEX IF NOT EXISTS driver_certifications_status
+      ON driver_certifications(guild_id, certification_type, status, issued_at DESC);
+
     CREATE TABLE IF NOT EXISTS staff_profiles (
       user_id TEXT PRIMARY KEY REFERENCES staff(user_id),
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'break', 'suspended', 'demoted', 'removed')),
@@ -649,18 +887,42 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       ON staff_audit_logs(target_id, created_at);
   `);
 
+  const sessionColumns = new Set(db.pragma('table_info(sessions)').map((column) => column.name));
+  if (!sessionColumns.has('reward_amount')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN reward_amount INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!sessionColumns.has('display_player_count')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN display_player_count INTEGER');
+  }
+
   const accountColumns = new Set(db.pragma('table_info(economy_accounts)').map((column) => column.name));
   if (!accountColumns.has('last_daily_reward_at')) {
     db.exec('ALTER TABLE economy_accounts ADD COLUMN last_daily_reward_at TEXT');
   }
 
+  const ticketColumns = new Set(db.pragma('table_info(tickets)').map((column) => column.name));
+  for (const [column, definition] of [
+    ['due_at', 'TEXT'],
+    ['overdue_at', 'TEXT'],
+    ['public_channel_id', 'TEXT'],
+    ['public_message_id', 'TEXT'],
+  ]) {
+    if (!ticketColumns.has(column)) db.exec(`ALTER TABLE tickets ADD COLUMN ${column} ${definition}`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS tickets_due_open ON tickets(status, due_at) WHERE status = 'open'`);
+
   const transactionColumns = new Set(db.pragma('table_info(economy_transactions)').map((column) => column.name));
   if (!transactionColumns.has('idempotency_key')) {
     db.exec('ALTER TABLE economy_transactions ADD COLUMN idempotency_key TEXT');
   }
+  if (!transactionColumns.has('job_role_id')) {
+    db.exec('ALTER TABLE economy_transactions ADD COLUMN job_role_id TEXT');
+  }
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS economy_transactions_idempotency
       ON economy_transactions(idempotency_key) WHERE idempotency_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS economy_transactions_job_activity
+      ON economy_transactions(job_role_id, created_at DESC) WHERE type = 'work';
   `);
 
   const cashDropColumns = new Set(db.pragma('table_info(economy_cash_drops)').map((column) => column.name));
@@ -702,6 +964,14 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const panelEditorColumns = new Set(db.pragma('table_info(panel_editor_configs)').map((column) => column.name));
   if (!panelEditorColumns.has('fields_json')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN fields_json TEXT NOT NULL DEFAULT '[]'");
   if (!panelEditorColumns.has('header_image_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_position TEXT NOT NULL DEFAULT 'top'");
+  const universalFormColumns = new Set(db.pragma('table_info(universal_forms)').map((column) => column.name));
+  if (!universalFormColumns.has('workflow_type')) db.exec("ALTER TABLE universal_forms ADD COLUMN workflow_type TEXT NOT NULL DEFAULT 'standard'");
+  if (!universalFormColumns.has('passing_score')) db.exec('ALTER TABLE universal_forms ADD COLUMN passing_score INTEGER NOT NULL DEFAULT 7');
+  const universalQuestionColumns = new Set(db.pragma('table_info(universal_form_questions)').map((column) => column.name));
+  if (!universalQuestionColumns.has('correct_option')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN correct_option INTEGER');
+  const universalSubmissionColumns = new Set(db.pragma('table_info(universal_form_submissions)').map((column) => column.name));
+  if (!universalSubmissionColumns.has('result_score')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_score INTEGER');
+  if (!universalSubmissionColumns.has('result_status')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_status TEXT');
   const appealColumns = new Set(db.pragma('table_info(blacklist_appeals)').map((column) => column.name));
   if (!appealColumns.has('applicant_response')) db.exec("ALTER TABLE blacklist_appeals ADD COLUMN applicant_response TEXT NOT NULL DEFAULT ''");
   const vehicleColumns = new Set(db.pragma('table_info(vehicle_applications)').map((column) => column.name));
@@ -765,8 +1035,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     },
     {
       id: '00000000-0000-4000-8000-000000000002',
-      name: 'Blacklisted Vehicle Exception Review',
-      description: 'Request management review for an exception related to a blacklisted vehicle. This purchase does not bypass blacklist status; approval is required.',
+      name: 'Vehicle Restriction Exception Review',
+      description: 'Request management review for an exception to a configured vehicle restriction. Purchase does not guarantee approval.',
       price: 750,
       category: 'Vehicle Services',
     },
@@ -780,6 +1050,115 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
         ON CONFLICT(id) DO NOTHING
       `).run(item.id, item.name, item.description, item.price, item.category, seededAt, seededAt);
     }
+    db.prepare(`
+      UPDATE economy_shop_items
+      SET name = ?, description = CASE WHEN description = ? THEN ? ELSE description END
+      WHERE id = ? AND name = ?
+    `).run(
+      'Vehicle Restriction Exception Review',
+      'Request management review for an exception related to a blacklisted vehicle. This purchase does not bypass blacklist status; approval is required.',
+      'Request management review for an exception to a configured vehicle restriction. Purchase does not guarantee approval.',
+      '00000000-0000-4000-8000-000000000002',
+      'Blacklisted Vehicle Exception Review',
+    );
+  })();
+
+  const drivingQuestions = [
+    { label: 'At an empty stop sign, what must you do?', options: ['Slow down and roll through if it looks clear.', 'Come to a complete stop, then check and yield as required before proceeding.', 'Honk and continue without stopping.', 'Stop only if another vehicle arrives.'], correct: 1 },
+    { label: 'What does a steady yellow signal require?', options: ['Speed up to beat the red light.', 'Stop if you can do so safely.', 'Treat it as a green light.', 'Always stop abruptly, even if unsafe.'], correct: 1 },
+    { label: 'What does a flashing red signal require?', options: ['Proceed without slowing if the way looks clear.', 'Treat it as a flashing yellow and continue cautiously.', 'Come to a full stop, then proceed when safe and permitted.', 'Wait for it to turn green.'], correct: 2 },
+    { label: 'When turning left, whom must you yield to?', options: ['Turn first because you signaled.', 'Pedestrians and oncoming traffic where required.', 'Honk so everyone else stops.', 'Assume the green signal gives you priority over everyone.'], correct: 1 },
+    { label: 'What is safest at a four-way stop?', options: ['The largest vehicle always goes first.', 'Never assume right-of-way; stop fully and yield as required.', 'The driver turning left always goes first.', 'Proceed without checking if you arrived first.'], correct: 1 },
+    { label: 'How should you yield to an emergency vehicle?', options: ['Follow it closely through traffic.', 'Race ahead so it cannot pass you.', 'Safely yield and move aside so it can pass.', 'Stop in a position that blocks the intersection.'], correct: 2 },
+    { label: 'When should you reduce speed?', options: ['Never, if you are below the posted limit.', 'When weather, visibility, or road conditions require it.', 'Only when another driver slows down.', 'Use an advisory speed as permission to exceed the posted limit.'], correct: 1 },
+    { label: 'What following gap is recommended?', options: ['One second; keep the same gap in rain.', 'Four seconds under ideal conditions; increase it in poor weather.', 'No gap is needed at low speeds.', 'Two seconds; decrease the gap in poor weather.'], correct: 1 },
+    { label: 'May you speed to pass another vehicle?', options: ['Yes, briefly to complete the pass.', 'Yes, if you signal first.', 'No, speeding to pass is not permitted.', 'The speed limit does not apply while passing.'], correct: 2 },
+    { label: 'Which GV GR vehicle rule is correct?', options: ['RVs are restricted everywhere; Tesla limits are location-specific.', 'Shelby/Tesla vehicles are generally restricted; RV limits apply only in Brookmere and Horton.', 'Limousines are restricted everywhere; sheds are allowed locally.', 'These GV GR restrictions are Wisconsin state laws.'], correct: 1 },
+  ];
+  const insertAssessment = db.prepare(`
+    INSERT OR IGNORE INTO universal_forms
+      (form_id, guild_id, name, description, workflow_type, passing_score, enabled, created_by, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 'system', ?, ?)
+  `);
+  const insertAssessmentQuestion = db.prepare(`
+    INSERT OR IGNORE INTO universal_form_questions
+      (question_id, form_id, position, label, answer_type, required, options_json, correct_option)
+    VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+  `);
+  const insertAssessmentLink = db.prepare(`
+    INSERT OR IGNORE INTO universal_form_button_links (guild_id, component_id, form_id, created_by, created_at)
+    VALUES (?, ?, ?, 'system', ?)
+  `);
+  const assessmentContentVersion = db.prepare("SELECT value FROM settings WHERE key = 'assessment_content_version'").get()?.value;
+  const updateAssessment = db.prepare(`
+    UPDATE universal_forms SET description = ?, passing_score = 8, updated_at = ?
+    WHERE form_id = ? AND workflow_type = ?
+  `);
+  const updateAssessmentQuestion = db.prepare(`
+    UPDATE universal_form_questions SET position = ?, label = ?, answer_type = ?, required = 1,
+      options_json = ?, correct_option = ?
+    WHERE question_id = ? AND form_id = ?
+  `);
+  db.transaction(() => {
+    const now = new Date().toISOString();
+    const assessments = [
+      {
+        formId: '00000000000040008000000000000001',
+        name: 'ATSV Traffic Knowledge Test',
+        description: 'Complete the interactive 10-question Wisconsin driving and GV GR vehicle-policy assessment. A score of 8/10 is required for automatic ATSV certification.',
+        workflow: 'atsv',
+        passingScore: 8,
+        buttonId: 'gv:application:atsv',
+        questions: drivingQuestions,
+      },
+      {
+        formId: '00000000000040008000000000000002',
+        name: 'GV GR Driver Application',
+        description: 'Provide your Roblox and Discord usernames and complete the driving knowledge questions. A real-life driver license is not required. An 8/10 score is the target; management reviews every application.',
+        workflow: 'driver_license',
+        passingScore: 8,
+        buttonId: 'gv:application:driver_license',
+        questions: [
+          { label: 'Roblox username', answerType: 'short' },
+          { label: 'Discord username', answerType: 'short' },
+          ...drivingQuestions,
+        ],
+      },
+    ];
+    const refreshSeededAssessments = assessmentContentVersion !== '2';
+    for (const assessment of assessments) {
+      insertAssessment.run(assessment.formId, config.SERVER_ID, assessment.name, assessment.description,
+        assessment.workflow, assessment.passingScore, now, now);
+      if (refreshSeededAssessments) {
+        updateAssessment.run(assessment.description, now, assessment.formId, assessment.workflow);
+      }
+      assessment.questions.forEach((question, index) => {
+        const questionId = createHash('sha256')
+          .update(`${assessment.formId}:${index}`)
+          .digest('hex')
+          .slice(0, 32);
+        const answerType = question.answerType ?? 'choice';
+        const optionsJson = JSON.stringify(question.options ?? []);
+        insertAssessmentQuestion.run(
+          questionId,
+          assessment.formId,
+          index,
+          question.label,
+          answerType,
+          optionsJson,
+          question.correct ?? null,
+        );
+        if (refreshSeededAssessments) {
+          updateAssessmentQuestion.run(index, question.label, answerType, optionsJson,
+            question.correct ?? null, questionId, assessment.formId);
+        }
+      });
+      insertAssessmentLink.run(config.SERVER_ID, assessment.buttonId, assessment.formId, now);
+    }
+    db.prepare(`
+      INSERT INTO settings (key, value) VALUES ('assessment_content_version', '2')
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run();
   })();
 
   return db;

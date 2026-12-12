@@ -2,6 +2,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  EmbedBuilder,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -56,9 +57,31 @@ function makeSessionPanelModal(hostId, db) {
 }
 
 function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFromConfig()) {
-  return [new ActionRowBuilder().addComponents(
+  const buttons = [
     new ButtonBuilder().setCustomId(`gv:session_join:${sessionId}`).setLabel(defaults.buttonLabel).setEmoji(defaults.buttonEmoji).setStyle(ButtonStyle.Primary),
-  )];
+  ];
+  if (defaults.buttonUrl) {
+    const linkButton = new ButtonBuilder().setLabel(defaults.buttonUrlLabel).setStyle(ButtonStyle.Link).setURL(defaults.buttonUrl);
+    if (defaults.buttonUrlEmoji) linkButton.setEmoji(defaults.buttonUrlEmoji);
+    buttons.push(linkButton);
+    if (Number.isSafeInteger(defaults.rewardAmount) && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000) {
+      buttons.push(new ButtonBuilder()
+        .setCustomId(`gv:session_reward:${sessionId}`)
+        .setLabel(`Claim $${new Intl.NumberFormat('en-US').format(defaults.rewardAmount)}`)
+        .setEmoji('💵')
+        .setStyle(ButtonStyle.Success));
+    }
+  }
+  return [new ActionRowBuilder().addComponents(...buttons)];
+}
+
+function validHttpsUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && Boolean(url.hostname) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
 }
 
 function getSessionQuickStartDefaultsFromConfig() {
@@ -70,6 +93,10 @@ function getSessionQuickStartDefaultsFromConfig() {
     footer: 'GREENVILLE ROLEPLAY • Staff can join this active session below',
     buttonLabel: 'Join Session',
     buttonEmoji: '🎙️',
+    buttonUrl: null,
+    buttonUrlLabel: 'Open Greenville RP',
+    buttonUrlEmoji: '🎮',
+    rewardAmount: 50,
   };
 }
 
@@ -83,9 +110,14 @@ function getSessionQuickStartDefaults(db) {
     footer: getConfigValue(db, 'SESSION_QUICK_START_FOOTER'),
     buttonLabel: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL'),
     buttonEmoji: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_EMOJI'),
+    buttonUrl: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL'),
+    buttonUrlLabel: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_LABEL'),
+    buttonUrlEmoji: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_EMOJI'),
+    rewardAmount: getConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT'),
   };
   const colorHex = saved.colorHex ?? `#${defaults.color.toString(16).padStart(6, '0')}`;
   const color = /^#?[0-9a-f]{6}$/i.test(colorHex) ? Number.parseInt(colorHex.replace(/^#/, ''), 16) : defaults.color;
+  const rewardAmount = saved.rewardAmount === null ? defaults.rewardAmount : Number(saved.rewardAmount);
   return {
     name: saved.name ?? defaults.name,
     description: saved.description ?? defaults.description,
@@ -95,6 +127,10 @@ function getSessionQuickStartDefaults(db) {
     footer: saved.footer ?? defaults.footer,
     buttonLabel: saved.buttonLabel ?? defaults.buttonLabel,
     buttonEmoji: saved.buttonEmoji ?? defaults.buttonEmoji,
+    buttonUrl: saved.buttonUrl ?? defaults.buttonUrl,
+    buttonUrlLabel: saved.buttonUrlLabel ?? defaults.buttonUrlLabel,
+    buttonUrlEmoji: saved.buttonUrlEmoji ?? defaults.buttonUrlEmoji,
+    rewardAmount: Number.isSafeInteger(rewardAmount) && rewardAmount >= 0 ? rewardAmount : defaults.rewardAmount,
   };
 }
 
@@ -103,14 +139,31 @@ async function configureSessionQuickStart(interaction, ctx) {
   const options = interaction.options;
   const imageUrl = options.getString('image-url');
   const removeImage = options.getBoolean('remove-image') === true;
+  const buttonUrl = options.getString('button-url');
+  const removeButtonUrl = options.getBoolean('remove-button-url') === true;
+  const rewardAmount = options.getInteger('reward-amount');
   if (imageUrl && removeImage) return interaction.reply({ content: 'Choose a new image URL or remove the saved image, not both.', ephemeral: true });
   if (imageUrl && !/^https:\/\//i.test(imageUrl)) return interaction.reply({ content: 'The session image must use an HTTPS URL.', ephemeral: true });
+  if (buttonUrl && removeButtonUrl) return interaction.reply({ content: 'Choose a new button URL or remove the saved link button, not both.', ephemeral: true });
+  if (buttonUrl && !validHttpsUrl(buttonUrl.trim())) return interaction.reply({ content: 'The Quick Start link button must use a valid HTTPS URL.', ephemeral: true });
+  if (rewardAmount !== null && (!Number.isSafeInteger(rewardAmount) || rewardAmount < 0 || rewardAmount > 1_000_000_000)) {
+    return interaction.reply({ content: 'Set the join reward to a whole-number amount from $0 to $1,000,000,000; $0 disables it.', ephemeral: true });
+  }
   const color = options.getString('color');
   if (color && !/^#?[0-9a-f]{6}$/i.test(color)) return interaction.reply({ content: 'Enter a six-digit HEX color, such as #36A765.', ephemeral: true });
   const buttonEmoji = options.getString('button-emoji');
   if (buttonEmoji) {
     try { new ButtonBuilder().setEmoji(buttonEmoji).toJSON(); }
     catch { return interaction.reply({ content: 'Enter a valid Discord emoji for the join button.', ephemeral: true }); }
+  }
+  const buttonUrlEmoji = options.getString('button-url-emoji');
+  if (buttonUrlEmoji) {
+    try { new ButtonBuilder().setEmoji(buttonUrlEmoji).toJSON(); }
+    catch { return interaction.reply({ content: 'Enter a valid Discord emoji for the Quick Start link button.', ephemeral: true }); }
+  }
+  const buttonUrlLabel = options.getString('button-url-label');
+  if (buttonUrlLabel !== null && !buttonUrlLabel.trim()) {
+    return interaction.reply({ content: 'The Quick Start link button label cannot be empty.', ephemeral: true });
   }
   const changes = [];
   for (const [option, key] of [
@@ -119,6 +172,8 @@ async function configureSessionQuickStart(interaction, ctx) {
     ['footer', 'SESSION_QUICK_START_FOOTER'],
     ['button-label', 'SESSION_QUICK_START_BUTTON_LABEL'],
     ['button-emoji', 'SESSION_QUICK_START_BUTTON_EMOJI'],
+    ['button-url-label', 'SESSION_QUICK_START_BUTTON_URL_LABEL'],
+    ['button-url-emoji', 'SESSION_QUICK_START_BUTTON_URL_EMOJI'],
   ]) {
     const value = options.getString(option);
     if (value !== null) changes.push([key, value.trim()]);
@@ -126,6 +181,9 @@ async function configureSessionQuickStart(interaction, ctx) {
   if (color) changes.push(['SESSION_QUICK_START_COLOR', color.startsWith('#') ? color.toUpperCase() : `#${color.toUpperCase()}`]);
   if (imageUrl) changes.push(['SESSION_QUICK_START_IMAGE_URL', imageUrl.trim()]);
   if (removeImage) changes.push(['SESSION_QUICK_START_IMAGE_URL', null]);
+  if (buttonUrl) changes.push(['SESSION_QUICK_START_BUTTON_URL', buttonUrl.trim()]);
+  if (removeButtonUrl) changes.push(['SESSION_QUICK_START_BUTTON_URL', null]);
+  if (rewardAmount !== null) changes.push(['SESSION_QUICK_START_REWARD_AMOUNT', rewardAmount]);
   if (!changes.length) return interaction.reply({ content: 'Provide at least one Quick Start default to change.', ephemeral: true });
   for (const [key, value] of changes) setConfigValue(ctx.db, key, value);
   return interaction.reply({ content: `Saved Quick Start Session defaults: ${changes.map(([key]) => `**${key.replace('SESSION_QUICK_START_', '').replaceAll('_', ' ').toLowerCase()}**`).join(', ')}.`, ephemeral: true });
@@ -162,12 +220,16 @@ async function submitSessionModal(interaction, ctx) {
 
 async function publishSessionAnnouncement(interaction, ctx, host, name, description, defaults = getSessionQuickStartDefaults(ctx.db)) {
   const now = new Date().toISOString();
+  const rewardAmount = defaults.buttonUrl && Number.isSafeInteger(defaults.rewardAmount)
+    && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000
+    ? defaults.rewardAmount
+    : 0;
   const sessionId = ctx.db.transaction(() => {
     if (ctx.db.prepare("SELECT id FROM sessions WHERE status = 'active'").get()) return null;
     const result = ctx.db.prepare(`
-      INSERT INTO sessions (name, description, host_id, host_name, started_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(name, description, host.id, host.user.username, now);
+      INSERT INTO sessions (name, description, host_id, host_name, started_at, reward_amount)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(name, description, host.id, host.user.username, now, rewardAmount);
     const id = Number(result.lastInsertRowid);
     ctx.db.prepare('INSERT INTO session_participants (session_id, user_id, username, joined_at) VALUES (?, ?, ?, ?)')
       .run(id, host.id, host.user.username, now);
@@ -176,7 +238,7 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   if (!sessionId) return interaction.reply({ content: 'Another RP session is already active. End it before starting a new one.', ephemeral: true });
 
   const embed = makeEmbed(defaults.color, `🎙️ GV GR • ${name}`,
-    `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}`)
+    `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? `\n\n💵 Use **Claim $${new Intl.NumberFormat('en-US').format(rewardAmount)}** for a one-time session reward.` : ''}`)
     .setFooter({ text: defaults.footer || 'GV GR • RP Session' })
     .setTimestamp(new Date(now));
   if (defaults.imageUrl) embed.setImage(defaults.imageUrl);
@@ -277,13 +339,51 @@ async function endSession(interaction, ctx) {
   return interaction.reply({ content: `Session #${session.id} ended. Duration: **${formatDuration(durationSeconds)}**.`, ephemeral: true });
 }
 
+async function setSessionPlayerCount(interaction, ctx) {
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  const count = interaction.options.getInteger('count', true);
+  if (!Number.isSafeInteger(count) || count < 0 || count > 10000) {
+    return interaction.reply({ content: 'Enter a player count from 0 to 10,000.', ephemeral: true });
+  }
+  const session = ctx.db.prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1").get();
+  if (!session) return interaction.reply({ content: 'There is no active RP session to update.', ephemeral: true });
+
+  ctx.db.prepare('UPDATE sessions SET display_player_count = ? WHERE id = ? AND status = ?')
+    .run(count, session.id, 'active');
+  let updatedAnnouncement = false;
+  if (session.channel_id && session.message_id) {
+    try {
+      const channel = await interaction.client.channels.fetch(session.channel_id);
+      const message = channel?.isTextBased() ? await channel.messages.fetch(session.message_id) : null;
+      if (!message || message.author?.id !== interaction.client.user?.id || !message.embeds?.[0]) {
+        throw new Error('The active session announcement is missing or is not owned by this bot.');
+      }
+      const embed = EmbedBuilder.from(message.embeds[0]);
+      const fields = [...(embed.data.fields ?? [])];
+      const fieldIndex = fields.findIndex((field) => field.name === 'Players in game');
+      const playerField = { name: 'Players in game', value: String(count), inline: true };
+      if (fieldIndex === -1) fields.push(playerField);
+      else fields[fieldIndex] = playerField;
+      await message.edit({ embeds: [embed.setFields(fields)] });
+      updatedAnnouncement = true;
+    } catch (error) {
+      console.error(`Could not update the player count on session #${session.id}:`, error.message);
+    }
+  }
+
+  const result = updatedAnnouncement
+    ? `Updated the active session announcement to show **${count} players in game**.`
+    : `Saved the count (**${count}**), but could not refresh the public announcement. Check its channel and bot permissions.`;
+  return interaction.reply({ content: result, ephemeral: true });
+}
+
 async function sessionStatus(interaction, ctx) {
   const session = ctx.db.prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1").get();
   if (!session) return interaction.reply({ embeds: [makeEmbed(config.EMBED_COLORS.info, '🎙️ RP Session Status', 'There is no active RP session.')], ephemeral: true });
   const participants = ctx.db.prepare('SELECT COUNT(*) AS count FROM session_participants WHERE session_id = ?').get(session.id).count;
   const elapsed = Math.max(0, Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000));
   const embed = makeEmbed(config.EMBED_COLORS.info, `🎙️ RP Session: ${session.name}`,
-    `${session.description ? `${session.description}\n\n` : ''}**Host:** <@${session.host_id}>\n**Started:** ${unixTime(session.started_at)}\n**Duration:** ${formatDuration(elapsed)}\n**Staff Participating:** ${participants}`);
+    `${session.description ? `${session.description}\n\n` : ''}**Host:** <@${session.host_id}>\n**Started:** ${unixTime(session.started_at)}\n**Duration:** ${formatDuration(elapsed)}\n**Staff Participating:** ${participants}${session.display_player_count === null ? '' : `\n**Players in game (manual):** ${session.display_player_count}`}`);
   return interaction.reply({ embeds: [embed], ephemeral: true });
 }
 
@@ -349,6 +449,7 @@ async function handleOperationsCommand(interaction, ctx) {
   if (interaction.commandName === 'session') {
     const action = interaction.options.getSubcommand();
     if (action === 'configure') return configureSessionQuickStart(interaction, ctx);
+    if (action === 'players') return setSessionPlayerCount(interaction, ctx);
     if (action === 'start') return startSessionCommand(interaction, ctx);
     if (action === 'end') return endSession(interaction, ctx);
     return sessionStatus(interaction, ctx);
@@ -376,6 +477,80 @@ async function handleSessionJoin(interaction, ctx, sessionId) {
   return interaction.reply({ content: result.changes ? 'You joined the RP session.' : 'You are already marked as participating in this session.', ephemeral: true });
 }
 
+function claimSessionReward(db, sessionId, userId, now = new Date()) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Invalid session reward claim time.');
+  const nowIso = nowDate.toISOString();
+  return db.transaction(() => {
+    const session = db.prepare("SELECT name, reward_amount FROM sessions WHERE id = ? AND status = 'active'").get(sessionId);
+    if (!session || !Number.isSafeInteger(session.reward_amount) || session.reward_amount < 1 || session.reward_amount > 1_000_000_000) {
+      return { claimed: false, reason: 'unavailable' };
+    }
+    if (db.prepare('SELECT 1 FROM session_reward_claims WHERE session_id = ? AND user_id = ?').get(sessionId, userId)) {
+      return { claimed: false, reason: 'duplicate' };
+    }
+
+    const economy = require('./economy');
+    const account = economy.getWallet(db, userId, nowIso);
+    const walletAfter = account.wallet_balance + session.reward_amount;
+    const lifetimeAfter = account.lifetime_earnings + session.reward_amount;
+    if (!Number.isSafeInteger(walletAfter) || !Number.isSafeInteger(lifetimeAfter)) {
+      return { claimed: false, reason: 'balance-limit' };
+    }
+    db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+      .run(walletAfter, lifetimeAfter, userId);
+    economy.recordEconomyTransaction(db, {
+      userId,
+      type: 'session_join_reward',
+      amount: session.reward_amount,
+      walletAfter,
+      bankAfter: account.bank_balance,
+      description: `RP session join reward: ${session.name}`,
+      metadata: { sessionId },
+      idempotencyKey: `session_join_reward:${sessionId}:${userId}`,
+      now: nowIso,
+    });
+    db.prepare(`
+      INSERT INTO session_reward_claims (session_id, user_id, amount, claimed_at)
+      VALUES (?, ?, ?, ?)
+    `).run(sessionId, userId, session.reward_amount, nowIso);
+    return { claimed: true, amount: session.reward_amount, sessionName: session.name };
+  })();
+}
+
+async function handleSessionReward(interaction, ctx, sessionId) {
+  const session = ctx.db.prepare(`
+    SELECT id, channel_id, message_id, reward_amount
+    FROM sessions WHERE id = ? AND status = 'active'
+  `).get(sessionId);
+  if (!session || session.reward_amount < 1) {
+    return interaction.reply({ content: 'This session reward is unavailable or the session has ended.', ephemeral: true });
+  }
+  if (interaction.channelId !== session.channel_id || interaction.message?.id !== session.message_id) {
+    return interaction.reply({ content: 'This reward button is not attached to the active session announcement.', ephemeral: true });
+  }
+
+  const result = claimSessionReward(ctx.db, sessionId, interaction.user.id);
+  if (!result.claimed) {
+    if (result.reason === 'duplicate') {
+      return interaction.reply({ content: 'You have already claimed this session’s join reward.', ephemeral: true });
+    }
+    if (result.reason === 'balance-limit') {
+      return interaction.reply({ content: 'Your wallet is at its safe balance limit; this reward was not added.', ephemeral: true });
+    }
+    return interaction.reply({ content: 'This session reward is unavailable or the session has ended.', ephemeral: true });
+  }
+
+  const economy = require('./economy');
+  const currencyName = economy.getEconomySettings(ctx.db).currencyName;
+  const amount = new Intl.NumberFormat('en-US').format(result.amount);
+  return interaction.reply({
+    content: `You received **$${amount} ${currencyName}** for joining **${result.sessionName}**. This reward can only be claimed once per session.`,
+    ephemeral: true,
+    allowedMentions: { parse: [] },
+  });
+}
+
 module.exports = {
   handleSessionPanelButton,
   handleSessionPanelModal,
@@ -388,4 +563,7 @@ module.exports = {
   publishSessionAnnouncement,
   configureSessionQuickStart,
   submitSessionModal,
+  claimSessionReward,
+  handleSessionReward,
+  setSessionPlayerCount,
 };

@@ -1021,13 +1021,13 @@ async function handleVehicleCommand(interaction, ctx) {
   return interaction.reply({ content: 'That vehicle command is not available.', ephemeral: true });
 }
 
-async function handleVehicleButton(interaction, ctx) {
-  if (interaction.customId === 'gv:vehicle:register') return startApplication(interaction, ctx);
-  if (interaction.customId === 'gv:vehicle:mine') return showMyVehicles(interaction, ctx);
-  if (interaction.customId.startsWith('gv:vehicle:continue:')) {
-    return continueApplication(interaction, ctx, interaction.customId.split(':').at(-1));
+async function handleVehicleButton(interaction, ctx, routedCustomId = interaction.customId) {
+  if (routedCustomId === 'gv:vehicle:register') return startApplication(interaction, ctx);
+  if (routedCustomId === 'gv:vehicle:mine') return showMyVehicles(interaction, ctx);
+  if (routedCustomId.startsWith('gv:vehicle:continue:')) {
+    return continueApplication(interaction, ctx, routedCustomId.split(':').at(-1));
   }
-  const match = interaction.customId.match(/^gv:vehicle:(approve|deny):(\d+)$/);
+  const match = routedCustomId.match(/^gv:vehicle:(approve|deny):(\d+)$/);
   if (!match) return interaction.reply({ content: 'This vehicle control is not recognized.', ephemeral: true });
   const [, action, rawId] = match;
   const applicationId = Number(rawId);

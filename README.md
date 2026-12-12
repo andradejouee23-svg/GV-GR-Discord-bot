@@ -29,21 +29,33 @@ You can instead add `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` as Codespaces secret
 
 ## 2. Configure Your Server
 
-Open `config.js` and replace `SERVER_ID` and the role/channel placeholders with your server's IDs. Keep each ID inside quotes. `STAFF_ROLE_IDS` should include all six staff levels. `MANAGEMENT_ROLE_IDS` should include Admin, Head Admin, Co-Owner, and Owner. `OWNER_ROLE_IDS` should include Co-Owner and Owner. Management and owner roles also receive clock and staff-panel access.
+Open `config.js` and replace `SERVER_ID` and the role/channel placeholders with your server's IDs. Keep each ID inside quotes. `STAFF_ROLE_IDS` should include all six staff levels. `POLICE_ROLE_IDS` should include the police roles authorized to manage citations and use the Police Dashboard. `MANAGEMENT_ROLE_IDS` should include Admin, Head Admin, Co-Owner, and Owner. `OWNER_ROLE_IDS` should include Co-Owner and Owner. Management and owner roles also receive clock and staff-panel access.
 
 To copy IDs in Discord, open **User Settings → Advanced → Developer Mode**. Right-click the server, a role, or a channel and choose **Copy Server ID**, **Copy Role ID**, or **Copy Channel ID**. The server ID belongs in `SERVER_ID`; use the role IDs in the role arrays and the channel IDs beside their matching channel settings.
 
-Create text channels for staff activity/logs, reports, sessions, events, and announcements. Set channel permission overrides so `@everyone` cannot view the private reports channel and only trusted staff (plus the bot) can view it. Apply the same restriction to any channel where staff logs should remain private. The bot needs to view and send messages in each channel it uses. The staff activity channel is also where `/staff-panel` posts its reusable panel.
+Create text channels for staff activity/logs, reports, sessions, events, announcements, and public citations. Set channel permission overrides so `@everyone` cannot view the private reports channel and only trusted staff (plus the bot) can view it. Apply the same restriction to any channel where staff logs should remain private. The bot needs to view and send messages in each channel it uses. The staff activity channel is also where `/staff-panel` posts its reusable panel.
+
+For citations, set the public channel with `/staffconfig channel` → **Public citation tickets** and configure Police roles with `/staffconfig role group:Police action:Add`. A Police member runs `/police-dashboard` in the desired public channel (or supplies `channel:<channel>`) to post or refresh the public dashboard. Its Components V2 controls are role-restricted; ticket lists and lookups stay private. Each citation is a public Components V2 panel with a divider and in-panel payment/contact buttons, the fine, reason, issuing officer, driver, and payment deadline. Players also receive a DM. The Panel Editor can customize the citation title, introductory description, and footer without removing those required facts. Overdue citations remain payable and are marked overdue; the deadline is set by `TICKET_PAYMENT_WINDOW_HOURS` in `config.js`. Officers can void open tickets and delete paid or void tickets; an open ticket must be voided before deletion. Paid tickets and their ticket-event rows are automatically removed 24 hours after payment, while the Economy transaction ledger is retained.
 
 For vehicle registration, create a public registration-panel channel and a staff-only vehicle-review channel. Set both with `/staffconfig channel`, then use `/vehicle panel` to post or refresh the registration panel. The bot needs View Channel, Send Messages, and Embed Links permissions in both channels.
 
-For forms, management can use the **Forms** button in the Staff Dashboard or `/forms list` to browse the Player Report, Blacklist Appeal, Vehicle Registration, and RP Session questions. `/forms edit` saves question labels and placeholder examples in SQLite without changing required fields or submission processing.
+For forms, management can use `/forms builder` or the **Open Universal Form Builder** button in the Forms Manager to create reusable forms, add and reorder questions, configure the submission channel and reviewer roles, preview and enable forms, duplicate/archive forms, and review submission history. Supported question types are short text, long text, number, multiple choice, dropdown, and yes/no. Forms with more than five questions continue through private modal pages. Forms use stable IDs and can be linked to button custom IDs; linking replaces that button's previous action, so only redirect buttons that should launch the form. Review controls are restricted to management and the configured reviewer roles. Configure the destination as a staff-private channel before collecting sensitive answers. Existing Player Report, Vehicle Registration, and RP Session workflows remain available through the legacy Forms Manager and keep their current processing.
 
-For Town Jobs, management configures the panel with `/townjobs configure`, adds arbitrary role buttons with `/townjobs add`, and publishes or refreshes it with `/townjobs panel`. Configure the bot with Manage Roles and place its highest role above every selectable job role. Jobs are not hardcoded; the salary system can pay any currently configured Town Job role.
+For the ATSV Traffic Test and Driver Application, management enables the seeded assessment forms in `/forms builder` and sets each submission destination to a staff-private review channel before publishing its panel with `/applications panel`. The ATSV test presents ten randomized questions one at a time; 8/10 automatically records certification, and every result creates a saved staff-review ticket in that private channel. Management sets the retake delay with `/applications retry-policy cooldown-minutes:<minutes>` (zero allows an immediate retake). The ATSV panel lists official Wisconsin DOT references and separately labels GV GR’s global and Brookmere/Horton vehicle restrictions as server policy, not state law. The Driver Application collects Roblox and Discord usernames plus the same knowledge test, does not require a real-life driver license, and always leaves the final decision to management. Police and management can privately check certifications with `/applications verify`; members can use `/applications status`.
 
-For welcome messages, a configured Owner sets `WELCOME_CHANNEL_ID`, `HOW_TO_JOIN_CHANNEL_ID`, and `SERVER_RULES_CHANNEL_ID` with `/staffconfig channel`. The bot needs View Channel, Send Messages, and Embed Links in the welcome channel. New members receive a welcome embed with their own avatar thumbnail and links to the configured channels.
+Management can also create custom panels from `/panel-editor`. Panel titles are optional; the editor supports descriptions, colors, footers, images, and up to 25 configurable buttons. Buttons may open a whitelisted existing feature, an enabled Universal Form (`form:FORM_ID`), a supported panel (`panel:PANEL_KEY`), or an HTTPS link (`link:https://example.com`). Configure buttons one per line as `label|emoji|style|action`; supported styles are `primary`, `secondary`, `success`, and `danger` (link buttons use Discord's link style). The editor also includes the Games Arcade, public citation, and shared economy game-result templates; use `{{max_bet}}` in arcade text and tokens such as `{{ticket_id}}`, `{{reason}}`, `{{deadline}}`, `{{game_name}}`, `{{result}}`, `{{wager}}`, and `{{payout}}` in the matching dynamic templates. Preview is private, publishing updates the saved message instead of creating duplicates, and archiving disables the published controls.
 
-For the economy, management runs `/economy configure channel:<text-channel>` to set the player panel. Set `drop-channel` to choose where automatic cash drops appear, then use `/economy panel` to publish or refresh the player controls. `/management-dashboard` opens the existing staff dashboard; its Economy section manages products, rewards, game settings, automatic and manual cash drops, salary status, balance changes, and recent drop, purchase, transaction, and audit history. Shop products can also be created, edited, enabled/disabled, and removed with `/economy item-add`, `item-edit`, `item-toggle`, and `item-remove`; staff can set or remove product images from the dashboard or item commands.
+To display a server sticker in a panel, first add the sticker to the same Discord server. In `/panel-editor`, select the panel, choose **Add Header Image** or **Replace / Remove Image**, and paste the sticker's numeric ID; preview it, then save. You can also use a direct HTTPS image URL. The editor displays image-backed PNG, APNG, and GIF stickers as panel images; Discord does not support placing a sticker object directly inside an embed or button, and Lottie stickers must be converted to an image/GIF first. This edits the panel image and does not upload a sticker to the server.
+
+For Town Jobs, management configures the panel with `/townjobs configure`, adds arbitrary role buttons with `/townjobs add`, and publishes or refreshes it with `/townjobs panel`. The Components V2 panel places the header image, display text, divider, and role buttons together; `/panel-editor` exposes only Town Jobs text and image settings. Configure the bot with Manage Roles and place its highest role above every selectable job role. Jobs are not hardcoded; the salary system can pay any currently configured Town Job role. The Management Dashboard’s **Jobs & Payroll** view supports per-job edits, salary changes, enable/disable and availability toggles, an optional job-specific Work cooldown (zero inherits the global cooldown), and recent Work activity review, plus salary policy and pause/resume controls.
+
+For welcome messages, a configured Owner sets `WELCOME_CHANNEL_ID`, `HOW_TO_JOIN_CHANNEL_ID`, and `SERVER_RULES_CHANNEL_ID` with `/staffconfig channel`. The welcome panel's button labels and emojis can be customized in `/panel-editor`; the button destinations remain the configured channels. The bot needs View Channel, Send Messages, and Embed Links in the welcome channel. New members receive a welcome embed with their own avatar thumbnail and links to the configured channels.
+
+The staff panel's announcement manager can add HTTPS link, channel, role-contact, private DM, and economy reward buttons. A private button sends its configured text only to the member who clicks it. Reward buttons credit the member's Economy wallet, enforce a per-member cooldown for that announcement button, and record the reward in the economy transaction history.
+
+For Quick Start sessions, configuring a link keeps the normal clickable game link and adds a separate **Claim $50** button by default. Discord URL buttons cannot also run a reward handler, so the link click itself cannot grant money; members click the claim button separately, which privately confirms the Economy credit and only pays each member once per session. Set `/session configure reward-amount:<amount>` to change the default reward for future sessions; `0` disables it. Management can set `/session players count:<number>` at any time during a session to edit the displayed in-game player count, including unregistered players. This count is a manual display and is not read from the game server.
+
+For the economy, management runs `/economy configure channel:<text-channel>` to set the player panel. Set `maximum-bet` to control the Arcade wager limit and `victory-channel` for player-shared game results, then use `/economy panel` to publish or refresh the player controls. `/management-dashboard` opens the existing staff dashboard; its Economy section manages products, rewards, game settings, automatic and manual cash drops, salary status, balance changes, and recent drop, purchase, transaction, and audit history. Shop products can also be created, edited, enabled/disabled, and removed with `/economy item-add`, `item-edit`, `item-toggle`, and `item-remove`; staff can set or remove product images from the dashboard or item commands.
 
 Players can use the Economy Panel or `/economy` commands to view wallets, deposit/withdraw, transfer credits, claim daily rewards, browse product details and images, buy shop products, review inventory/history/transactions, and rank the leaderboard by total wealth, wallet, bank, or lifetime earnings. Blackjack pays 3:2 for a natural, 1:1 for a regular win, and returns the wager on a push. Coin Flip wins pay 2x; American Roulette red/black pay 2x and zero pays 36x; Chicken Road increases its displayed cash-out multiplier with each safe step. Bets are taken from the wallet and capped by management-configured game settings. Game sessions, claims, shop stock, cooldowns, balances, and transaction history are stored in SQLite and survive bot restarts.
 
@@ -53,7 +65,7 @@ After first setup, a configured Owner or Co-Owner can update channels and role g
 
 ## 3. Enable Intents and Invite the Bot
 
-In the Developer Portal, open **Bot → Privileged Gateway Intents** and enable **Server Members Intent**, **Presence Intent**, and **Message Content Intent**. These are used for staff role checks, the online-staff count, and private handling of admin username submissions in the configured blacklist channel.
+In the Developer Portal, open **Bot → Privileged Gateway Intents** and enable **Server Members Intent** and **Presence Intent**. These are used for staff role checks and the online-staff count.
 
 Invite the bot from **OAuth2 → URL Generator**. Select the `bot` and `applications.commands` scopes, then grant these bot permissions:
 
@@ -87,17 +99,21 @@ Run the automated tests with:
 npm test
 ```
 
-### Railway Deployment
+### Railway Deployment (24/7)
 
-Run the bot as a single long-lived worker with `npm start`; it does not serve an HTTP port. Attach a Railway volume mounted at `/data`, and set `DATABASE_PATH=/data/database.sqlite`, `DISCORD_TOKEN`, and `DISCORD_CLIENT_ID` in the service variables. Keep one replica for this SQLite-backed worker unless the storage and locking design is migrated to a shared database. The bot reads the mounted database path on startup, and salary schedules survive redeploys when that volume is retained.
+Create one Railway service from this repository and run it as a long-lived worker. Use `npm ci` to install dependencies and `npm start` as the start command. This bot does not serve an HTTP port, so it does not need a public domain. Set these service variables in Railway (do not commit them):
+
+- `DISCORD_TOKEN`
+- `DISCORD_CLIENT_ID`
+- `DATABASE_PATH=/data/database.sqlite`
+
+Attach a Railway volume mounted at `/data` so the SQLite database survives redeploys. Keep exactly one replica; SQLite is local to that volume and this bot is not designed for multiple concurrent replicas. Set the service restart policy to keep the worker running (choose **Always** if Railway offers that option).
+
+In the Discord Developer Portal, enable **Server Members Intent** and **Presence Intent** under **Bot → Privileged Gateway Intents**, then restart/redeploy. Server Members is used for role checks and salary eligibility; Presence is used for the online-staff count. If logs say **Used disallowed intents**, one or both toggles are still off or the bot was not restarted after enabling them. On a successful deploy, logs should show the bot connected and slash commands registered. Keep the Railway deployment logs open for any missing-variable, login, or database-path errors.
 
 For Economy Stage 2, add roles to the Town Jobs panel first, then use `/salary add role:<role> amount:<amount>` to make them salary-eligible. `/salary policy mode:highest|combined` controls multiple-role payouts; `/salary pause` and `/salary resume` control automatic payments; `/salary history` shows recent payouts. Salary schedules are checked on startup and by the existing 15-minute worker loop; a new eligible player starts with a 30-minute wait, and late/restarted workers do not receive catch-up payments.
 
-Salary management can also use `/salary set` to change a configured amount, `/salary toggle` to enable or disable one role, `/salary list` to inspect eligibility, and `/salary remove` to remove a role. Keep the bot's Server Members intent enabled so it can check current Town Jobs roles before paying.
-
-### Railway Deployment
-
-Run the bot as a single long-lived worker with `npm start` (it does not serve an HTTP port). Attach a Railway volume mounted at `/data`, and set `DATABASE_PATH=/data/database.sqlite` along with `DISCORD_TOKEN` and `DISCORD_CLIENT_ID`. The bot now reads `DATABASE_PATH` from the environment, and salary due times are stored in SQLite so restarts do not duplicate or erase payments. Do not scale this SQLite-backed worker to multiple replicas; use one replica unless the storage and locking design is deliberately migrated to a shared database.
+Salary management can also use `/salary set` to change a configured amount, `/salary toggle` to enable or disable one role, `/salary list` to inspect eligibility, and `/salary remove` to remove a role.
 
 ### Staff Reminders
 
@@ -119,27 +135,37 @@ Run the bot as a single long-lived worker with `npm start` (it does not serve an
 
 ## Commands
 
-- `/staff-panel` posts or refreshes the staff duty panel (management).
-- `/leaderboard period:weekly|monthly|alltime` shows the top staff by hours.
-- `/session start host:<staff>` opens a session-name/description form; `/session end` ends the active session; `/session status` shows its current status. Staff join through the session announcement button.
-- `/event create`, `/event list`, and `/event cancel` manage scheduled events. Supply an ISO 8601 time with an explicit timezone, such as `2026-10-04T18:00:00Z`.
-- `/staffwarn`, `/staffnotes add`, `/staffnotes view`, and `/staffhistory` manage private staff records.
-- `/report` opens the player report form. Management uses its buttons to mark reports Reviewing, Resolved, or Rejected.
-- `/mod warn`, `/mod kick`, `/mod ban`, and `/mod timeout` record player moderation. Kick/ban/timeout also call Discord's moderation API.
-- `/staffannounce` posts to the configured announcement channel.
-- `/staffconfig channel` and `/staffconfig role` configure channels/role groups (Owner/Co-Owner only).
-- `/vehicle panel` posts the registration panel. Players use its buttons or `/vehicle mine`; management can search, review, update, revoke, set expiration, and inspect registration history.
-- `/forms list` and `/forms edit` manage question labels and placeholder examples for existing forms.
-- `/townjobs configure`, `/townjobs add`, `/townjobs edit`, `/townjobs remove`, `/townjobs list`, and `/townjobs panel` manage the customizable Town Jobs role panel.
-- `/economy configure`, `/economy panel`, `/economy wallet`, `/economy work`, `/economy daily`, bank transfers, shop, inventory, history, transactions, leaderboard, and staff product/balance commands manage the persistent virtual economy.
-- **Delivery Rush**, Blackjack, Coin Flip, Roulette, and Chicken Road use the shared economy wallet and transaction ledger; buttons and game sessions persist through restarts.
-- Automatic cash drops post every 15 minutes to the configured channel; claims are limited per player and recorded in the ledger.
-- `/management-dashboard` includes economy management controls and audit history. Shop, reward, cash-drop, HEX color, salary, and balance changes are restricted to management.
+### Player and Staff Commands
+
+- `/leaderboard period:weekly|monthly|alltime` shows staff hours.
+- `/staff-center` opens the private staff center. `/session start`, `/session end`, and `/session status` manage/view roleplay sessions; members join through the announcement button.
+- `/report` opens the player report form. Players can use `/ticket mine` and `/ticket pay` or pay with the button on a public citation; `/vehicle mine` shows active vehicle registrations.
+- `/applications status` shows private certification status. Police/Management can use `/applications verify member:<member>`.
+- `/economy wallet`, `/economy work`, `/economy daily`, banking, shop, inventory, history, transactions, and leaderboard provide virtual-economy features. Player transfers require private confirmation. `/game blackjack|coinflip|roulette|chicken|dice|scratch|slots` opens the same games as the Economy Panel.
+- **Delivery Rush**, Blackjack, Coin Flip, Roulette, and Chicken Road use the shared Economy wallet and transaction ledger. Automatic cash drops post to the configured channel and record claims in the ledger.
+
+### Management Commands (listed last)
+
+- `/staff-panel`, `/management-dashboard`, and `/owner-dashboard` open or publish staff/owner controls. The Management Dashboard includes staff activity, economy, vehicle, forms, applications, panel, Town Jobs, and Police administration.
+- `/panel-editor` customizes panels and opens the custom panel builder. It edits the public Police Dashboard and citation display; citation driver, officer, fine, reason, status, and deadline remain fixed. Custom panels support pre-edit versions and rollback drafts.
+- `/police-dashboard [channel:<channel>]` posts or refreshes a public Police Dashboard; its officer actions remain role-restricted and private results stay private. Configure Police roles with `/staffconfig role group:Police action:Add`; set the public citation channel with `/staffconfig channel` → **Public citation tickets**.
+- `/ticket issue`, `/ticket list`, and `/ticket cancel` manage citations. `/ticket delete ticket-id:<id>` deletes a paid or void ticket; void an open ticket first. A paid ticket is automatically deleted after 24 hours, but its Economy transaction remains in the ledger.
+- `/applications panel` publishes ATSV or Driver Application panels; `/applications retry-policy cooldown-minutes:<minutes>` configures ATSV retakes.
+- `/vehicle panel` publishes the registration panel. Management can search, review, update, revoke, set expiration, and inspect registration history.
+- `/forms builder`, `/forms list`, and `/forms edit` manage reusable forms and built-in form labels/questions. The form linker can target known Custom Panel buttons or another supported component's exact custom ID.
+- `/townjobs configure`, `/townjobs add`, `/townjobs edit`, `/townjobs remove`, `/townjobs list`, and `/townjobs panel` manage the Town Jobs role panel.
+- `/economy configure` and `/economy panel` manage the public Economy panel; staff product/balance commands and the Jobs & Payroll view provide economy administration. Configure `victory-channel` to enable optional public game results.
 - `/salary add`, `/salary set`, `/salary remove`, `/salary toggle`, `/salary list`, `/salary policy`, `/salary pause`, `/salary resume`, and `/salary history` manage Town Jobs salaries.
+- `/event create`, `/event list`, and `/event cancel` manage scheduled events. Give event times in ISO 8601 with an explicit timezone.
+- `/staffwarn`, `/staffnotes add`, `/staffnotes view`, `/staffhistory`, `/staffannounce`, `/staffconfig channel`, and `/staffconfig role` manage staff records, announcements, channels, and roles. `/mod warn`, `/mod kick`, `/mod ban`, and `/mod timeout` manage moderation.
+- `/clear-bot-messages channel:<channel> amount:<number>` clears recent bot messages. The legacy blacklist record/appeal workflow has been retired; existing data is retained.
+
+Management-only commands are sent last in slash-command registration. Discord may independently alphabetize commands in its picker, so the final display order is controlled by Discord.
 
 ## Project Files
 
-- `config.js`: Server ID, configurable staff/management/owner role IDs, channel IDs, and embed colors.
+- `config.js`: Server ID, configurable staff/police/management/owner role IDs, channel IDs, and embed colors.
+- `src/commands/applications.js` and `src/commands/customPanels.js`: application certification workflows and safe custom panel builder.
 - `.env.example`: Names of the two required environment variables; copy it to `.env` for local Codespaces setup.
 - `src/index.js`: Bot startup, slash-command registration, event routing, and clean shutdown.
 - `src/commands/definitions.js`: Slash-command definitions registered in your server.
@@ -147,9 +173,11 @@ Run the bot as a single long-lived worker with `npm start` (it does not serve an
 - `src/commands/staff.js`: Warnings, private notes/history, announcements, and owner configuration.
 - `src/commands/operations.js`: RP sessions and scheduled events.
 - `src/commands/vehicles.js`: Vehicle applications, staff review, and registration management.
-- `src/commands/forms.js`: Management dashboard and persistent question-label/placeholder editor for existing forms.
-- `src/commands/townJobs.js`: Configurable Town Jobs panel and shared job-role catalog.
+- `src/commands/forms.js`: Management dashboard and persistent question-label/placeholder editor for existing built-in forms.
+- `src/commands/universalForms.js`: Reusable form creation, question management, component selection/manual button linking, paginated submissions, review permissions, and submission history.
+- `src/commands/townJobs.js`: Configurable Town Jobs panel, per-job availability/cooldowns, activity review, and shared job-role catalog.
 - `src/commands/economy.js`: Persistent economy accounts, banking, shop, cash drops, player/staff interactions, history, and panel.
+- `src/commands/tickets.js`: Police-authorized citations, atomic wallet payments, one-day paid-ticket retention, and the public Police Dashboard with private controls.
 - `src/services/economyGames.js`: Persisted Blackjack, Coin Flip, Roulette, and Chicken Road wager/payout state machines.
 - `src/events/memberJoin.js`: Configured welcome embed and join/rules links.
 - `src/commands/salaries.js` and `src/services/economySalaries.js`: Town Jobs salary configuration, persistent due schedules, and automated payments.

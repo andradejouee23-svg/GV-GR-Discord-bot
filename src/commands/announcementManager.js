@@ -196,9 +196,17 @@ function validateDraft(data) {
   for (const button of data.buttons) {
     if (!button.label?.trim() || button.label.length > 80) errors.push('Button labels must contain 1 to 80 characters.');
     if (!emojiIsValid(button.emoji ?? '')) errors.push(`The emoji on “${button.label || 'a button'}” is not valid.`);
+    if (!['link', 'channel', 'role', 'private', 'reward'].includes(button.type)) errors.push(`“${button.label || 'A button'}” has an unsupported action.`);
     if (button.type === 'link' && button.target && !isHttpsUrl(button.target)) errors.push(`“${button.label}” must use a valid HTTPS URL.`);
     if (button.type === 'channel' && !validId(button.target)) errors.push(`Choose a valid channel destination for “${button.label}”.`);
     if (button.type === 'role' && !validId(button.target)) errors.push(`Choose a valid role destination for “${button.label}”.`);
+    if (button.type === 'private' && (!button.message?.trim() || button.message.length > 2000)) {
+      errors.push(`“${button.label}” needs a private message of 1–2,000 characters.`);
+    }
+    if (button.type === 'reward' && (!Number.isSafeInteger(button.amount) || button.amount < 1 || button.amount > 1_000_000_000
+      || !Number.isSafeInteger(button.cooldownMinutes) || button.cooldownMinutes < 1 || button.cooldownMinutes > 10080)) {
+      errors.push(`“${button.label}” needs a reward from 1 to 1,000,000,000 and a cooldown from 1 to 10,080 minutes.`);
+    }
   }
   const embedCharacters = data.title.length + data.description.length
     + data.sections.reduce((total, section) => total + section.name.length + section.value.length, 0)
@@ -233,7 +241,7 @@ function buildAnnouncementEmbed(data, { guildId, sessionId, startedAt } = {}) {
 }
 
 function buildCustomButtons(data, draftId, guildId) {
-  return data.buttons.flatMap((item) => {
+  return data.buttons.flatMap((item, index) => {
     if (item.type === 'link' && !item.target) return [];
     let button = new ButtonBuilder().setLabel(item.label);
     button = setButtonEmoji(button, item.emoji ?? '');
@@ -245,6 +253,12 @@ function buildCustomButtons(data, draftId, guildId) {
     }
     if (item.type === 'role') {
       return [button.setStyle(ButtonStyle.Secondary).setCustomId(`gv:ann:role:${draftId}:${item.target}`)];
+    }
+    if (item.type === 'private') {
+      return [button.setStyle(ButtonStyle.Primary).setCustomId(`gv:ann:private:${draftId}:${index}`)];
+    }
+    if (item.type === 'reward') {
+      return [button.setStyle(ButtonStyle.Success).setCustomId(`gv:ann:reward:${draftId}:${index}`)];
     }
     return [];
   });
@@ -267,7 +281,9 @@ function buildAnnouncementComponents(data, draftId, guildId, { preview = false, 
 function buttonTargetSummary(button) {
   if (button.type === 'link') return button.target || 'URL not set';
   if (button.type === 'channel') return `<#${button.target}>`;
-  return `<@&${button.target}>`;
+  if (button.type === 'role') return `<@&${button.target}>`;
+  if (button.type === 'private') return 'Private DM';
+  return `${button.amount} reward • ${button.cooldownMinutes} min cooldown`;
 }
 
 function editorPayload(draft) {
@@ -306,6 +322,8 @@ function editorButtonMenu(draft) {
     { label: 'Add link button', value: 'add_link' },
     { label: 'Add channel button', value: 'add_channel' },
     { label: 'Add role contact button', value: 'add_role' },
+    { label: 'Add private DM button', value: 'add_private' },
+    { label: 'Add economy reward button', value: 'add_reward' },
   ];
   draft.data.buttons.forEach((button, index) => {
     options.push({ label: `Edit ${index + 1}: ${button.label}`.slice(0, 100), value: `edit_${index}` });
@@ -374,6 +392,18 @@ function editorModal(draft, type, buttonIndex = null) {
       .setStyle(TextInputStyle.Short).setMaxLength(512).setRequired(false).setPlaceholder('https://example.com/page');
     if (current?.target) url.setValue(current.target);
     rows.push(new ActionRowBuilder().addComponents(url));
+  } else if (buttonType === 'private') {
+    const message = new TextInputBuilder().setCustomId('message').setLabel('Private DM message')
+      .setStyle(TextInputStyle.Paragraph).setMaxLength(2000).setRequired(true)
+      .setPlaceholder('This text will be sent only to the person who clicks the button.');
+    if (current?.message) message.setValue(current.message);
+    rows.push(new ActionRowBuilder().addComponents(message));
+  } else if (buttonType === 'reward') {
+    const amount = new TextInputBuilder().setCustomId('amount').setLabel('Reward amount (whole number)')
+      .setStyle(TextInputStyle.Short).setMaxLength(10).setRequired(true).setValue(String(current?.amount ?? 100));
+    const cooldown = new TextInputBuilder().setCustomId('cooldown').setLabel('Cooldown in minutes (1-10080)')
+      .setStyle(TextInputStyle.Short).setMaxLength(5).setRequired(true).setValue(String(current?.cooldownMinutes ?? 60));
+    rows.push(new ActionRowBuilder().addComponents(amount), new ActionRowBuilder().addComponents(cooldown));
   }
   const action = buttonIndex === null ? `add_${buttonType}` : `edit_${buttonIndex}`;
   return new ModalBuilder().setCustomId(`gv:ann:button:${draft.id}:${action}`).setTitle('Edit Announcement Button')
@@ -522,7 +552,7 @@ async function handleButtonMenu(interaction, ctx, draft) {
     return replyOrUpdate(interaction, { content: 'That button is no longer available.', components: [] });
   }
   const type = isEdit ? draft.data.buttons[index].type : selection.slice('add_'.length);
-  if (!['link', 'channel', 'role'].includes(type)) {
+  if (!['link', 'channel', 'role', 'private', 'reward'].includes(type)) {
     return replyOrUpdate(interaction, { content: 'Choose a supported button action.', components: [] });
   }
   const limit = draft.data.template === 'session_started' ? 4 : 5;
@@ -749,7 +779,7 @@ async function handleModalSubmit(interaction, ctx, draft) {
     const editing = action.startsWith('edit_');
     const index = editing ? Number(action.slice(5)) : null;
     const targetType = editing ? draft.data.buttons[index]?.type : action.slice(4);
-    if (!['link', 'channel', 'role'].includes(targetType) || (editing && !draft.data.buttons[index])) {
+    if (!['link', 'channel', 'role', 'private', 'reward'].includes(targetType) || (editing && !draft.data.buttons[index])) {
       return interaction.reply(response({ content: 'That button edit is no longer available.' }));
     }
     const label = interaction.fields.getTextInputValue('label').trim();
@@ -762,6 +792,26 @@ async function handleModalSubmit(interaction, ctx, draft) {
       const url = interaction.fields.getTextInputValue('url').trim();
       if (url && !isHttpsUrl(url)) return interaction.reply(response({ content: 'Button links must use a valid HTTPS URL.' }));
       applyButton(draft.data, pending, url);
+      saveDraft(ctx.db, draft);
+      return replyOrUpdate(interaction, editorPayload(draft));
+    }
+    if (targetType === 'private') {
+      const message = interaction.fields.getTextInputValue('message').trim();
+      if (!message || message.length > 2000) {
+        return interaction.reply(response({ content: 'Enter a private DM message of 1–2,000 characters.' }));
+      }
+      applyButton(draft.data, { ...pending, message });
+      saveDraft(ctx.db, draft);
+      return replyOrUpdate(interaction, editorPayload(draft));
+    }
+    if (targetType === 'reward') {
+      const amount = Number(interaction.fields.getTextInputValue('amount').trim());
+      const cooldownMinutes = Number(interaction.fields.getTextInputValue('cooldown').trim());
+      if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000
+        || !Number.isSafeInteger(cooldownMinutes) || cooldownMinutes < 1 || cooldownMinutes > 10080) {
+        return interaction.reply(response({ content: 'Enter a whole-number reward from 1 to 1,000,000,000 and a cooldown from 1 to 10,080 minutes.' }));
+      }
+      applyButton(draft.data, { ...pending, amount, cooldownMinutes });
       saveDraft(ctx.db, draft);
       return replyOrUpdate(interaction, editorPayload(draft));
     }
@@ -789,8 +839,112 @@ async function handleRoleButton(interaction, ctx) {
   return interaction.reply({ content: `Contact role: <@&${roleId}>`, allowedMentions: { parse: [] }, ephemeral: true });
 }
 
+function publishedButtonDraft(db, draftId, buttonIndex, expectedType) {
+  const draft = getDraft(db, draftId);
+  const button = draft?.data?.buttons?.[buttonIndex];
+  if (!draft || draft.status !== 'published' || button?.type !== expectedType) return null;
+  return { draft, button };
+}
+
+async function handlePrivateMessageButton(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:ann:private:([a-f0-9]{32}):(\d{1,2})$/);
+  if (!match) return interaction.reply(response({ content: 'This private message button is invalid.' }));
+  const action = publishedButtonDraft(ctx.db, match[1], Number(match[2]), 'private');
+  if (!action?.button.message?.trim()) return interaction.reply(response({ content: 'This private message is no longer available.' }));
+  if (interaction.message && (interaction.message.id !== action.draft.message_id
+    || interaction.channelId !== action.draft.channel_id)) {
+    return interaction.reply(response({ content: 'This private message button is no longer active.' }));
+  }
+  try {
+    await interaction.user.send({ content: action.button.message, allowedMentions: { parse: [] } });
+  } catch (error) {
+    console.error(`Could not DM announcement message to ${interaction.user.id}:`, error.message);
+    return interaction.reply(response({ content: 'I could not send you a DM. Check that you allow direct messages from this server, then try again.' }));
+  }
+  return interaction.reply(response({ content: 'I sent you a private message.' }));
+}
+
+function claimPublishedReward(db, draftId, buttonIndex, userId, now = new Date()) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Invalid reward claim time.');
+  const nowIso = nowDate.toISOString();
+  return db.transaction(() => {
+    const action = publishedButtonDraft(db, draftId, buttonIndex, 'reward');
+    if (!action || !Number.isSafeInteger(action.button.amount) || action.button.amount < 1 || action.button.amount > 1_000_000_000
+      || !Number.isSafeInteger(action.button.cooldownMinutes) || action.button.cooldownMinutes < 1 || action.button.cooldownMinutes > 10080) {
+      return { claimed: false, reason: 'unavailable' };
+    }
+    const { button } = action;
+    const cooldownMs = button.cooldownMinutes * 60_000;
+    const previous = db.prepare(`
+      SELECT claimed_at FROM announcement_button_claims
+      WHERE announcement_id = ? AND button_index = ? AND user_id = ?
+    `).get(draftId, buttonIndex, userId);
+    if (previous) {
+      const lastClaimAt = Date.parse(previous.claimed_at);
+      if (!Number.isFinite(lastClaimAt)) throw new Error('Stored announcement reward cooldown is invalid.');
+      const nextClaimAt = new Date(lastClaimAt + cooldownMs);
+      if (nowDate < nextClaimAt) return { claimed: false, reason: 'cooldown', nextClaimAt };
+    }
+    const economy = require('./economy');
+    const account = economy.getWallet(db, userId, nowIso);
+    const walletAfter = account.wallet_balance + button.amount;
+    const lifetimeAfter = account.lifetime_earnings + button.amount;
+    if (!Number.isSafeInteger(walletAfter) || !Number.isSafeInteger(lifetimeAfter)) {
+      return { claimed: false, reason: 'balance-limit' };
+    }
+    db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+      .run(walletAfter, lifetimeAfter, userId);
+    economy.recordEconomyTransaction(db, {
+      userId,
+      type: 'announcement_reward',
+      amount: button.amount,
+      walletAfter,
+      bankAfter: account.bank_balance,
+      description: `Announcement reward: ${button.label}`,
+      metadata: { announcementId: draftId, buttonIndex },
+      now: nowIso,
+    });
+    db.prepare(`
+      INSERT INTO announcement_button_claims (announcement_id, button_index, user_id, claimed_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(announcement_id, button_index, user_id) DO UPDATE SET claimed_at = excluded.claimed_at
+    `).run(draftId, buttonIndex, userId, nowIso);
+    return { claimed: true, amount: button.amount, nextClaimAt: new Date(nowDate.getTime() + cooldownMs) };
+  })();
+}
+
+async function handleRewardButton(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:ann:reward:([a-f0-9]{32}):(\d{1,2})$/);
+  if (!match) return interaction.reply(response({ content: 'This reward button is invalid.' }));
+  const buttonIndex = Number(match[2]);
+  const action = publishedButtonDraft(ctx.db, match[1], buttonIndex, 'reward');
+  if (!action) return interaction.reply(response({ content: 'This reward is no longer available.' }));
+  if (interaction.message && (interaction.message.id !== action.draft.message_id
+    || interaction.channelId !== action.draft.channel_id)) {
+    return interaction.reply(response({ content: 'This reward button is no longer active.' }));
+  }
+  const result = claimPublishedReward(ctx.db, match[1], buttonIndex, interaction.user.id);
+  if (!result.claimed) {
+    if (result.reason === 'cooldown') {
+      const readyAt = Math.floor(result.nextClaimAt.getTime() / 1000);
+      return interaction.reply(response({ content: `You have already claimed this reward. You can claim again <t:${readyAt}:R>.` }));
+    }
+    if (result.reason === 'balance-limit') {
+      return interaction.reply(response({ content: 'Your wallet is at its safe balance limit; this reward was not added.' }));
+    }
+    return interaction.reply(response({ content: 'This reward is no longer available.' }));
+  }
+  const currency = require('./economy').getEconomySettings(ctx.db).currencyName;
+  const formattedAmount = new Intl.NumberFormat('en-US').format(result.amount);
+  const nextClaim = Math.floor(result.nextClaimAt.getTime() / 1000);
+  return interaction.reply(response({ content: `You received **${formattedAmount} ${currency}**. You can claim this reward again <t:${nextClaim}:R>.` }));
+}
+
 async function handleAnnouncementManagerInteraction(interaction, ctx) {
   if (interaction.customId.startsWith('gv:ann:role:')) return handleRoleButton(interaction, ctx);
+  if (interaction.customId.startsWith('gv:ann:private:')) return handlePrivateMessageButton(interaction, ctx);
+  if (interaction.customId.startsWith('gv:ann:reward:')) return handleRewardButton(interaction, ctx);
   if (interaction.customId === 'gv:ann:open') return openAnnouncementManager(interaction, ctx);
   const parts = interaction.customId.split(':');
   const draftId = parts[3];
@@ -804,6 +958,7 @@ async function handleAnnouncementManagerInteraction(interaction, ctx) {
 module.exports = {
   buildAnnouncementComponents,
   buildAnnouncementEmbed,
+  claimPublishedReward,
   createDraft,
   handleAnnouncementManagerInteraction,
   isHttpsUrl,
