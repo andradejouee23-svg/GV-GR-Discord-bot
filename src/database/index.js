@@ -639,6 +639,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       color_hex TEXT NOT NULL DEFAULT '#4388D1',
       footer_text TEXT NOT NULL DEFAULT '',
       image_url TEXT,
+      image_mode TEXT NOT NULL DEFAULT 'standard' CHECK(image_mode IN ('standard', 'alt_text')),
+      image_alt_text TEXT NOT NULL DEFAULT '',
+      button_position TEXT NOT NULL DEFAULT 'outside' CHECK(button_position IN ('inside', 'outside')),
+      divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(divider_enabled IN (0, 1)),
       channel_id TEXT,
       message_id TEXT,
       created_by TEXT NOT NULL,
@@ -964,6 +968,19 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const panelEditorColumns = new Set(db.pragma('table_info(panel_editor_configs)').map((column) => column.name));
   if (!panelEditorColumns.has('fields_json')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN fields_json TEXT NOT NULL DEFAULT '[]'");
   if (!panelEditorColumns.has('header_image_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_position TEXT NOT NULL DEFAULT 'top'");
+  const customPanelColumns = new Set(db.pragma('table_info(custom_panels)').map((column) => column.name));
+  if (!customPanelColumns.has('button_position')) {
+    db.exec("ALTER TABLE custom_panels ADD COLUMN button_position TEXT NOT NULL DEFAULT 'outside' CHECK(button_position IN ('inside', 'outside'))");
+  }
+  if (!customPanelColumns.has('divider_enabled')) {
+    db.exec('ALTER TABLE custom_panels ADD COLUMN divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(divider_enabled IN (0, 1))');
+  }
+  if (!customPanelColumns.has('image_mode')) {
+    db.exec("ALTER TABLE custom_panels ADD COLUMN image_mode TEXT NOT NULL DEFAULT 'standard' CHECK(image_mode IN ('standard', 'alt_text'))");
+  }
+  if (!customPanelColumns.has('image_alt_text')) {
+    db.exec("ALTER TABLE custom_panels ADD COLUMN image_alt_text TEXT NOT NULL DEFAULT ''");
+  }
   const universalFormColumns = new Set(db.pragma('table_info(universal_forms)').map((column) => column.name));
   if (!universalFormColumns.has('workflow_type')) db.exec("ALTER TABLE universal_forms ADD COLUMN workflow_type TEXT NOT NULL DEFAULT 'standard'");
   if (!universalFormColumns.has('passing_score')) db.exec('ALTER TABLE universal_forms ADD COLUMN passing_score INTEGER NOT NULL DEFAULT 7');

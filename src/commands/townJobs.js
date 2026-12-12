@@ -76,27 +76,9 @@ function validJobOption(job) {
   }
 }
 
-function jobField(job) {
-  return {
-    name: `${job.emoji ? `${job.emoji} ` : ''}${job.label}`,
-    value: [
-      job.description || 'Select the button below to choose this job.',
-      job.enabled === false ? 'Job disabled by management.' : '',
-      job.available === false ? 'Currently unavailable.' : '',
-    ].filter(Boolean).join('\n'),
-    inline: true,
-  };
-}
-
 function makeJobEmbed(settings) {
-  const embed = makeEmbed(config.EMBED_COLORS.management, settings.title, settings.description)
+  return makeEmbed(config.EMBED_COLORS.management, settings.title, settings.description)
     .setFooter({ text: 'GV GR • Town Jobs' });
-  if (!settings.options.length) {
-    embed.addFields({ name: 'Available roles', value: 'Town Job options are being configured.' });
-  } else {
-    embed.addFields(settings.options.slice(0, maxJobOptions).map(jobField));
-  }
-  return embed;
 }
 
 function makeJobComponents(options) {
@@ -124,17 +106,7 @@ function getTownJobsDisplaySettings(db) {
 }
 
 function townJobsPanelText(settings) {
-  const jobs = settings.options.length
-    ? settings.options.slice(0, maxJobOptions).map((job) => {
-      const details = [
-        job.description || 'Select the button below to choose this job.',
-        job.enabled === false ? 'Job disabled by management.' : '',
-        job.available === false ? 'Currently unavailable.' : '',
-      ].filter(Boolean);
-      return `${job.emoji ? `${job.emoji} ` : ''}**${job.label}** — ${details.join(' ')}`;
-    })
-    : ['Town Job options are being configured.'];
-  return [`# ${settings.title}`, settings.description, '', '## Available Town Jobs', ...jobs].join('\n');
+  return [`# ${settings.title}`, settings.description].filter(Boolean).join('\n\n');
 }
 
 function splitTextDisplay(content) {
@@ -200,7 +172,7 @@ function validatePanelSettings(settings) {
   if (settings.description.length > 4096) return 'Panel descriptions must contain 4,096 characters or fewer.';
   if (settings.options.length > maxJobOptions) return 'Town Jobs supports up to 25 role buttons.';
   if (townJobsPanelText(settings).length > 6000) {
-    return 'The panel text is too long. Shorten the panel description or job descriptions.';
+    return 'The panel text is too long. Shorten the panel title or description.';
   }
   return null;
 }

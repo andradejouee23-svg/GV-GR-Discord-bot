@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { MessageFlags } = require('discord.js');
 const { createDatabase } = require('../src/database');
 const {
   handleCustomPanelButton,
@@ -11,6 +12,7 @@ const {
   handleCustomPanelSelect,
   panelPreviewPayload,
   parsePanelButtons,
+  restorePanelVersion,
 } = require('../src/commands/customPanels');
 const { addOrUpdateQuestion, createUniversalForm, setFormEnabled } = require('../src/commands/universalForms');
 const { setConfigValue } = require('../src/utils/discord');
@@ -170,6 +172,7 @@ test('custom panel actions accept only supported features, enabled forms, and pa
     name: 'Test form',
     destinationChannelId: newChannelId,
   });
+
   addOrUpdateQuestion(db, formId, null, { label: 'Details', answerType: 'short', required: true });
   assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
 
@@ -183,6 +186,136 @@ test('custom panel actions accept only supported features, enabled forms, and pa
   assert.match(parsePanelButtons(db, guildId, 'Run code||danger|shell').error, /supported feature/i);
   assert.match(parsePanelButtons(db, guildId, 'Apply||success|form:missing').error, /enabled Universal Form/i);
   assert.match(parsePanelButtons(db, guildId, 'Wallet||invalid|wallet').error, /supported style/i);
+});
+
+test('custom panels can place buttons inside or outside a container and toggle a divider', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'd'.repeat(32);
+  insertPanel(db, { panelId });
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+    VALUES (?, ?, 0, 'Open Wallet', '', 'primary', 'feature', 'wallet')
+  `).run('e'.repeat(32), panelId);
+  const panel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  assert.equal(panel.button_position, 'outside');
+  assert.equal(panel.divider_enabled, 0);
+
+  const layout = await handleCustomPanelButton({
+    ...managerInteraction(`gv:custom_panel:layout:${panelId}`, db, {}),
+    update: async (payload) => payload,
+  }, { db });
+  assert.equal(layout.components[0].components[0].data.custom_id, `gv:custom_panel:layout_position:${panelId}`);
+
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:layout_position:${panelId}`, db, {}),
+    values: ['inside'],
+    update: async (payload) => payload,
+  }, { db });
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:layout_divider:${panelId}`, db, {}),
+    values: ['on'],
+    update: async (payload) => payload,
+  }, { db });
+
+  const savedPanel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  assert.equal(savedPanel.button_position, 'inside');
+  assert.equal(savedPanel.divider_enabled, 1);
+  const preview = panelPreviewPayload(db, savedPanel);
+  assert.equal(preview.flags, MessageFlags.IsComponentsV2);
+  assert.deepEqual(preview.embeds, []);
+  const children = preview.components[0].toJSON().components;
+  assert.ok(children.some((component) => component.type === 14), 'expected a Discord divider');
+  assert.ok(children.some((component) => component.type === 1), 'expected buttons inside the container');
+
+  const outside = await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:layout_position:${panelId}`, db, {}),
+    values: ['outside'],
+    update: async (payload) => payload,
+  }, { db });
+  assert.equal(outside.components[0].components[0].data.custom_id, `gv:custom_panel:layout_position:${panelId}`);
+  const outsidePreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId));
+  assert.equal(outsidePreview.components.length, 2);
+  assert.equal(outsidePreview.components[1].components[0].data.label, 'Open Wallet');
+
+  db.prepare('UPDATE custom_panels SET button_position = ?, divider_enabled = 1, channel_id = ?, message_id = ? WHERE panel_id = ?')
+    .run('inside', oldChannelId, 'published-message', panelId);
+  let archivedPayload;
+  const client = {
+    user: { id: 'bot-id' },
+    channels: {
+      fetch: async () => ({
+        isTextBased: () => true,
+        messages: {
+          fetch: async () => ({
+            author: { id: 'bot-id' },
+            edit: async (payload) => { archivedPayload = payload; },
+          }),
+        },
+      }),
+    },
+  };
+  await handleCustomPanelButton({
+    ...managerInteraction(`gv:custom_panel:archive_confirm:${panelId}`, db, client),
+    client,
+  }, { db });
+  assert.equal(archivedPayload.flags, MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(archivedPayload.components[0].toJSON()), /Archived panel/);
+});
+
+test('custom panel image mode supports standard display and editable alt text', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'f'.repeat(32);
+  insertPanel(db, { panelId });
+  const imageModal = await handleCustomPanelButton({
+    ...managerInteraction(`gv:custom_panel:image:${panelId}`, db, {}),
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(imageModal.toJSON().components.length, 2);
+
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:image:${panelId}`, db, {}),
+    fields: {
+      getTextInputValue: (key) => ({
+        image: 'https://example.com/panel.png',
+        alt: 'Greenville community logo',
+      }[key] ?? ''),
+    },
+  }, { db });
+  const panel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  assert.equal(panelPreviewPayload(db, panel).embeds[0].toJSON().image.url, 'https://example.com/panel.png');
+
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:layout_image:${panelId}`, db, {}),
+    values: ['alt_text'],
+    update: async (payload) => payload,
+  }, { db });
+  const altTextPanel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  assert.equal(altTextPanel.image_mode, 'alt_text');
+  const altTextPreview = panelPreviewPayload(db, altTextPanel);
+  assert.equal(altTextPreview.flags, MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(altTextPreview.components[0].toJSON()), /Greenville community logo/);
+
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:layout_image:${panelId}`, db, {}),
+    values: ['standard'],
+    update: async (payload) => payload,
+  }, { db });
+  const standardPanel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  assert.equal(standardPanel.image_mode, 'standard');
+  assert.equal(standardPanel.image_alt_text, 'Greenville community logo');
+  assert.equal(panelPreviewPayload(db, standardPanel).embeds[0].toJSON().image.url, 'https://example.com/panel.png');
+
+  const altTextVersion = db.prepare('SELECT * FROM custom_panel_versions WHERE panel_id = ?')
+    .all(panelId)
+    .find((version) => JSON.parse(version.snapshot_json).panel.image_mode === 'alt_text');
+  assert.ok(altTextVersion);
+  assert.deepEqual(restorePanelVersion(db, standardPanel, altTextVersion, managerId), { ok: true });
+  const restoredPanel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  assert.equal(restoredPanel.image_alt_text, 'Greenville community logo');
+  assert.equal(panelPreviewPayload(db, restoredPanel).flags, MessageFlags.IsComponentsV2);
 });
 
 test('custom panel preview renders without an optional footer and publishes one reusable message', async (t) => {

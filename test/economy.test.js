@@ -626,10 +626,18 @@ test('economy game slash commands and decision buttons connect to persistent gam
     }, { db: store.db });
     assert.match(shared.content, /shared in <#.*>/);
     assert.equal(publicMessages.length, 1);
+    assert.equal(publicMessages[0].flags, MessageFlags.IsComponentsV2);
+    assert.deepEqual(publicMessages[0].embeds, []);
     assert.deepEqual(publicMessages[0].allowedMentions, { parse: [] });
-    assert.equal(publicMessages[0].components[0].components[0].data.label, 'Play Game');
-    assert.match(publicMessages[0].embeds[0].data.title, /Blackjack Update/);
-    assert.match(publicMessages[0].embeds[0].data.description, /payout \$[\d,]+/);
+    const publicPanel = publicMessages[0].components[0].toJSON();
+    assert.equal(publicPanel.type, 17);
+    assert.ok(publicPanel.components.some((component) => component.type === 14 && component.divider));
+    const publicPanelText = publicPanel.components.filter((component) => component.type === 10)
+      .map((component) => component.content).join('\n');
+    assert.match(publicPanelText, /Blackjack Update/);
+    assert.match(publicPanelText, /payout \$[\d,]+/);
+    const playAgainRow = publicPanel.components.find((component) => component.type === 1);
+    assert.equal(playAgainRow.components[0].label, 'Play Again');
     assert.equal(store.db.prepare("SELECT status FROM economy_game_publications WHERE publication_id = ?").get(shareId.split(':').at(-1)).status, 'published');
   }
 

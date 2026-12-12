@@ -4,6 +4,8 @@ const {
   ButtonBuilder,
   ButtonStyle,
   ContainerBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
   MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
@@ -42,6 +44,7 @@ const {
 const {
   applyPanelCustomization,
   ensurePanelHeader,
+  getPanelEditorConfig,
   renderPanelEmbed,
 } = require('./panelEditor');
 
@@ -927,7 +930,7 @@ function splitPanelText(content) {
   return displays;
 }
 
-function economyPanelPayloadFromEmbed(embed, components, accentColor) {
+function economyPanelPayloadFromEmbed(embed, components, accentColor, { includeImage = false, imagePosition = 'top' } = {}) {
   const sections = [
     embed.data.author?.name ? `-# ${embed.data.author.name}` : '',
     `## ${embed.data.title || 'GV GR Economy'}`,
@@ -938,8 +941,18 @@ function economyPanelPayloadFromEmbed(embed, components, accentColor) {
   const textParts = splitPanelText(sections.join('\n\n'));
   if (textParts.length > 6) throw new Error('Economy panel text is too long to fit in the Components V2 panel. Reduce its description or custom sections.');
   const container = new ContainerBuilder().setAccentColor(embed.data.color ?? accentColor);
+  if (includeImage && embed.data.image?.url && imagePosition !== 'bottom') {
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(embed.data.image.url),
+    ));
+  }
   for (const text of textParts) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+  }
+  if (includeImage && embed.data.image?.url && imagePosition === 'bottom') {
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(embed.data.image.url),
+    ));
   }
   container.addSeparatorComponents(new SeparatorBuilder()
     .setDivider(true)
@@ -1722,15 +1735,20 @@ async function shareGameResult(interaction, ctx, publicationId) {
       currency: settings.currencyName,
     };
     const resultEmbed = renderPanelEmbed(ctx.db, 'economy_game_result', variables);
-    const resultComponents = applyPanelCustomization(ctx.db, 'economy_game_result', resultEmbed, [
+    const customizedResult = applyPanelCustomization(ctx.db, 'economy_game_result', resultEmbed, [
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Play Game').setEmoji('🎮').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Play Again').setEmoji('🎮').setStyle(ButtonStyle.Primary),
       ),
-    ], variables).components;
+    ], variables);
+    const resultPayload = economyPanelPayloadFromEmbed(
+      customizedResult.embed,
+      customizedResult.components,
+      customizedResult.embed.data.color ?? config.EMBED_COLORS.info,
+      { includeImage: true, imagePosition: getPanelEditorConfig(ctx.db, 'economy_game_result').headerImagePosition },
+    );
     sendStarted = true;
     const message = await channel.send({
-      embeds: [resultEmbed],
-      components: resultComponents,
+      ...resultPayload,
       allowedMentions: { parse: [] },
     });
     ctx.db.prepare("UPDATE economy_game_publications SET status = 'published', channel_id = ?, message_id = ? WHERE publication_id = ? AND status = 'publishing'")

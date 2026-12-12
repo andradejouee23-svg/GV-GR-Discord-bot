@@ -179,7 +179,8 @@ test('management configures roles and updates one persistent panel message', asy
   const publicPanelText = panel.components.filter((component) => component.type === 10).map((component) => component.content).join('\n');
   assert.doesNotMatch(publicPanelText, /<@&/);
   for (const roleId of jobRoleIds) assert.equal(publicPanelText.includes(roleId), false);
-  assert.match(publicPanelText, /Serve the community/);
+  assert.match(publicPanelText, /Choose a role below/);
+  assert.doesNotMatch(publicPanelText, /Available Town Jobs|State Police|Serve the community|Select the button below/);
   const roleButtons = panel.components.filter((component) => component.type === 1).flatMap((row) => row.components);
   assert.equal(roleButtons[0].custom_id, `gv:townjobs:role:${getTownJobOptions(env.db)[0].id}`);
   assert.equal(roleButtons[0].emoji.name, '🚓');

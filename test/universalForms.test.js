@@ -278,6 +278,8 @@ test('Universal Form Builder opens create, question, and blank-settings modals f
     reply: async (payload) => payload,
   }, { db });
   assert.equal(questionModal.toJSON().custom_id, `mgmt:uf:modal:question:${formId}:new`);
+  assert.equal(questionModal.toJSON().components.length, 5);
+  assert.ok(questionModal.toJSON().components.every((component) => component.type === 1));
 
   const settingsModal = await handleUniversalFormsButton({
     customId: `mgmt:uf:configure:${formId}`,
@@ -328,8 +330,12 @@ test('form manager creates and enables a form, adds a typed question, and links 
     guild,
     user: { id: managerId },
     fields: {
-      getTextInputValue: (key) => ({ label: 'Preferred vehicle', options: 'Car\nTruck' }[key] ?? ''),
-      getRadioGroup: (key) => ({ type: 'choice', required: 'required' }[key]),
+      getTextInputValue: (key) => ({
+        label: 'Preferred vehicle',
+        type: 'choice',
+        required: 'required',
+        options: 'Car\nTruck',
+      }[key] ?? ''),
     },
     reply: async (payload) => payload,
   }, { db });
@@ -400,4 +406,45 @@ test('form manager creates and enables a form, adds a typed question, and links 
     reply: async (payload) => payload,
   }, { db });
   assert.match(manualLinked.embeds[0].data.description, /gv:custom:license-apply/);
+});
+
+test('Town Jobs role buttons appear in the form picker and open the linked form', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  setConfigValue(db, 'TOWN_JOBS_ROLE_OPTIONS', [{ id: 'a1b2c3d4', label: 'Police' }]);
+  const guild = managerGuild();
+  const formId = createUniversalForm(db, guildId, managerId, { name: 'Police Application' });
+  addOrUpdateQuestion(db, formId, null, { label: 'Why do you want to join?', answerType: 'long', required: true });
+  setFormEnabled(db, formId, true);
+
+  const picker = await handleUniversalFormsButton({
+    customId: `mgmt:uf:link:${formId}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  const pickerOptions = picker.components[0].components[0].toJSON().options;
+  const componentId = 'gv:townjobs:role:a1b2c3d4';
+  assert.ok(pickerOptions.some((option) => option.value === componentId && option.label === 'Town Jobs: Police'));
+
+  const linked = await handleUniversalFormsSelect({
+    customId: `mgmt:uf:link_select:${formId}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    values: [componentId],
+    update: async (payload) => payload,
+    reply: async (payload) => payload,
+  }, { db });
+  assert.match(linked.embeds[0].data.description, /Linked to `gv:townjobs:role:a1b2c3d4`/);
+
+  const opened = await handleLinkedFormButton({
+    customId: componentId,
+    guildId,
+    inGuild: () => true,
+    user: { id: memberId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.match(opened.data.custom_id, /^gv:form:submit:[a-f0-9]{32}:0$/);
 });

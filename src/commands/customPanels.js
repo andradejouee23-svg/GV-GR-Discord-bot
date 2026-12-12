@@ -5,10 +5,17 @@ const {
   ButtonStyle,
   ChannelType,
   ChannelSelectMenuBuilder,
+  ContainerBuilder,
   EmbedBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   StringSelectMenuBuilder,
+  TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
 } = require('discord.js');
@@ -33,6 +40,40 @@ function makeId() {
   return randomUUID().replaceAll('-', '');
 }
 
+function panelLayoutPayload(panel, notice = '') {
+  return {
+    embeds: [makeEmbed(config.EMBED_COLORS.management, `⚙️ ${panel.name} • Layout`,
+      `${notice ? `${notice}\n\n` : ''}Choose button placement, divider visibility, and standard image display or accessible alt text. Add or edit the image description with **Edit Image**.`)],
+    components: [
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:custom_panel:layout_position:${panel.panel_id}`)
+        .setPlaceholder('Button placement')
+        .addOptions([
+          { label: 'Inside the panel', value: 'inside', default: panel.button_position === 'inside' },
+          { label: 'Outside the panel', value: 'outside', default: panel.button_position !== 'inside' },
+        ])),
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:custom_panel:layout_divider:${panel.panel_id}`)
+        .setPlaceholder('Divider')
+        .addOptions([
+          { label: 'Show divider', value: 'on', default: Boolean(panel.divider_enabled) },
+          { label: 'Hide divider', value: 'off', default: !panel.divider_enabled },
+        ])),
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:custom_panel:layout_image:${panel.panel_id}`)
+        .setPlaceholder('Image display')
+        .addOptions([
+          { label: 'Standard image', value: 'standard', default: panel.image_mode !== 'alt_text' },
+          { label: 'Image with alt text', value: 'alt_text', default: panel.image_mode === 'alt_text' },
+        ])),
+      new ActionRowBuilder().addComponents(new ButtonBuilder()
+        .setCustomId(`gv:custom_panel:layout_back:${panel.panel_id}`)
+        .setLabel('Back to Panel')
+        .setStyle(ButtonStyle.Secondary)),
+    ],
+  };
+}
+
 function validImageUrl(value) {
   if (!value) return true;
   try {
@@ -54,7 +95,8 @@ function panelButtons(db, panelId) {
 
 function snapshotCustomPanel(db, panelId, actorId, reason) {
   const panel = db.prepare(`
-    SELECT name, title, description, color_hex, footer_text, image_url
+    SELECT name, title, description, color_hex, footer_text, image_url, image_mode, image_alt_text,
+      button_position, divider_enabled
     FROM custom_panels WHERE panel_id = ?
   `).get(panelId);
   if (!panel) throw new Error('This custom panel is not available.');
@@ -103,6 +145,55 @@ function customPanelComponents(db, panelId, { disabled = false } = {}) {
   return rows;
 }
 
+function splitPanelText(content) {
+  const displays = [];
+  let remaining = content;
+  while (remaining.length > 4000) {
+    let splitAt = remaining.lastIndexOf('\n', 4000);
+    if (splitAt < 1) splitAt = 4000;
+    displays.push(remaining.slice(0, splitAt));
+    remaining = remaining.slice(splitAt).trimStart();
+  }
+  if (remaining) displays.push(remaining);
+  return displays;
+}
+
+function panelComponentsV2Payload(db, panel, actions, { disabled = false, includeActionDetails = false } = {}) {
+  const color = /^#?[0-9a-f]{6}$/i.test(panel.color_hex ?? '')
+    ? Number.parseInt(panel.color_hex.replace(/^#/, ''), 16)
+    : config.EMBED_COLORS.info;
+  const container = new ContainerBuilder().setAccentColor(color);
+  if (panel.image_url) {
+    const image = new MediaGalleryItemBuilder().setURL(panel.image_url);
+    if (panel.image_mode === 'alt_text' && panel.image_alt_text) image.setDescription(panel.image_alt_text);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+  }
+  const text = [
+    panel.title ? `## ${panel.title}` : '',
+    panel.description || ' ',
+    panel.footer_text ? `-# ${panel.footer_text}` : '',
+  ].filter(Boolean).join('\n\n');
+  for (const display of splitPanelText(text)) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(display));
+  }
+  if (includeActionDetails) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `**Configured actions**\n${actions.length ? actions.join('\n') : 'No buttons configured yet.'}`.slice(0, 4000),
+    ));
+  }
+  if (panel.divider_enabled) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
+  const rows = customPanelComponents(db, panel.panel_id, { disabled });
+  if (panel.button_position === 'inside') {
+    for (const row of rows) container.addActionRowComponents(row);
+    return [container];
+  }
+  return [container, ...rows];
+}
+
 function panelPreviewPayload(db, panel, { disabled = false, includeActionDetails = false } = {}) {
   const buttons = panelButtons(db, panel.panel_id);
   const actions = buttons.map((button) => {
@@ -116,6 +207,15 @@ function panelPreviewPayload(db, panel, { disabled = false, includeActionDetails
     return `${button.position + 1}. **${button.label}** → ${action}`;
   });
   const embed = panelEmbed(panel);
+  if (panel.button_position === 'inside' || panel.divider_enabled
+    || (panel.image_url && panel.image_mode === 'alt_text')) {
+    return {
+      flags: MessageFlags.IsComponentsV2,
+      embeds: [],
+      components: panelComponentsV2Payload(db, panel, actions, { disabled, includeActionDetails }),
+      allowedMentions: { parse: [] },
+    };
+  }
   if (includeActionDetails && actions.length) {
     embed.addFields({ name: 'Configured actions', value: actions.join('\n').slice(0, 1024) });
   } else if (includeActionDetails) {
@@ -134,6 +234,7 @@ function panelControls(panelId) {
       new ButtonBuilder().setCustomId(`gv:custom_panel:edit:${panelId}`).setLabel('Edit Panel Details').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:buttons:${panelId}`).setLabel('Edit Buttons').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:image:${panelId}`).setLabel('Edit Image').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`gv:custom_panel:layout:${panelId}`).setLabel('Layout Options').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:preview:${panelId}`).setLabel('Preview').setStyle(ButtonStyle.Secondary),
     ),
     new ActionRowBuilder().addComponents(
@@ -150,7 +251,9 @@ function customPanelDetailsPayload(db, panel, notice = '') {
     notice,
     `**Panel ID:** \`${panel.panel_id}\``,
     `**Status:** ${panel.channel_id && panel.message_id ? `Published in <#${panel.channel_id}>` : 'Not published'}`,
-    `**Buttons:** ${buttons.length}/25`,
+    `**Buttons:** ${buttons.length}/25 · ${panel.button_position === 'inside' ? 'inside panel' : 'outside panel'}`,
+    `**Divider:** ${panel.divider_enabled ? 'On' : 'Off'}`,
+    `**Image display:** ${panel.image_mode === 'alt_text' ? 'Alt text' : 'Standard'}${panel.image_alt_text ? ' (description saved)' : ''}`,
     `**Saved versions:** ${db.prepare('SELECT COUNT(*) AS count FROM custom_panel_versions WHERE panel_id = ?').get(panel.panel_id).count}`,
     '',
     panel.description || 'No description set.',
@@ -198,8 +301,13 @@ function panelEditModal(panel) {
 
 function panelImageModal(panel) {
   return new ModalBuilder().setCustomId(`gv:custom_panel:modal:image:${panel.panel_id}`).setTitle('Custom Panel Image')
-    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('HTTPS image URL (blank removes image)')
-      .setStyle(TextInputStyle.Short).setMaxLength(500).setRequired(false).setValue(panel.image_url ?? '')));
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('HTTPS image URL (blank removes image)')
+        .setStyle(TextInputStyle.Short).setMaxLength(500).setRequired(false).setValue(panel.image_url ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('alt').setLabel('Alt text (optional)')
+        .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false).setValue(panel.image_alt_text ?? '')
+        .setPlaceholder('Describe the image for screen readers.')),
+    );
 }
 
 function buttonListModal(db, panel) {
@@ -379,7 +487,14 @@ function restorePanelVersion(db, panel, version, actorId) {
   const buttons = snapshot?.buttons;
   if (!savedPanel || !Array.isArray(buttons) || buttons.length > 25
     || !['name', 'title', 'description', 'color_hex', 'footer_text'].every((key) => typeof savedPanel[key] === 'string')
-    || !(savedPanel.image_url === null || typeof savedPanel.image_url === 'string')) {
+    || !(savedPanel.image_url === null || typeof savedPanel.image_url === 'string')
+    || (savedPanel.image_mode !== undefined && !['standard', 'alt_text'].includes(savedPanel.image_mode))
+    || (savedPanel.image_alt_text !== undefined
+      && (typeof savedPanel.image_alt_text !== 'string' || savedPanel.image_alt_text.length > 1000))
+    || (savedPanel.image_mode === 'alt_text' && savedPanel.image_url
+      && !savedPanel.image_alt_text?.trim())
+    || (savedPanel.button_position !== undefined && !['inside', 'outside'].includes(savedPanel.button_position))
+    || (savedPanel.divider_enabled !== undefined && ![0, 1, false, true].includes(savedPanel.divider_enabled))) {
     return { error: 'This saved version has an invalid structure and cannot be restored.' };
   }
   for (const [position, button] of buttons.entries()) {
@@ -405,9 +520,12 @@ function restorePanelVersion(db, panel, version, actorId) {
     snapshotCustomPanel(db, panel.panel_id, actorId, 'Before version restore');
     db.prepare(`
       UPDATE custom_panels SET name = ?, title = ?, description = ?, color_hex = ?, footer_text = ?,
-        image_url = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?
+        image_url = ?, image_mode = ?, image_alt_text = ?, button_position = ?, divider_enabled = ?,
+        updated_at = ? WHERE panel_id = ? AND guild_id = ?
     `).run(savedPanel.name, savedPanel.title, savedPanel.description, savedPanel.color_hex,
-      savedPanel.footer_text, savedPanel.image_url, new Date().toISOString(), panel.panel_id, panel.guild_id);
+      savedPanel.footer_text, savedPanel.image_url, savedPanel.image_mode ?? 'standard', savedPanel.image_alt_text ?? '',
+      savedPanel.button_position ?? 'outside', Number(Boolean(savedPanel.divider_enabled)),
+      new Date().toISOString(), panel.panel_id, panel.guild_id);
     db.prepare('DELETE FROM custom_panel_buttons WHERE panel_id = ?').run(panel.panel_id);
     const insert = db.prepare(`
       INSERT INTO custom_panel_buttons
@@ -501,7 +619,16 @@ async function handleCustomPanelButton(interaction, ctx) {
         const channel = await interaction.client.channels.fetch(panel.channel_id);
         const message = channel?.isTextBased() ? await channel.messages.fetch(panel.message_id) : null;
         if (message?.author?.id === interaction.client.user?.id) {
-          await message.edit({ embeds: [panelEmbed(panel).setFooter({ text: 'GV GR • Archived panel' })], components: [] });
+          const archivedPanel = panelPreviewPayload(ctx.db, panel, { disabled: true });
+          if (archivedPanel.flags & MessageFlags.IsComponentsV2) {
+            archivedPanel.components[0].addTextDisplayComponents(
+              new TextDisplayBuilder().setContent('-# GV GR • Archived panel'),
+            );
+          } else {
+            archivedPanel.embeds = [panelEmbed(panel).setFooter({ text: 'GV GR • Archived panel' })];
+            archivedPanel.components = [];
+          }
+          await message.edit(archivedPanel);
         }
       } catch (error) {
         console.error(`Could not disable archived custom panel ${panel.panel_id}:`, error.message);
@@ -528,7 +655,7 @@ async function handleCustomPanelButton(interaction, ctx) {
     return interaction.update(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId),
       'Saved version restored to the draft. Publish / Update to apply it to the live panel.'));
   }
-  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|image|preview|publish|archive|versions):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|image|layout|layout_back|preview|publish|archive|versions):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This custom panel control is not recognized.', ephemeral: true });
   const [, action, panelId] = match;
   const panel = panelById(ctx.db, panelId, interaction.guildId);
@@ -536,6 +663,8 @@ async function handleCustomPanelButton(interaction, ctx) {
   if (action === 'edit') return interaction.showModal(panelEditModal(panel));
   if (action === 'buttons') return interaction.showModal(buttonListModal(ctx.db, panel));
   if (action === 'image') return interaction.showModal(panelImageModal(panel));
+  if (action === 'layout') return interaction.update(panelLayoutPayload(panel));
+  if (action === 'layout_back') return interaction.update(customPanelDetailsPayload(ctx.db, panel));
   if (action === 'preview') return interaction.reply({ ...panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true }), ephemeral: true });
   if (action === 'versions') return interaction.update(panelVersionsPayload(ctx.db, panel));
   if (action === 'publish') {
@@ -562,6 +691,42 @@ async function handleCustomPanelButton(interaction, ctx) {
 async function handleCustomPanelSelect(interaction, ctx) {
   if (!interaction.customId.startsWith('gv:custom_panel:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const layoutMatch = interaction.customId.match(/^gv:custom_panel:layout_(position|divider|image):([a-f0-9]{32})$/);
+  if (layoutMatch) {
+    const panel = panelById(ctx.db, layoutMatch[2], interaction.guildId);
+    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    const [value] = interaction.values;
+    if (layoutMatch[1] === 'position' && !['inside', 'outside'].includes(value)) {
+      return interaction.reply({ content: 'Choose a supported button placement.', ephemeral: true });
+    }
+    if (layoutMatch[1] === 'divider' && !['on', 'off'].includes(value)) {
+      return interaction.reply({ content: 'Choose whether the divider should be on or off.', ephemeral: true });
+    }
+    if (layoutMatch[1] === 'image' && !['standard', 'alt_text'].includes(value)) {
+      return interaction.reply({ content: 'Choose standard image display or alt text.', ephemeral: true });
+    }
+    if (layoutMatch[1] === 'image' && value === 'alt_text' && panel.image_url && !panel.image_alt_text.trim()) {
+      return interaction.reply({ content: 'Add an image description with Edit Image before selecting alt-text display.', ephemeral: true });
+    }
+    const save = ctx.db.transaction(() => {
+      snapshotCustomPanel(ctx.db, panel.panel_id, interaction.user.id, 'Panel layout changed');
+      if (layoutMatch[1] === 'position') {
+        ctx.db.prepare('UPDATE custom_panels SET button_position = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
+          .run(value, new Date().toISOString(), panel.panel_id, interaction.guildId);
+      } else if (layoutMatch[1] === 'divider') {
+        ctx.db.prepare('UPDATE custom_panels SET divider_enabled = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
+          .run(value === 'on' ? 1 : 0, new Date().toISOString(), panel.panel_id, interaction.guildId);
+      } else {
+        ctx.db.prepare('UPDATE custom_panels SET image_mode = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
+          .run(value, new Date().toISOString(), panel.panel_id, interaction.guildId);
+      }
+    });
+    save();
+    return interaction.update(panelLayoutPayload(
+      panelById(ctx.db, panel.panel_id, interaction.guildId),
+      'Layout saved as a draft.',
+    ));
+  }
   if (interaction.customId === 'gv:custom_panel:select') {
     const panel = panelById(ctx.db, interaction.values[0], interaction.guildId);
     return panel
@@ -630,11 +795,16 @@ async function handleCustomPanelModal(interaction, ctx) {
     const panel = panelById(ctx.db, image[1], interaction.guildId);
     if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
     const imageUrl = interaction.fields.getTextInputValue('image').trim();
+    const altText = interaction.fields.getTextInputValue('alt').trim();
     if (!validImageUrl(imageUrl)) return interaction.reply({ content: 'Panel images must be valid HTTPS URLs.', ephemeral: true });
+    if (altText.length > 1000) return interaction.reply({ content: 'Image alt text must be 1,000 characters or fewer.', ephemeral: true });
+    if (imageUrl && panel.image_mode === 'alt_text' && !altText) {
+      return interaction.reply({ content: 'Alt-text display needs a short image description. Enter one or switch to standard image display.', ephemeral: true });
+    }
     const save = ctx.db.transaction(() => {
       snapshotCustomPanel(ctx.db, panel.panel_id, interaction.user.id, 'Panel image changed');
-      ctx.db.prepare('UPDATE custom_panels SET image_url = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
-        .run(imageUrl || null, new Date().toISOString(), panel.panel_id, interaction.guildId);
+      ctx.db.prepare('UPDATE custom_panels SET image_url = ?, image_alt_text = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
+        .run(imageUrl || null, altText, new Date().toISOString(), panel.panel_id, interaction.guildId);
     });
     save();
     return interaction.reply(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId), 'Panel image saved as a draft.'));
@@ -735,6 +905,7 @@ module.exports = {
   handleCustomPanelSelect,
   customPanelMenu,
   openCustomPanels,
+  panelLayoutPayload,
   panelPreviewPayload,
   parsePanelButtons,
   panelVersionsPayload,

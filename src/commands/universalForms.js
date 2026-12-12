@@ -359,6 +359,15 @@ function formDetailsPayload(db, formId, notice = '') {
 
 function knownFormButtonOptions(db, guildId) {
   const options = new Map();
+  const townJobOptions = getConfigValue(db, 'TOWN_JOBS_ROLE_OPTIONS');
+  if (Array.isArray(townJobOptions)) {
+    for (const job of townJobOptions) {
+      if (!job || typeof job.id !== 'string' || !/^[a-f0-9]{8}$/.test(job.id)
+        || typeof job.label !== 'string' || !job.label.trim()) continue;
+      const componentId = `gv:townjobs:role:${job.id}`;
+      options.set(componentId, `Town Jobs: ${job.label}`.slice(0, 100));
+    }
+  }
   const customButtons = db.prepare(`
     SELECT b.button_id, b.label, p.name AS panel_name
     FROM custom_panel_buttons b JOIN custom_panels p ON p.panel_id = b.panel_id
@@ -395,8 +404,8 @@ function formLinkPickerPayload(db, guildId, formId) {
   return {
     embeds: [makeEmbed(config.EMBED_COLORS.management, '🔗 Link a Form to a Button',
       options.length
-        ? 'Select an existing Custom Panel button, or enter another supported component’s exact custom ID.'
-        : 'No known Custom Panel buttons are available yet. You can still enter any supported component’s exact custom ID.')],
+      ? 'Select a Town Jobs or Custom Panel button, or enter another supported component’s exact custom ID.'
+      : 'No known Town Jobs or Custom Panel buttons are available yet. You can still enter any supported component’s exact custom ID.')],
     components,
   };
 }
@@ -465,16 +474,25 @@ function formSettingsModal(form) {
 }
 
 function questionModal(formId, question) {
-  const typeOptions = answerTypes.map((type) => ({ ...type, default: type.value === question?.answer_type }));
-  const requiredOptions = [
-    { label: 'Required', value: 'required', default: question ? Boolean(question.required) : true },
-    { label: 'Optional', value: 'optional', default: question ? !question.required : false },
-  ];
-  const typeSelector = new RadioGroupBuilder().setCustomId('type').setRequired(true).setOptions(typeOptions);
-  const requiredSelector = new RadioGroupBuilder().setCustomId('required').setRequired(true).setOptions(requiredOptions);
-  const labelInput = new TextInputBuilder().setCustomId('label').setStyle(TextInputStyle.Short).setMaxLength(45).setRequired(true);
+  const labelInput = new TextInputBuilder().setCustomId('label').setLabel('Question label')
+    .setStyle(TextInputStyle.Short).setMaxLength(45).setRequired(true);
   if (question?.label) labelInput.setValue(question.label);
-  const optionsInput = new TextInputBuilder().setCustomId('options').setStyle(TextInputStyle.Paragraph).setMaxLength(2000).setRequired(false);
+  const typeInput = new TextInputBuilder().setCustomId('type')
+    .setLabel('Answer type')
+    .setStyle(TextInputStyle.Short)
+    .setMaxLength(20)
+    .setRequired(true)
+    .setPlaceholder('short, long, number, choice, dropdown, or yes_no')
+    .setValue(question?.answer_type ?? 'short');
+  const requiredInput = new TextInputBuilder().setCustomId('required')
+    .setLabel('Required or optional')
+    .setStyle(TextInputStyle.Short)
+    .setMaxLength(10)
+    .setRequired(true)
+    .setPlaceholder('required or optional')
+    .setValue(question ? (question.required ? 'required' : 'optional') : 'required');
+  const optionsInput = new TextInputBuilder().setCustomId('options').setLabel('Choice options (one per line)')
+    .setStyle(TextInputStyle.Paragraph).setMaxLength(2000).setRequired(false);
   if (question?.options?.length) optionsInput.setValue(question.options.join('\n'));
   const correctOptionInput = new TextInputBuilder().setCustomId('correct')
     .setLabel('Correct option # (assessment only)')
@@ -482,16 +500,27 @@ function questionModal(formId, question) {
     .setMaxLength(2)
     .setRequired(false);
   if (Number.isSafeInteger(question?.correct_option)) correctOptionInput.setValue(String(question.correct_option + 1));
-  const modal = new ModalBuilder().setCustomId(`mgmt:uf:modal:question:${formId}:${question?.question_id ?? 'new'}`)
+  return new ModalBuilder().setCustomId(`mgmt:uf:modal:question:${formId}:${question?.question_id ?? 'new'}`)
     .setTitle(question ? 'Edit Form Question' : 'Add Form Question')
-    .addLabelComponents(
-      new LabelBuilder().setLabel('Question label').setTextInputComponent(labelInput),
-      new LabelBuilder().setLabel('Answer type').setRadioGroupComponent(typeSelector),
-      new LabelBuilder().setLabel('Required or optional').setRadioGroupComponent(requiredSelector),
-      new LabelBuilder().setLabel('Options for choice/dropdown (one per line)').setTextInputComponent(optionsInput),
-      new LabelBuilder().setLabel('Correct option number (1-based)').setTextInputComponent(correctOptionInput),
+    .addComponents(
+      new ActionRowBuilder().addComponents(labelInput),
+      new ActionRowBuilder().addComponents(typeInput),
+      new ActionRowBuilder().addComponents(requiredInput),
+      new ActionRowBuilder().addComponents(optionsInput),
+      new ActionRowBuilder().addComponents(correctOptionInput),
     );
-  return modal;
+}
+
+function normalizeAnswerType(value) {
+  const normalized = String(value ?? '').trim().toLowerCase().replace(/[\s/-]+/g, '_');
+  const aliases = {
+    short_text: 'short',
+    long_text: 'long',
+    multiple_choice: 'choice',
+    yes_no: 'yes_no',
+  };
+  const answerType = aliases[normalized] ?? normalized;
+  return answerTypes.some((type) => type.value === answerType) ? answerType : null;
 }
 
 function linkButtonModal(formId) {
@@ -1111,10 +1140,18 @@ async function handleUniversalFormsModal(interaction, ctx) {
 
   const questionMatch = interaction.customId.match(/^mgmt:uf:modal:question:([a-f0-9]{32}):(new|[a-f0-9]{32})$/);
   if (questionMatch) {
+    const answerType = normalizeAnswerType(interaction.fields.getTextInputValue('type'));
+    const requiredValue = interaction.fields.getTextInputValue('required').trim().toLowerCase();
+    if (!answerType) {
+      return interaction.reply({ content: 'Choose an answer type: short, long, number, choice, dropdown, or yes_no.', ephemeral: true });
+    }
+    if (!['required', 'optional'].includes(requiredValue)) {
+      return interaction.reply({ content: 'Set the question to either required or optional.', ephemeral: true });
+    }
     const result = addOrUpdateQuestion(ctx.db, questionMatch[1], questionMatch[2] === 'new' ? null : questionMatch[2], {
       label: interaction.fields.getTextInputValue('label'),
-      answerType: interaction.fields.getRadioGroup('type'),
-      required: interaction.fields.getRadioGroup('required') === 'required',
+      answerType,
+      required: requiredValue === 'required',
       options: interaction.fields.getTextInputValue('options'),
       correctOption: interaction.fields.getTextInputValue('correct').trim()
         ? Number(interaction.fields.getTextInputValue('correct').trim()) - 1
