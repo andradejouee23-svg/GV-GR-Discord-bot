@@ -153,17 +153,17 @@ function vehiclePanelComponents() {
 function vehiclePanelPayload(db) {
   const customized = applyPanelCustomization(db, 'vehicle', vehiclePanelEmbed(), vehiclePanelComponents());
   const embed = customized.embed;
-  const stored = db.prepare('SELECT header_image_url, header_image_alt_text, header_image_position FROM panel_editor_configs WHERE panel_key = ?').get('vehicle');
-  const imageUrl = stored?.header_image_url || embed.data.image?.url;
+  const settings = require('./panelEditor').getPanelEditorConfig(db, 'vehicle');
+  const imageUrl = settings.headerImageUrl || embed.data.image?.url;
   const container = new ContainerBuilder().setAccentColor(embed.data.color ?? config.EMBED_COLORS.active);
   const addImage = () => {
     if (imageUrl) {
       const image = new MediaGalleryItemBuilder().setURL(imageUrl);
-      if (stored?.header_image_alt_text) image.setDescription(stored.header_image_alt_text);
+      if (settings.headerImageAltText) image.setDescription(settings.headerImageAltText);
       container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
     }
   };
-  if (stored?.header_image_position !== 'bottom') addImage();
+  if (settings.headerImagePosition !== 'bottom') addImage();
   const content = [
     embed.data.title ? `## ${embed.data.title}` : '',
     embed.data.description ?? '',
@@ -180,7 +180,7 @@ function vehiclePanelPayload(db) {
   if (remaining) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(remaining));
   container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   container.addActionRowComponents(customized.components[0]);
-  if (stored?.header_image_position === 'bottom') addImage();
+  if (settings.headerImagePosition === 'bottom') addImage();
   return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
 }
 
@@ -208,16 +208,19 @@ function reviewComponents(applicationId) {
 }
 
 function decisionEmbed(vehicle, approved) {
-  const title = approved ? '✅ Vehicle Registration Approved' : '⛔ Vehicle Registration Denied';
+  const revoked = vehicle.status === 'revoked';
+  const title = approved
+    ? '✅ Vehicle Registration Approved'
+    : revoked ? '🚫 Vehicle Registration Revoked' : '⛔ Vehicle Registration Denied';
   const description = [
     `**Application:** ${applicationCode(vehicle.id)}`,
     vehicle.registration_code ? `**Registration ID:** ${vehicle.registration_code}` : null,
     vehicleDescription(vehicle),
     `**Decision date:** <t:${Math.floor(new Date(vehicle.reviewed_at).getTime() / 1000)}:F>`,
     `**Reviewed by:** <@${vehicle.reviewer_id}>`,
-    `**Status:** ${approved ? 'Active' : 'Denied'}`,
+    `**Status:** ${approved ? 'Active' : revoked ? 'Revoked' : 'Denied'}`,
     approved ? null : `**Reason:** ${vehicle.decision_reason}`,
-    approved ? null : 'Correct the information and submit a new application from the registration panel.',
+    !approved && !revoked ? 'Correct the information and submit a new application from the registration panel.' : null,
   ].filter(Boolean).join('\n');
   const embed = makeEmbed(approved ? config.EMBED_COLORS.active : config.EMBED_COLORS.error, title, description)
     .setFooter({ text: 'GV GR Vehicle Services' })
@@ -353,6 +356,7 @@ async function continueApplication(interaction, ctx, draftId) {
 }
 
 async function getReviewChannel(interaction, ctx) {
+  const guildId = interaction.guildId ?? interaction.guild?.id;
   const channelId = getConfigValue(ctx.db, 'VEHICLE_REVIEW_CHANNEL_ID');
   if (!validId(channelId)) return { error: 'Vehicle applications are not configured yet. Ask staff to configure the vehicle review channel.' };
   let channel;
@@ -360,11 +364,31 @@ async function getReviewChannel(interaction, ctx) {
     channel = await interaction.client.channels.fetch(channelId);
   } catch (error) {
     console.error('Could not fetch the vehicle review channel:', error.message);
+    return { error: 'I could not access the configured vehicle review channel. Give the bot View Channel permission there, then ask staff to select it again with `/staffconfig channel`.' };
   }
-  if (!channel || channel.guildId !== interaction.guild.id || !channel.isTextBased() || !channel.send) {
-    return { error: 'The configured vehicle review channel is unavailable. Please contact staff.' };
+  if (!channel || channel.guildId !== guildId || !channel.isTextBased() || !channel.send) {
+    return { error: 'The configured vehicle review channel is not an accessible text channel in this server. Ask staff to select the correct channel with `/staffconfig channel`.' };
   }
-  const permissions = channel.permissionsFor(interaction.guild.members.me);
+  let guild = interaction.guild ?? interaction.client.guilds?.cache?.get(guildId);
+  if (!guild && interaction.client.guilds?.fetch) {
+    try {
+      guild = await interaction.client.guilds.fetch(guildId);
+    } catch (error) {
+      console.error('Could not fetch the server while checking vehicle review permissions:', error.message);
+    }
+  }
+  let botMember = guild?.members?.me;
+  if (!botMember && guild?.members?.fetchMe) {
+    try {
+      botMember = await guild.members.fetchMe();
+    } catch (error) {
+      console.error('Could not fetch the bot member while checking vehicle review permissions:', error.message);
+    }
+  }
+  if (!botMember) {
+    return { error: 'I could not verify my permissions in the vehicle review channel. Ask staff to check the bot’s server access and try again.' };
+  }
+  const permissions = channel.permissionsFor(botMember);
   if (!permissions?.has(PermissionFlagsBits.ViewChannel)
     || !permissions.has(PermissionFlagsBits.SendMessages)
     || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
@@ -529,6 +553,21 @@ async function updateReviewMessage(client, application, embed) {
     console.error(`Could not update vehicle application ${applicationCode(application.id)}:`, error.message);
     return false;
   }
+}
+
+function revokeApprovedVehicle(db, id, actorId, reason, revokedAt = new Date().toISOString()) {
+  return db.transaction(() => {
+    const result = db.prepare(`
+      UPDATE vehicle_applications SET status = 'revoked', reviewed_at = ?, reviewer_id = ?, decision_reason = ?
+      WHERE id = ? AND status = 'approved'
+    `).run(revokedAt, actorId, reason, id);
+    if (!result.changes) return null;
+    db.prepare(`
+      INSERT INTO vehicle_registration_history (application_id, actor_id, action, details_json, created_at)
+      VALUES (?, ?, 'revoked', ?, ?)
+    `).run(id, actorId, JSON.stringify({ reason }), revokedAt);
+    return db.prepare('SELECT * FROM vehicle_applications WHERE id = ?').get(id);
+  })();
 }
 
 
@@ -1002,20 +1041,8 @@ async function revokeVehicle(interaction, ctx) {
   const id = interaction.options.getInteger('id', true);
   const reason = interaction.options.getString('reason', true).trim();
   if (!reason) return interaction.reply({ content: 'A revocation reason is required.', ephemeral: true });
-  const reviewedAt = new Date().toISOString();
-  const changed = ctx.db.transaction(() => {
-    const result = ctx.db.prepare(`
-      UPDATE vehicle_applications SET status = 'revoked', reviewed_at = ?, reviewer_id = ?, decision_reason = ?
-      WHERE id = ? AND status = 'approved'
-    `).run(reviewedAt, interaction.user.id, reason, id);
-    if (!result.changes) return false;
-    ctx.db.prepare(`
-      INSERT INTO vehicle_registration_history (application_id, actor_id, action, details_json, created_at)
-      VALUES (?, ?, 'revoked', ?, ?)
-    `).run(id, interaction.user.id, JSON.stringify({ reason }), reviewedAt);
-    return true;
-  })();
-  return interaction.reply({ content: changed ? `Registration ${registrationCode(id)} revoked.` : 'An active registration with that application ID was not found.', ephemeral: true });
+  const revoked = revokeApprovedVehicle(ctx.db, id, interaction.user.id, reason);
+  return interaction.reply({ content: revoked ? `Registration ${registrationCode(id)} revoked.` : 'An active registration with that application ID was not found.', ephemeral: true });
 }
 
 async function setVehicleExpiration(interaction, ctx) {
@@ -1105,10 +1132,14 @@ module.exports = {
   handleVehicleButton,
   handleVehicleCommand,
   handleVehicleModal,
+  getReviewChannel,
   isHttpsUrl,
   normalizePlate,
   plateKey,
   processVehicleExpirations,
+  revokeApprovedVehicle,
+  notifyApplicant,
+  updateReviewMessage,
   registrationCode,
   saveManagedVehicleEdit,
   savePendingApplication,

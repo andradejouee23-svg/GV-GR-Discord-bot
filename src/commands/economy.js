@@ -11,6 +11,7 @@ const {
   PermissionFlagsBits,
   SeparatorBuilder,
   SeparatorSpacingSize,
+  RoleSelectMenuBuilder,
   StringSelectMenuBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
@@ -31,6 +32,11 @@ const {
   playSlots,
   resolveBlackjackAction,
   resolveChickenAction,
+  resolveLuckyDrawAction,
+  resolveMinesAction,
+  playRiskRoll,
+  startMinesGame,
+  startLuckyDraw,
   startChickenRoad,
 } = require('../services/economyGames');
 const {
@@ -52,6 +58,7 @@ function getEconomySettings(db) {
   return {
     channelId: getConfigValue(db, 'ECONOMY_PANEL_CHANNEL_ID'),
     victoryChannelId: getConfigValue(db, 'ECONOMY_VICTORY_CHANNEL_ID'),
+    purchaseLogChannelId: getConfigValue(db, 'ECONOMY_PURCHASE_LOG_CHANNEL_ID'),
     messageChannelId: getConfigValue(db, 'ECONOMY_PANEL_MESSAGE_CHANNEL_ID'),
     messageId: getConfigValue(db, 'ECONOMY_PANEL_MESSAGE_ID'),
     minimumReward: Number(getConfigValue(db, 'ECONOMY_WORK_MIN_REWARD') ?? config.ECONOMY_WORK_MIN_REWARD),
@@ -343,6 +350,7 @@ function createShopItem(db, item, createdBy, now = new Date().toISOString()) {
     imageUrl: item.imageUrl ?? null,
     enabled: item.enabled === false ? 0 : 1,
     purchaseLimit: item.purchaseLimit == null ? null : Number(item.purchaseLimit),
+    fulfillmentRoleId: item.fulfillmentRoleId ?? null,
     createdBy,
     now,
   };
@@ -355,10 +363,13 @@ function createShopItem(db, item, createdBy, now = new Date().toISOString()) {
     try { imageUrl = new URL(payload.imageUrl); } catch { throw new Error('Shop item image must be a valid HTTPS URL.'); }
     if (imageUrl.protocol !== 'https:') throw new Error('Shop item image must be a valid HTTPS URL.');
   }
+  if (payload.fulfillmentRoleId && !validId(payload.fulfillmentRoleId)) {
+    throw new Error('Shop fulfillment role must be a valid server role.');
+  }
   db.prepare(`
-    INSERT INTO economy_shop_items (id, name, description, price, category, stock, image_url, enabled, purchase_limit, created_by, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(payload.id, payload.name, payload.description, payload.price, payload.category, payload.stock, payload.imageUrl, payload.enabled, payload.purchaseLimit, payload.createdBy, now, now);
+    INSERT INTO economy_shop_items (id, name, description, price, category, stock, image_url, enabled, purchase_limit, fulfillment_role_id, created_by, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(payload.id, payload.name, payload.description, payload.price, payload.category, payload.stock, payload.imageUrl, payload.enabled, payload.purchaseLimit, payload.fulfillmentRoleId, payload.createdBy, now, now);
   recordEconomyAudit(db, { actorId: createdBy, targetId: payload.id, action: 'shop_item_created', newValue: JSON.stringify(payload), now });
   return payload.id;
 }
@@ -374,6 +385,7 @@ function editShopItem(db, itemId, changes, actorId, now = new Date().toISOString
     stock: (value) => Number(value),
     imageUrl: (value) => value || null,
     purchaseLimit: (value) => value == null ? null : Number(value),
+    fulfillmentRoleId: (value) => value == null ? null : String(value),
     enabled: (value) => value ? 1 : 0,
   };
   const next = {};
@@ -392,8 +404,11 @@ function editShopItem(db, itemId, changes, actorId, now = new Date().toISOString
     try { imageUrl = new URL(next.imageUrl); } catch { throw new Error('Shop item image must be a valid HTTPS URL.'); }
     if (imageUrl.protocol !== 'https:') throw new Error('Shop item image must be a valid HTTPS URL.');
   }
+  if (next.fulfillmentRoleId && !validId(next.fulfillmentRoleId)) {
+    throw new Error('Shop fulfillment role must be a valid server role.');
+  }
   const fields = Object.keys(next);
-  const assignments = fields.map((field) => `${({ imageUrl: 'image_url', purchaseLimit: 'purchase_limit' })[field] ?? field} = ?`);
+  const assignments = fields.map((field) => `${({ imageUrl: 'image_url', purchaseLimit: 'purchase_limit', fulfillmentRoleId: 'fulfillment_role_id' })[field] ?? field} = ?`);
   const values = fields.map((field) => next[field]);
   db.prepare(`UPDATE economy_shop_items SET ${assignments.join(', ')}, updated_at = ? WHERE id = ?`).run(...values, now, itemId);
   const updated = db.prepare('SELECT * FROM economy_shop_items WHERE id = ?').get(itemId);
@@ -473,13 +488,134 @@ function purchaseShopItem(db, userId, itemId, quantity = 1, now = new Date().toI
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(user_id, item_id) DO UPDATE SET quantity = economy_inventory.quantity + excluded.quantity, purchased_at = excluded.purchased_at
     `).run(userId, item.id, item.name, quantity, now);
+    const purchaseId = randomUUID();
     db.prepare(`
-      INSERT INTO economy_purchase_history (id, user_id, item_id, item_name, quantity, price, total_cost, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(randomUUID(), userId, item.id, item.name, quantity, item.price, totalCost, now);
+      INSERT INTO economy_purchase_history (id, user_id, item_id, item_name, quantity, price, total_cost, fulfillment_role_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(purchaseId, userId, item.id, item.name, quantity, item.price, totalCost, item.fulfillment_role_id, now);
     recordEconomyTransaction(db, { userId, type: 'shop_purchase', amount: totalCost, walletAfter: newWallet, bankAfter: newBank, description: `${item.name} x${quantity}`, metadata: { itemId: item.id, quantity }, idempotencyKey, now });
-    return { purchased: true, itemId: item.id, totalCost, walletAfter: newWallet, bankAfter: newBank, remainingStock: item.stock - quantity };
+    return { purchased: true, purchaseId, itemId: item.id, totalCost, walletAfter: newWallet, bankAfter: newBank, remainingStock: item.stock - quantity };
   })();
+}
+
+async function postShopPurchaseLog(interaction, ctx, purchaseId) {
+  const settings = getEconomySettings(ctx.db);
+  if (!validId(settings.purchaseLogChannelId)) return { posted: false, reason: 'not-configured' };
+  const purchase = ctx.db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(purchaseId);
+  if (!purchase) throw new Error('The completed purchase record could not be found.');
+  const channel = await interaction.client.channels.fetch(settings.purchaseLogChannelId);
+  if (!channel?.isTextBased() || !channel.send) return { posted: false, reason: 'unavailable' };
+  const buyer = interaction.user;
+  const avatar = buyer.displayAvatarURL?.({ size: 256 });
+  const embed = makeEmbed(config.EMBED_COLORS.management, '🛍️ Shop Purchase',
+    `**Buyer:** <@${purchase.user_id}>\n**Username:** ${buyer.username}\n**User ID:** \`${purchase.user_id}\`\n\n**Item:** ${purchase.item_name}\n**Quantity:** ${purchase.quantity}\n**Unit price:** ${formatCurrency(purchase.price, settings.currencyName)}\n**Total:** ${formatCurrency(purchase.total_cost, settings.currencyName)}\n**Fulfillment role:** ${validId(purchase.fulfillment_role_id) ? `<@&${purchase.fulfillment_role_id}>` : 'Not configured'}\n**Purchased:** <t:${Math.floor(new Date(purchase.created_at).getTime() / 1000)}:F>`);
+  if (avatar) embed.setThumbnail(avatar);
+  const message = await channel.send({
+    embeds: [embed],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`gv:economy:purchase:contact:${purchase.id}`).setLabel('DM Buyer').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`gv:economy:purchase:money:${purchase.id}`).setLabel('Grant Wallet Funds').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`gv:economy:purchase:role:${purchase.id}`).setLabel('Grant Role').setStyle(ButtonStyle.Secondary),
+    )],
+    allowedMentions: {
+      users: [purchase.user_id],
+      roles: validId(purchase.fulfillment_role_id) ? [purchase.fulfillment_role_id] : [],
+    },
+  });
+  return { posted: true, channelId: channel.id, messageId: message.id };
+}
+
+function purchaseActionModal(action, purchase) {
+  const contact = action === 'contact';
+  const modal = new ModalBuilder()
+    .setCustomId(`gv:economy:modal:purchase:${action}:${purchase.id}`)
+    .setTitle(contact ? 'Contact Shop Buyer' : 'Give Buyer Economy Money');
+  if (contact) {
+    modal.addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder().setCustomId('message').setLabel('Message to send to buyer')
+        .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000)
+        .setPlaceholder('Write a short direct message about this purchase.'),
+    ));
+  } else {
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder().setCustomId('amount').setLabel('Amount to add to buyer wallet')
+          .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(12).setPlaceholder('Whole dollars, e.g. 250.'),
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder().setCustomId('reason').setLabel('Required audit reason')
+          .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(500)
+          .setPlaceholder('Why is this money being granted?'),
+      ),
+    );
+  }
+  return modal;
+}
+
+async function handleShopPurchaseActionButton(interaction, ctx, customId) {
+  const match = customId.match(/^gv:economy:purchase:(contact|money|role):([a-f0-9-]{36})$/);
+  if (!match) return null;
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  const [, action, purchaseId] = match;
+  const purchase = ctx.db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(purchaseId);
+  if (!purchase) return interaction.reply({ content: 'That shop purchase record is no longer available.', ephemeral: true });
+  if (action === 'contact' || action === 'money') return interaction.showModal(purchaseActionModal(action, purchase));
+  return interaction.reply({
+    content: `Choose the server role to grant to <@${purchase.user_id}> for **${purchase.item_name}**.`,
+    components: [new ActionRowBuilder().addComponents(
+      new RoleSelectMenuBuilder().setCustomId(`gv:economy:purchase:role:${purchase.id}`)
+        .setPlaceholder('Select a role to grant').setMinValues(1).setMaxValues(1),
+    )],
+    ephemeral: true,
+    allowedMentions: { parse: [] },
+  });
+}
+
+async function handleShopPurchaseRoleSelect(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:economy:purchase:role:([a-f0-9-]{36})$/);
+  if (!match) return null;
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  const purchase = ctx.db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(match[1]);
+  if (!purchase) return interaction.reply({ content: 'That shop purchase record is no longer available.', ephemeral: true });
+  const roleId = interaction.roles?.first()?.id ?? interaction.values?.[0];
+  if (!roleId || !interaction.guild) return interaction.reply({ content: 'Select a role in this server.', ephemeral: true });
+  let role;
+  try {
+    role = await interaction.guild.roles.fetch(roleId);
+  } catch (error) {
+    console.error(`Could not verify role ${roleId} for purchase ${purchase.id}:`, error.message);
+    return interaction.reply({ content: 'I could not verify that role with Discord. No role was granted; try again shortly.', ephemeral: true });
+  }
+  if (!role || role.managed || role.id === interaction.guild.id) {
+    return interaction.reply({ content: 'That role cannot be granted by the bot.', ephemeral: true });
+  }
+  const botMember = interaction.guild.members.me ?? await interaction.guild.members.fetchMe();
+  if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    return interaction.reply({ content: 'The bot needs the Manage Roles permission to grant this role.', ephemeral: true });
+  }
+  if (role.position >= botMember.roles.highest.position) {
+    return interaction.reply({ content: 'The bot’s highest role must be above the selected role.', ephemeral: true });
+  }
+  let member;
+  try {
+    member = await interaction.guild.members.fetch(purchase.user_id);
+  } catch (error) {
+    console.error(`Could not fetch shop buyer ${purchase.user_id} for role grant:`, error.message);
+    return interaction.reply({ content: 'I could not verify that the buyer is still in the server. No role was granted.', ephemeral: true });
+  }
+  if (!member) return interaction.reply({ content: 'The buyer is no longer a member of this server.', ephemeral: true });
+  if (member.roles.cache.has(role.id)) {
+    return interaction.reply({ content: `<@${purchase.user_id}> already has <@&${role.id}>.`, ephemeral: true, allowedMentions: { parse: [] } });
+  }
+  await member.roles.add(role, `Shop purchase ${purchase.id} fulfillment by ${interaction.user.id}`);
+  recordEconomyAudit(ctx.db, {
+    actorId: interaction.user.id,
+    targetId: purchase.user_id,
+    action: 'purchase_role_granted',
+    reason: `Fulfilled shop purchase ${purchase.id}`,
+    details: { purchaseId: purchase.id, itemName: purchase.item_name, roleId: role.id },
+  });
+  return interaction.reply({ content: `Granted <@&${role.id}> to <@${purchase.user_id}> for **${purchase.item_name}**.`, ephemeral: true, allowedMentions: { parse: [] } });
 }
 
 const shopPurchaseConfirmationLifetimeMs = 5 * 60_000;
@@ -867,7 +1003,7 @@ function economyPanelEmbed(settings) {
       { name: '💼 Earn', value: `Town Jobs: ${formatCurrency(settings.minimumReward, settings.currencyName)}–${formatCurrency(settings.maximumReward, settings.currencyName)} every ${settings.cooldownMinutes} min.\nDelivery Rush: ${formatCurrency(settings.deliveryMinimumReward, settings.currencyName)}–${formatCurrency(settings.deliveryMaximumReward * 2, settings.currencyName)}.`, inline: true },
       { name: '🏦 Banking', value: 'Private wallet and bank access, deposits, withdrawals, and confirmed player-to-player transfers.', inline: true },
       { name: '🛍️ Shopping', value: 'Browse the shop and review your inventory.', inline: true },
-      { name: '🎮 Games', value: 'Blackjack • Coin Flip • Roulette • Chicken Road • Dice Duel • Scratch Card • Slots', inline: true },
+      { name: '🎮 Games', value: 'Blackjack • Coin Flip • Roulette • Chicken Road • Dice Duel • Scratch Card • Lucky Slots • Mines • Lucky Draw', inline: true },
       { name: '🎁 Rewards', value: `Daily reward: ${formatCurrency(settings.dailyReward, settings.currencyName)} every ${settings.dailyRewardCooldownHours} hours.\nCash drops: ${dropInfo}`, inline: true },
       { name: '🏆 Progress', value: 'Open the leaderboard or browse your private transaction history.', inline: true },
       { name: '🎫 Tickets', value: 'View outstanding citations and pay approved fines from your wallet.', inline: true },
@@ -878,22 +1014,22 @@ function economyPanelEmbed(settings) {
 function economyPanelComponents() {
   return [
     new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('gv:economy:wallet').setLabel('My Wallet').setEmoji('💳').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('gv:economy:work').setLabel('Work').setEmoji('💼').setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId('gv:economy:bank').setLabel('Bank').setEmoji('🏦').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('gv:economy:shop').setLabel('Shop').setEmoji('🛍️').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('gv:economy:leaderboard').setLabel('Leaderboard').setEmoji('🏆').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('gv:economy:wallet').setLabel('Open Wallet').setEmoji('💳').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('gv:economy:work').setLabel('Earn Pay').setEmoji('💼').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId('gv:economy:bank').setLabel('Banking').setEmoji('🏦').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('gv:economy:shop').setLabel('Browse Shop').setEmoji('🛍️').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('gv:economy:leaderboard').setLabel('Top Players').setEmoji('🏆').setStyle(ButtonStyle.Secondary),
     ),
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Games Arcade').setEmoji('🎮').setStyle(ButtonStyle.Primary),
-      new ButtonBuilder().setCustomId('gv:economy:transactions').setLabel('History').setEmoji('📜').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('gv:economy:transfer').setLabel('Send Money').setEmoji('💸').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId('gv:economy:transactions').setLabel('Transaction Log').setEmoji('📜').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('gv:economy:transfer').setLabel('Transfer Funds').setEmoji('💸').setStyle(ButtonStyle.Success),
     ),
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('gv:economy:daily').setLabel('Daily Rewards').setEmoji('🎁').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('gv:economy:delivery:start').setLabel('Delivery Rush').setEmoji('🚗').setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId('gv:economy:inventory').setLabel('Inventory').setEmoji('🎒').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('gv:economy:tickets').setLabel('Tickets').setEmoji('🎫').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('gv:economy:daily').setLabel('Claim Daily').setEmoji('🎁').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('gv:economy:delivery:start').setLabel('Delivery Run').setEmoji('🚗').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId('gv:economy:inventory').setLabel('My Inventory').setEmoji('🎒').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('gv:economy:tickets').setLabel('Pay Citation').setEmoji('🎫').setStyle(ButtonStyle.Secondary),
     ),
   ];
 }
@@ -906,9 +1042,9 @@ function economyDailyPanelEmbed(settings) {
 
 function economyDailyPanelComponents() {
   return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('gv:economy:wallet').setLabel('Wallet').setEmoji('💳').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Games').setEmoji('🎮').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('gv:economy:shop').setLabel('Shop').setEmoji('🛍️').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('gv:economy:wallet').setLabel('Open Wallet').setEmoji('💳').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Games Arcade').setEmoji('🎮').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('gv:economy:shop').setLabel('Browse Shop').setEmoji('🛍️').setStyle(ButtonStyle.Success),
   )];
 }
 
@@ -966,14 +1102,28 @@ function economyPanelPayloadFromEmbed(embed, components, accentColor, { includeI
   };
 }
 
+function economyEphemeralPanelPayload(embed, components, accentColor, options) {
+  return { ...economyPanelPayloadFromEmbed(embed, components, accentColor, options), ephemeral: true };
+}
+
+function economyStatusPanel(title, description, color) {
+  return economyPanelPayloadFromEmbed(makeEmbed(color, title, description), [], color);
+}
+
 function economyPanelPayload(settings, db) {
   const customized = applyPanelCustomization(db, 'economy', economyPanelEmbed(settings), economyPanelComponents());
-  return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor);
+  return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
+    includeImage: true,
+    imagePosition: getPanelEditorConfig(db, 'economy').headerImagePosition,
+  });
 }
 
 function economyDailyPanelPayload(settings, db) {
   const customized = applyPanelCustomization(db, 'economy_daily', economyDailyPanelEmbed(settings), economyDailyPanelComponents());
-  return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor);
+  return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
+    includeImage: true,
+    imagePosition: getPanelEditorConfig(db, 'economy_daily').headerImagePosition,
+  });
 }
 
 const deliveryScenarios = [
@@ -1146,6 +1296,7 @@ async function configureEconomy(interaction, ctx) {
   const maximumBet = options.getInteger('maximum-bet') ?? current.maximumBet;
   const dropChannel = options.getChannel('drop-channel');
   const victoryChannel = options.getChannel('victory-channel');
+  const purchaseLogChannel = options.getChannel('purchase-log-channel');
   const dropAmount = options.getInteger('drop-amount') ?? current.cashDropAmount;
   const dropClaims = options.getInteger('drop-claims') ?? current.cashDropMaxClaims;
   const dropInterval = options.getInteger('drop-interval-minutes') ?? current.cashDropIntervalMinutes;
@@ -1176,6 +1327,7 @@ async function configureEconomy(interaction, ctx) {
   if (channel) changes.push(['ECONOMY_PANEL_CHANNEL_ID', channel.id]);
   if (dropChannel) changes.push(['ECONOMY_CASH_DROP_CHANNEL_ID', dropChannel.id]);
   if (victoryChannel) changes.push(['ECONOMY_VICTORY_CHANNEL_ID', victoryChannel.id]);
+  if (purchaseLogChannel) changes.push(['ECONOMY_PURCHASE_LOG_CHANNEL_ID', purchaseLogChannel.id]);
   if (options.getInteger('minimum-reward') !== null) changes.push(['ECONOMY_WORK_MIN_REWARD', minimumReward]);
   if (options.getInteger('maximum-reward') !== null) changes.push(['ECONOMY_WORK_MAX_REWARD', maximumReward]);
   if (options.getInteger('cooldown-minutes') !== null) changes.push(['ECONOMY_WORK_COOLDOWN_MINUTES', cooldownMinutes]);
@@ -1190,7 +1342,7 @@ async function configureEconomy(interaction, ctx) {
   if (typeof dropsEnabled === 'boolean') changes.push(['ECONOMY_CASH_DROPS_ENABLED', dropsEnabled]);
   if (panelColor !== null) changes.push(['ECONOMY_PANEL_COLOR', panelColor]);
   if (shopColor !== null) changes.push(['ECONOMY_SHOP_COLOR', shopColor]);
-  if (!changes.length) return interaction.reply({ content: 'Provide a panel, cash drop, or victory channel, or at least one economy setting to configure.', ephemeral: true });
+  if (!changes.length) return interaction.reply({ content: 'Provide a panel, cash drop, victory, or purchase-log channel, or at least one economy setting to configure.', ephemeral: true });
   ctx.db.transaction(() => {
     for (const [key, value] of changes) setConfigValue(ctx.db, key, value);
     recordEconomyAudit(ctx.db, { actorId: interaction.user.id, action: 'settings_updated', reason: 'Economy configuration updated', newValue: JSON.stringify(Object.fromEntries(changes)) });
@@ -1215,7 +1367,30 @@ async function publishEconomyPanel(interaction, ctx) {
   if (!channel?.isTextBased() || !channel.send) {
     return interaction.reply({ content: 'The configured Economy Panel channel is unavailable.', ephemeral: true });
   }
-  const permissions = channel.permissionsFor(interaction.guild.members.me);
+  const guildId = interaction.guildId ?? interaction.guild?.id;
+  if (channel.guildId !== guildId) {
+    return interaction.reply({ content: 'The configured Economy Panel channel must be in this server. Configure it again with `/economy configure channel:<channel>`.', ephemeral: true });
+  }
+  let guild = interaction.guild ?? interaction.client.guilds?.cache?.get(guildId);
+  if (!guild && interaction.client.guilds?.fetch) {
+    try {
+      guild = await interaction.client.guilds.fetch(guildId);
+    } catch (error) {
+      console.error('Could not fetch the server while checking Economy Panel permissions:', error.message);
+    }
+  }
+  let botMember = guild?.members?.me;
+  if (!botMember && guild?.members?.fetchMe) {
+    try {
+      botMember = await guild.members.fetchMe();
+    } catch (error) {
+      console.error('Could not fetch the bot member while checking Economy Panel permissions:', error.message);
+    }
+  }
+  if (!botMember) {
+    return interaction.reply({ content: 'I could not verify my permissions in the Economy Panel channel. Check the bot’s access to this server and try again.', ephemeral: true });
+  }
+  const permissions = channel.permissionsFor(botMember);
   if (!permissions?.has(PermissionFlagsBits.ViewChannel)
     || !permissions.has(PermissionFlagsBits.SendMessages)
     || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
@@ -1335,7 +1510,7 @@ async function showWallet(interaction, ctx) {
 
 async function work(interaction, ctx) {
   const settings = getEconomySettings(ctx.db);
-  const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true }).catch(() => null);
+  const member = await getInteractionMember(interaction);
   const currentRoles = new Set(member ? memberRoleIds(member) : []);
   const job = getTownJobOptions(ctx.db).find((option) => option
     && typeof option.roleId === 'string'
@@ -1344,8 +1519,11 @@ async function work(interaction, ctx) {
     && currentRoles.has(option.roleId));
   if (!job) {
     const channelId = getConfigValue(ctx.db, 'TOWN_JOBS_PANEL_CHANNEL_ID');
-    const jobPanel = validId(channelId) ? ` Choose an eligible job in <#${channelId}>.` : ' Ask staff where to choose an eligible Town Job.';
-    return interaction.reply({ content: `You need an active Town Job role to use Work.${jobPanel}`, ephemeral: true });
+    const jobPanel = validId(channelId)
+      ? ` Choose a job in <#${channelId}> and wait for confirmation that its role was assigned.`
+      : ' Ask staff to configure a Town Job role and its panel.';
+    const roleHelp = ' A salary entry alone does not grant an active Town Job role. If the panel rejects the assignment, staff must grant the bot Manage Roles and move its highest role above the job role.';
+    return interaction.reply({ content: `You need an active Town Job role to use Work.${jobPanel}${roleHelp}`, ephemeral: true });
   }
   let result;
   try {
@@ -1544,7 +1722,7 @@ async function handleDailyRewardCommand(interaction, ctx) {
 async function handleEconomyGameSelect(interaction) {
   if (interaction.customId !== 'gv:economy:games:select') return null;
   const gameType = interaction.values[0];
-  if (!['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots'].includes(gameType)) {
+  if (!['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw'].includes(gameType)) {
     return interaction.reply({ content: 'Choose a game from the available list.', ephemeral: true });
   }
   return interaction.showModal(gameBetModal(gameType));
@@ -1577,9 +1755,13 @@ function shopPagePayload(db, page = 0) {
     ));
   }
   const customized = applyPanelCustomization(db, 'shop', makeEmbed(settings.shopColor, '🛍️ GV GR Shop', description), rows);
+  const panelConfig = getPanelEditorConfig(db, 'shop');
+  const payload = economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.shopColor, {
+    includeImage: true,
+    imagePosition: panelConfig.headerImagePosition,
+  });
   return {
-    embeds: [customized.embed],
-    components: customized.components,
+    ...payload,
     ephemeral: true,
   };
 }
@@ -1590,11 +1772,10 @@ function shopPurchaseConfirmationPayload(prepared) {
     `${item.description || 'No description'}\n\n**Price:** ${formatCurrency(totalCost)}${quantity > 1 ? ` (${quantity} × ${formatCurrency(item.price)})` : ''}\n**Available stock:** ${item.stock}\n\nConfirm to complete this purchase. This confirmation expires <t:${Math.floor(new Date(expiresAt).getTime() / 1000)}:R>.`);
   if (item.image_url) embed.setImage(item.image_url);
   return {
-    embeds: [embed],
-    components: [new ActionRowBuilder().addComponents(
+    ...economyPanelPayloadFromEmbed(embed, [new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:economy:shop:confirm:${confirmationId}`).setLabel('Confirm Purchase').setEmoji('✅').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`gv:economy:shop:cancel:${confirmationId}`).setLabel('Cancel').setEmoji('✖️').setStyle(ButtonStyle.Secondary),
-    )],
+    )], prepared.panelColor, { includeImage: true }),
     ephemeral: true,
   };
 }
@@ -1650,21 +1831,31 @@ function economyGamesMenu() {
       { label: 'Dice Duel', value: 'dice', emoji: '🎲', description: 'Pick high or low.' },
       { label: 'Scratch Card', value: 'scratch', emoji: '🎟️', description: 'Reveal a scratch-card prize.' },
       { label: 'Lucky Slots', value: 'slots', emoji: '🎰', description: 'Try to match the reels.' },
+      { label: 'Mines', value: 'mines', emoji: '💎', description: 'Reveal safe tiles and cash out before a mine.' },
+      { label: 'Risk Roll', value: 'risk_roll', emoji: '🎯', description: 'A fictional, nonviolent risk-and-reward roll.' },
+      { label: 'Lucky Draw', value: 'lucky_draw', emoji: '🍀', description: 'Pick safe tokens and cash out before the hidden hazard.' },
     ))];
 }
 
 function gameBetModal(gameType) {
-  const gameNames = { blackjack: 'Blackjack', coinflip: 'Coin Flip', roulette: 'Roulette', chicken: 'Chicken Road', dice: 'Dice Duel', scratch: 'Scratch Card', slots: 'Lucky Slots' };
+  const gameNames = { blackjack: 'Blackjack', coinflip: 'Coin Flip', roulette: 'Roulette', chicken: 'Chicken Road', dice: 'Dice Duel', scratch: 'Scratch Card', slots: 'Lucky Slots', mines: 'Mines', risk_roll: 'Risk Roll', lucky_draw: 'Lucky Draw' };
   const modal = new ModalBuilder().setCustomId(`gv:economy:modal:game:${gameType}`).setTitle(`${gameNames[gameType] ?? 'Economy Game'} Wager`);
   modal.addComponents(new ActionRowBuilder().addComponents(
     new TextInputBuilder().setCustomId('bet').setLabel('Wager from your wallet').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(12)
       .setPlaceholder('Whole dollars available in your wallet, e.g. 50.'),
   ));
-  if (['coinflip', 'roulette', 'dice'].includes(gameType)) {
+  if (['coinflip', 'roulette', 'dice', 'risk_roll'].includes(gameType)) {
     modal.addComponents(new ActionRowBuilder().addComponents(
-      new TextInputBuilder().setCustomId('choice').setLabel(gameType === 'coinflip' ? 'heads or tails' : gameType === 'roulette' ? 'red, black, or green' : 'high or low')
+      new TextInputBuilder().setCustomId('choice').setLabel(gameType === 'coinflip' ? 'heads or tails' : gameType === 'roulette' ? 'red, black, or green' : gameType === 'dice' ? 'high or low' : 'steady, balanced, or bold')
         .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10)
-        .setPlaceholder(gameType === 'coinflip' ? 'Enter heads or tails.' : gameType === 'roulette' ? 'Enter red, black, or green.' : 'High = 4–6. Low = 1–3.'),
+        .setPlaceholder(gameType === 'coinflip' ? 'Enter heads or tails.' : gameType === 'roulette' ? 'Enter red, black, or green.' : gameType === 'dice' ? 'High = 4–6. Low = 1–3.' : 'Steady is safer; bold has the largest multiplier.'),
+    ));
+  }
+  if (gameType === 'mines') {
+    modal.addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder().setCustomId('mine-count').setLabel('Number of mines (1–15)')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(2).setValue('3')
+        .setPlaceholder('Choose 1 to 15 mines on the 4×4 board.'),
     ));
   }
   return modal;
@@ -1694,11 +1885,11 @@ function shareGameComponents(publicationId) {
 
 function completedGamePayload(db, interaction, gameType, resultText, wager, payout, embed, components = []) {
   const publicationId = createGamePublication(db, { userId: interaction.user.id, gameType, resultText, wager, payout });
-  return {
-    embeds: [embed],
-    components: [...components, ...shareGameComponents(publicationId)],
-    ephemeral: true,
-  };
+  return economyEphemeralPanelPayload(
+    embed,
+    [...components, ...shareGameComponents(publicationId)],
+    embed.data.color ?? config.EMBED_COLORS.info,
+  );
 }
 
 async function shareGameResult(interaction, ctx, publicationId) {
@@ -1726,10 +1917,15 @@ async function shareGameResult(interaction, ctx, publicationId) {
       ? interaction.channel
       : await interaction.client.channels.fetch(settings.victoryChannelId);
     if (!channel?.isTextBased() || !channel.send) throw new Error('The configured victory channel cannot receive messages.');
+    const outcomeText = publication.payout > publication.wager
+      ? `🏆 **BIG WIN!** ${publication.result_text}`
+      : publication.payout < publication.wager
+        ? `💥 **ROUND LOST.** ${publication.result_text}`
+        : `🤝 **PUSH.** ${publication.result_text}`;
     const variables = {
       game_name: publication.game_type.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()),
       player_id: publication.user_id,
-      result: publication.result_text,
+      result: outcomeText,
       wager: formatCurrency(publication.wager, settings.currencyName),
       payout: formatCurrency(publication.payout, settings.currencyName),
       currency: settings.currencyName,
@@ -1740,10 +1936,17 @@ async function shareGameResult(interaction, ctx, publicationId) {
         new ButtonBuilder().setCustomId('gv:economy:games').setLabel('Play Again').setEmoji('🎮').setStyle(ButtonStyle.Primary),
       ),
     ], variables);
+    const resultColor = publication.payout > publication.wager
+      ? config.EMBED_COLORS.active
+      : publication.payout < publication.wager ? config.EMBED_COLORS.error : config.EMBED_COLORS.info;
+    const resultIcon = publication.payout > publication.wager ? '🏆' : publication.payout < publication.wager ? '💥' : '🤝';
+    customizedResult.embed
+      .setColor(resultColor)
+      .setTitle(`${resultIcon} ${customizedResult.embed.data.title ?? 'Game Result'}`.slice(0, 256));
     const resultPayload = economyPanelPayloadFromEmbed(
       customizedResult.embed,
       customizedResult.components,
-      customizedResult.embed.data.color ?? config.EMBED_COLORS.info,
+      resultColor,
       { includeImage: true, imagePosition: getPanelEditorConfig(ctx.db, 'economy_game_result').headerImagePosition },
     );
     sendStarted = true;
@@ -1776,16 +1979,73 @@ async function shareGameResult(interaction, ctx, publicationId) {
 
 function blackjackComponents(gameId) {
   return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`gv:economy:game:blackjack:${gameId}:hit`).setLabel('Hit').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`gv:economy:game:blackjack:${gameId}:stand`).setLabel('Stand').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`gv:economy:game:blackjack:${gameId}:hit`).setLabel('Draw Card').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`gv:economy:game:blackjack:${gameId}:stand`).setLabel('Hold Hand').setStyle(ButtonStyle.Success),
   )];
 }
 
 function chickenComponents(gameId) {
   return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`gv:economy:game:chicken:${gameId}:step`).setLabel('Take another step').setEmoji('🐔').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`gv:economy:game:chicken:${gameId}:cashout`).setLabel('Cash out').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`gv:economy:game:chicken:${gameId}:step`).setLabel('Risk Next Step').setEmoji('🐔').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`gv:economy:game:chicken:${gameId}:cashout`).setLabel('Secure Payout').setStyle(ButtonStyle.Success),
   )];
+}
+
+function minesComponents(gameId, state, settings, active) {
+  const revealed = new Set(state.revealed);
+  const mines = new Set(state.mines);
+  const rows = [];
+  for (let rowIndex = 0; rowIndex < 4; rowIndex += 1) {
+    const row = new ActionRowBuilder();
+    for (let column = 0; column < 4; column += 1) {
+      const cell = rowIndex * 4 + column;
+      const isMine = mines.has(cell);
+      const isRevealed = revealed.has(cell);
+      const hit = state.hit === cell;
+      row.addComponents(new ButtonBuilder()
+        .setCustomId(`gv:economy:game:mines:${gameId}:reveal:${cell}`)
+        .setLabel(active ? (isRevealed ? '💎' : String(cell + 1).padStart(2, '0')) : (isMine ? '💣' : isRevealed ? '💎' : '▪️'))
+        .setStyle(hit || (isMine && !active) ? ButtonStyle.Danger : isRevealed ? ButtonStyle.Success : ButtonStyle.Secondary)
+        .setDisabled(!active || isRevealed));
+    }
+    rows.push(row);
+  }
+  const cashout = new ButtonBuilder()
+    .setCustomId(`gv:economy:game:mines:${gameId}:cashout`)
+    .setLabel(active && state.revealed.length ? `Cash Out • ${formatCurrency(Math.floor(settings.bet * state.multiplier), settings.currencyName)}` : 'Reveal a safe tile first')
+    .setStyle(ButtonStyle.Success)
+    .setDisabled(!active || state.revealed.length === 0);
+  rows.push(new ActionRowBuilder().addComponents(cashout));
+  return rows;
+}
+
+function luckyDrawComponents(gameId, state, settings, active) {
+  const revealed = new Set(state.revealed);
+  const rows = [];
+  for (let rowIndex = 0; rowIndex < 2; rowIndex += 1) {
+    const row = new ActionRowBuilder();
+    for (let column = 0; column < 3; column += 1) {
+      const cell = rowIndex * 3 + column;
+      const isRevealed = revealed.has(cell);
+      const isHazard = state.hit === cell || (!active && state.hazardCell === cell);
+      row.addComponents(new ButtonBuilder()
+        .setCustomId(`gv:economy:game:lucky_draw:${gameId}:reveal:${cell}`)
+        .setLabel(active ? (isRevealed ? '🍀' : String(cell + 1)) : (isHazard ? '💥' : isRevealed ? '🍀' : '▫️'))
+        .setStyle(isHazard ? ButtonStyle.Danger : isRevealed ? ButtonStyle.Success : ButtonStyle.Secondary)
+        .setDisabled(!active || isRevealed));
+    }
+    rows.push(row);
+  }
+  rows.push(new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`gv:economy:game:lucky_draw:${gameId}:cashout`)
+      .setLabel(active && state.revealed.length
+        ? `Lock In • ${formatCurrency(Math.floor(settings.bet * state.multiplier), settings.currencyName)}`
+        : 'Pick a safe token first')
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(!active || state.revealed.length === 0),
+  ));
+  return rows;
 }
 
 function blackjackEmbed(result, settings) {
@@ -1799,7 +2059,10 @@ function blackjackEmbed(result, settings) {
     const outcome = result.status === 'won' ? 'You won.' : result.status === 'push' ? 'Push. Your wager was returned.' : result.status === 'expired' ? 'The game expired; the wager was forfeited.' : 'The dealer won.';
     description += `\n\n${outcome}\n**Payout:** ${formatCurrency(result.payout ?? 0, settings.currencyName)}`;
   }
-  return makeEmbed(result.status === 'lost' ? config.EMBED_COLORS.error : settings.panelColor, '🃏 Blackjack', description);
+  const color = result.status === 'won' ? config.EMBED_COLORS.active
+    : result.status === 'lost' || result.status === 'expired' ? config.EMBED_COLORS.error
+      : result.status === 'push' ? config.EMBED_COLORS.info : settings.panelColor;
+  return makeEmbed(color, result.status === 'won' ? '🏆 Blackjack Victory' : '🃏 Blackjack', description);
 }
 
 function chickenEmbed(result, settings) {
@@ -1808,7 +2071,37 @@ function chickenEmbed(result, settings) {
   const description = active
     ? `Steps: **${state.steps}** • Cash-out multiplier: **${state.multiplier}x**\nWager: ${formatCurrency(result.bet, settings.currencyName)}\nCash out now or risk another step.`
     : `${result.status === 'won' ? `You cashed out after ${state.steps} steps.` : result.status === 'expired' ? 'The road expired; your wager was forfeited.' : `The road ended at step ${state.crashedAtStep ?? state.steps + 1}.`}\n**Payout:** ${formatCurrency(result.payout ?? 0, settings.currencyName)}`;
-  return makeEmbed(result.status === 'lost' ? config.EMBED_COLORS.error : settings.panelColor, '🐔 Chicken Road', description);
+  const color = result.status === 'won' ? config.EMBED_COLORS.active
+    : result.status === 'lost' || result.status === 'expired' ? config.EMBED_COLORS.error : settings.panelColor;
+  return makeEmbed(color, result.status === 'won' ? '🏆 Chicken Road • Cashed Out' : '🐔 Chicken Road', description);
+}
+
+function minesEmbed(result, settings) {
+  const state = result.state;
+  const active = result.active === true || (result.started && !result.status);
+  const description = active
+    ? `**Mines:** ${state.mineCount} • **Safe tiles:** ${state.revealed.length}\n**Wager:** ${formatCurrency(result.bet, settings.currencyName)}\n**Cash-out multiplier:** ${state.multiplier}x • **Current payout:** ${formatCurrency(Math.floor(result.bet * state.multiplier), settings.currencyName)}\n\nReveal a tile or cash out. A mine ends the round.`
+    : result.status === 'won'
+      ? `You cashed out after revealing **${state.revealed.length}** safe tile${state.revealed.length === 1 ? '' : 's'}.\n**Payout:** ${formatCurrency(result.payout ?? 0, settings.currencyName)}`
+      : result.status === 'expired'
+        ? 'The Mines round expired; your wager was forfeited.'
+        : 'A mine ended the round. Better luck next time.';
+  return makeEmbed(result.status === 'lost' ? config.EMBED_COLORS.error : result.status === 'won' ? config.EMBED_COLORS.active : settings.panelColor, '💎 Mines', description);
+}
+
+function luckyDrawEmbed(result, settings) {
+  const state = result.state;
+  const active = result.active === true || (result.started && !result.status);
+  const description = active
+    ? `**Safe picks:** ${state.revealed.length} / 5\n**Wager:** ${formatCurrency(result.bet, settings.currencyName)}\n**Multiplier:** ${state.multiplier}x • **Lock-in value:** ${formatCurrency(Math.floor(result.bet * state.multiplier), settings.currencyName)}\n\nChoose a token. One hidden hazard ends the round; every safe pick raises your payout.`
+    : result.status === 'won'
+      ? `🍀 **Perfect run!** You revealed all five safe tokens.\n**Payout:** ${formatCurrency(result.payout ?? 0, settings.currencyName)}`
+      : result.status === 'expired'
+        ? 'The Lucky Draw round expired; your wager was forfeited.'
+        : '💥 The hidden hazard ended the round. Your wager was lost.';
+  const color = result.status === 'won' ? config.EMBED_COLORS.active
+    : ['lost', 'expired'].includes(result.status) ? config.EMBED_COLORS.error : settings.panelColor;
+  return makeEmbed(color, result.status === 'won' ? '🍀 Lucky Draw • Perfect Run' : '🎲 Lucky Draw', description);
 }
 
 function gameStartFailure(result) {
@@ -1828,7 +2121,7 @@ async function startBlackjackInteraction(interaction, ctx, bet) {
     const outcome = result.status === 'won' ? 'won' : result.status === 'push' ? 'tied' : 'lost';
     return interaction.reply(completedGamePayload(ctx.db, interaction, 'blackjack', `${outcome} a Blackjack hand.`, bet, result.payout ?? 0, embed));
   }
-  return interaction.reply({ embeds: [embed], components: blackjackComponents(result.gameId), ephemeral: true });
+  return interaction.reply(economyEphemeralPanelPayload(embed, blackjackComponents(result.gameId), embed.data.color));
 }
 
 async function startChickenInteraction(interaction, ctx, bet) {
@@ -1838,7 +2131,42 @@ async function startChickenInteraction(interaction, ctx, bet) {
     return interaction.reply({ content: error.message, ephemeral: true });
   }
   if (!result.started) return interaction.reply({ content: gameStartFailure(result), ephemeral: true });
-  return interaction.reply({ embeds: [chickenEmbed(result, settings)], components: chickenComponents(result.gameId), ephemeral: true });
+  const embed = chickenEmbed(result, settings);
+  return interaction.reply(economyEphemeralPanelPayload(embed, chickenComponents(result.gameId), embed.data.color));
+}
+
+async function startMinesInteraction(interaction, ctx, bet, mineCount) {
+  const settings = getEconomySettings(ctx.db);
+  let result;
+  try {
+    result = startMinesGame(ctx.db, interaction.user.id, bet, mineCount, new Date());
+  } catch (error) {
+    return interaction.reply({ content: error.message, ephemeral: true });
+  }
+  if (!result.started) return interaction.reply({ content: gameStartFailure(result), ephemeral: true });
+  const embed = minesEmbed(result, settings);
+  return interaction.reply(economyEphemeralPanelPayload(
+    embed,
+    minesComponents(result.gameId, result.state, { ...settings, bet }, true),
+    embed.data.color,
+  ));
+}
+
+async function startLuckyDrawInteraction(interaction, ctx, bet) {
+  const settings = getEconomySettings(ctx.db);
+  let result;
+  try {
+    result = startLuckyDraw(ctx.db, interaction.user.id, bet);
+  } catch (error) {
+    return interaction.reply({ content: error.message, ephemeral: true });
+  }
+  if (!result.started) return interaction.reply({ content: gameStartFailure(result), ephemeral: true });
+  const embed = luckyDrawEmbed(result, settings);
+  return interaction.reply(economyEphemeralPanelPayload(
+    embed,
+    luckyDrawComponents(result.gameId, result.state, { ...settings, bet }, true),
+    embed.data.color,
+  ));
 }
 
 async function startQuickGame(interaction, ctx, gameType, bet, choice) {
@@ -1849,28 +2177,129 @@ async function startQuickGame(interaction, ctx, gameType, bet, choice) {
     else if (gameType === 'roulette') result = playRoulette(ctx.db, interaction.user.id, bet, choice);
     else if (gameType === 'dice') result = playDiceDuel(ctx.db, interaction.user.id, bet, choice);
     else if (gameType === 'scratch') result = playScratchCard(ctx.db, interaction.user.id, bet);
+    else if (gameType === 'risk_roll') result = playRiskRoll(ctx.db, interaction.user.id, bet, choice);
     else result = playSlots(ctx.db, interaction.user.id, bet);
   } catch (error) {
     return interaction.reply({ content: error.message, ephemeral: true });
   }
   if (!result.started) return interaction.reply({ content: gameStartFailure(result), ephemeral: true });
   const won = result.status === 'won';
-  const gameNames = { coinflip: '🪙 Coin Flip', roulette: '🎡 Roulette', dice: '🎲 Dice Duel', scratch: '🎟️ Scratch Card', slots: '🎰 Lucky Slots' };
+  const gameNames = { coinflip: '🪙 Coin Flip', roulette: '🎡 Roulette', dice: '🎲 Dice Duel', scratch: '🎟️ Scratch Card', slots: '🎰 Lucky Slots', risk_roll: '🎯 Risk Roll' };
   const details = {
     coinflip: `You chose **${result.state.choice}**. The coin landed on **${result.state.result}**.`,
     roulette: `The wheel landed on **${result.state.pocket} (${result.state.result})**. You chose **${result.state.choice}**.`,
     dice: `You chose **${result.state.choice}**. The die rolled **${result.state.die} (${result.state.result})**.`,
     scratch: result.state.result === 'jackpot' ? '🎉 You uncovered the **jackpot**!' : result.state.result === 'small-win' ? 'You found a **small prize**.' : 'No matching symbols this time.',
     slots: ({ triple: '🎉 **Triple match!**', pair: '**Pair match!**', single: 'One symbol matched.', miss: 'No matching symbols this time.' })[result.state.result],
+    risk_roll: `You chose **${result.state.risk}** risk. The roll was **${result.state.outcome}** against a ${result.state.chance}% success chance (${result.state.multiplier}x payout on a win).`,
   };
   const detail = `${details[gameType]}\n**Wager:** ${formatCurrency(bet, settings.currencyName)}\n**Payout:** ${formatCurrency(result.payout, settings.currencyName)}${result.walletAfter === null ? '' : `\n**Wallet:** ${formatCurrency(result.walletAfter, settings.currencyName)}`}`;
-  const embed = makeEmbed(won ? settings.panelColor : config.EMBED_COLORS.error, gameNames[gameType], detail);
+  const embed = makeEmbed(
+    won ? config.EMBED_COLORS.active : config.EMBED_COLORS.error,
+    `${won ? '🏆' : '💥'} ${gameNames[gameType]}`,
+    `${won ? '🎉 **WIN!**' : '💥 **ROUND LOST**'}\n\n${detail}`,
+  );
   return interaction.reply(completedGamePayload(ctx.db, interaction, gameType, details[gameType], bet, result.payout, embed));
 }
 
 async function handleGameButton(interaction, ctx) {
   const shareMatch = interaction.customId.match(/^gv:economy:share:([a-f0-9-]{36})$/);
   if (shareMatch) return shareGameResult(interaction, ctx, shareMatch[1]);
+  const mines = interaction.customId.match(/^gv:economy:game:mines:([a-f0-9-]{36}):(reveal):(\d{1,2})$/);
+  const minesCashout = interaction.customId.match(/^gv:economy:game:mines:([a-f0-9-]{36}):(cashout)$/);
+  if (mines || minesCashout) {
+    const gameId = (mines ?? minesCashout)[1];
+    const action = mines ? 'reveal' : 'cashout';
+    const settings = getEconomySettings(ctx.db);
+    let result;
+    try {
+      result = resolveMinesAction(ctx.db, interaction.user.id, gameId, action, mines ? Number(mines[3]) : null);
+    } catch (error) {
+      return interaction.reply({ content: error.message, ephemeral: true });
+    }
+    if (result.reason) {
+      const messages = {
+        owner: 'Only the player who started this game can use these controls.',
+        missing: 'This Mines game no longer exists.',
+        resolved: 'This Mines game has already been settled.',
+        expired: 'This Mines game expired and the wager was forfeited.',
+        'no-tiles': 'Reveal at least one safe tile before cashing out.',
+        selected: 'That tile has already been revealed.',
+        cell: 'That tile selection is invalid.',
+      };
+      return interaction.reply({ content: messages[result.reason] ?? 'That Mines action is unavailable.', ephemeral: true });
+    }
+    const embed = minesEmbed(result, settings);
+    if (result.completed) {
+      const outcome = result.status === 'won' ? `cashed out after revealing ${result.state.revealed.length} safe tiles in Mines.` : 'hit a mine in Mines.';
+      const publicationId = createGamePublication(ctx.db, {
+        userId: interaction.user.id,
+        gameType: 'mines',
+        resultText: outcome,
+        wager: result.bet,
+        payout: result.payout ?? 0,
+      });
+      return interaction.update(economyEphemeralPanelPayload(embed, shareGameComponents(publicationId), embed.data.color));
+    }
+    return interaction.update(economyEphemeralPanelPayload(
+      embed,
+      minesComponents(gameId, result.state, { ...settings, bet: result.bet }, true),
+      embed.data.color,
+    ));
+  }
+  const luckyDraw = interaction.customId.match(/^gv:economy:game:lucky_draw:([a-f0-9-]{36}):reveal:(\d)$/);
+  const luckyDrawCashout = interaction.customId.match(/^gv:economy:game:lucky_draw:([a-f0-9-]{36}):cashout$/);
+  if (luckyDraw || luckyDrawCashout) {
+    const gameId = (luckyDraw ?? luckyDrawCashout)[1];
+    const settings = getEconomySettings(ctx.db);
+    let result;
+    try {
+      result = resolveLuckyDrawAction(
+        ctx.db,
+        interaction.user.id,
+        gameId,
+        luckyDraw ? 'reveal' : 'cashout',
+        luckyDraw ? Number(luckyDraw[2]) : null,
+      );
+    } catch (error) {
+      return interaction.reply({ content: error.message, ephemeral: true });
+    }
+    if (result.reason) {
+      const messages = {
+        owner: 'Only the player who started this Lucky Draw can use these controls.',
+        missing: 'This Lucky Draw no longer exists.',
+        resolved: 'This Lucky Draw has already been settled.',
+        expired: 'This Lucky Draw expired and the wager was forfeited.',
+        'no-tiles': 'Pick at least one safe token before locking in.',
+        selected: 'That token has already been revealed.',
+        cell: 'That token selection is invalid.',
+      };
+      return interaction.reply({ content: messages[result.reason] ?? 'That Lucky Draw action is unavailable.', ephemeral: true });
+    }
+    const embed = luckyDrawEmbed(result, settings);
+    if (result.completed) {
+      const outcome = result.status === 'won'
+        ? `revealed all five safe tokens in Lucky Draw.`
+        : 'found the hidden hazard in Lucky Draw.';
+      const publicationId = createGamePublication(ctx.db, {
+        userId: interaction.user.id,
+        gameType: 'lucky_draw',
+        resultText: outcome,
+        wager: result.bet,
+        payout: result.payout ?? 0,
+      });
+      return interaction.update(economyEphemeralPanelPayload(
+        embed,
+        [...luckyDrawComponents(gameId, result.state, { ...settings, bet: result.bet }, false), ...shareGameComponents(publicationId)],
+        embed.data.color,
+      ));
+    }
+    return interaction.update(economyEphemeralPanelPayload(
+      embed,
+      luckyDrawComponents(gameId, result.state, { ...settings, bet: result.bet }, true),
+      embed.data.color,
+    ));
+  }
   const blackjack = interaction.customId.match(/^gv:economy:game:blackjack:([a-f0-9-]{36}):(hit|stand)$/);
   const chicken = interaction.customId.match(/^gv:economy:game:chicken:([a-f0-9-]{36}):(step|cashout)$/);
   if (!blackjack && !chicken) return null;
@@ -1892,31 +2321,26 @@ async function handleGameButton(interaction, ctx) {
   if (result.completed) {
     const gameType = isBlackjack ? 'blackjack' : 'chicken';
     const outcome = result.status === 'won' ? 'won' : result.status === 'push' ? 'tied' : 'lost';
-    return interaction.update({ embeds: [embed], components: shareGameComponents(createGamePublication(ctx.db, {
+    return interaction.update(economyEphemeralPanelPayload(embed, shareGameComponents(createGamePublication(ctx.db, {
       userId: interaction.user.id,
       gameType,
       resultText: `${outcome} a ${gameType === 'blackjack' ? 'Blackjack hand' : 'Chicken Road run'}.`,
       wager: result.bet,
       payout: result.payout ?? 0,
-    })) });
+    })), embed.data.color));
   }
-  return interaction.update({
-    embeds: [embed],
-    components: result.active ? (isBlackjack ? blackjackComponents(blackjack[1]) : chickenComponents(chicken[1])) : [],
-  });
+  const components = result.active ? (isBlackjack ? blackjackComponents(blackjack[1]) : chickenComponents(chicken[1])) : [];
+  return interaction.update(economyEphemeralPanelPayload(embed, components, embed.data.color));
 }
 
 async function showBankPanel(interaction, ctx) {
   const account = getWallet(ctx.db, interaction.user.id);
   const settings = getEconomySettings(ctx.db);
-  return interaction.reply({
-    embeds: [makeEmbed(settings.panelColor, '🏦 GV GR Bank', `**Wallet:** ${formatCurrency(account.wallet_balance, settings.currencyName)}\n**Bank:** ${formatCurrency(account.bank_balance, settings.currencyName)}\n\nChoose a bank action below.`)],
-    components: [new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('gv:economy:bank:deposit').setLabel('Deposit').setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId('gv:economy:bank:withdraw').setLabel('Withdraw').setStyle(ButtonStyle.Primary),
-    )],
-    ephemeral: true,
-  });
+  const embed = makeEmbed(settings.panelColor, '🏦 GV GR Bank', `**Wallet:** ${formatCurrency(account.wallet_balance, settings.currencyName)}\n**Bank:** ${formatCurrency(account.bank_balance, settings.currencyName)}\n\nChoose a bank action below.`);
+  return interaction.reply(economyEphemeralPanelPayload(embed, [new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('gv:economy:bank:deposit').setLabel('Deposit Funds').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('gv:economy:bank:withdraw').setLabel('Withdraw Funds').setStyle(ButtonStyle.Primary),
+  )], settings.panelColor));
 }
 
 async function handleShopCommand(interaction, ctx) {
@@ -1934,12 +2358,25 @@ async function handleShopCommand(interaction, ctx) {
     const image = interaction.options.getString('image') || null;
     const enabled = interaction.options.getBoolean('enabled') ?? true;
     const purchaseLimit = interaction.options.getInteger('purchase-limit');
-    const itemId = createShopItem(ctx.db, { name, description, price, stock, category, imageUrl: image, enabled, purchaseLimit }, interaction.user.id);
-    return interaction.reply({ content: `Added shop item **${name}** (ID: \`${itemId}\`) for ${formatCurrency(price, getEconomySettings(ctx.db).currencyName)}.`, ephemeral: true });
+    const fulfillmentRole = interaction.options.getRole('fulfillment-role');
+    const itemId = createShopItem(ctx.db, {
+      name, description, price, stock, category, imageUrl: image, enabled, purchaseLimit,
+      fulfillmentRoleId: fulfillmentRole?.id ?? null,
+    }, interaction.user.id);
+    return interaction.reply({
+      content: `Added shop item **${name}** (ID: \`${itemId}\`) for ${formatCurrency(price, getEconomySettings(ctx.db).currencyName)}.${fulfillmentRole ? ` Purchase logs will notify <@&${fulfillmentRole.id}>.` : ''}`,
+      ephemeral: true,
+      allowedMentions: { parse: [] },
+    });
   }
   if (action === 'item-edit') {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const itemId = interaction.options.getString('item-id', true);
+    const fulfillmentRole = interaction.options.getRole('fulfillment-role');
+    const removeFulfillmentRole = interaction.options.getBoolean('remove-fulfillment-role') === true;
+    if (fulfillmentRole && removeFulfillmentRole) {
+      return interaction.reply({ content: 'Choose a fulfillment role or remove the saved role, not both.', ephemeral: true });
+    }
     const changes = {
       name: interaction.options.getString('name'),
       description: interaction.options.getString('description'),
@@ -1949,8 +2386,16 @@ async function handleShopCommand(interaction, ctx) {
       imageUrl: interaction.options.getString('image'),
       purchaseLimit: interaction.options.getInteger('purchase-limit'),
     };
+    if (fulfillmentRole) changes.fulfillmentRoleId = fulfillmentRole.id;
+    else if (removeFulfillmentRole) changes.fulfillmentRoleId = null;
     const result = editShopItem(ctx.db, itemId, changes, interaction.user.id);
-    return interaction.reply({ content: result.updated ? `Updated **${result.item.name}** (\`${itemId}\`).` : 'Shop item not found or no editable fields were provided.', ephemeral: true });
+    return interaction.reply({
+      content: result.updated
+        ? `Updated **${result.item.name}** (\`${itemId}\`).${fulfillmentRole ? ` Purchase logs will notify <@&${fulfillmentRole.id}>.` : removeFulfillmentRole ? ' Fulfillment-role notifications are disabled.' : ''}`
+        : 'Shop item not found or no editable fields were provided.',
+      ephemeral: true,
+      allowedMentions: { parse: [] },
+    });
   }
   if (action === 'item-remove') {
     if (!await ensureManagement(interaction, ctx.db)) return;
@@ -2329,10 +2774,50 @@ async function handleEconomyCommand(interaction, ctx) {
   if (action === 'dice') return startQuickGame(interaction, ctx, 'dice', interaction.options.getInteger('bet', true), interaction.options.getString('choice', true));
   if (action === 'scratch' || action === 'slots') return startQuickGame(interaction, ctx, action, interaction.options.getInteger('bet', true));
   if (action === 'chicken') return startChickenInteraction(interaction, ctx, interaction.options.getInteger('bet', true));
+  if (action === 'mines') return startMinesInteraction(
+    interaction,
+    ctx,
+    interaction.options.getInteger('bet', true),
+    interaction.options.getInteger('mine-count') ?? 3,
+  );
+  if (action === 'lucky-draw') return startLuckyDrawInteraction(interaction, ctx, interaction.options.getInteger('bet', true));
   return interaction.reply({ content: 'That economy command is not available yet.', ephemeral: true });
 }
 
 async function handleEconomyModal(interaction, ctx) {
+  const purchaseModal = interaction.customId.match(/^gv:economy:modal:purchase:(contact|money):([a-f0-9-]{36})$/);
+  if (purchaseModal) {
+    if (!await ensureManagement(interaction, ctx.db)) return;
+    const purchase = ctx.db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(purchaseModal[2]);
+    if (!purchase) return interaction.reply({ content: 'That shop purchase record is no longer available.', ephemeral: true });
+    if (purchaseModal[1] === 'contact') {
+      const message = interaction.fields.getTextInputValue('message').trim();
+      if (!message) return interaction.reply({ content: 'Enter a message to send to the buyer.', ephemeral: true });
+      try {
+        const buyer = await interaction.client.users.fetch(purchase.user_id);
+        await buyer.send({
+          content: `A staff member contacted you about your **${purchase.item_name}** shop purchase:\n\n${message}`,
+          allowedMentions: { parse: [] },
+        });
+        return interaction.reply({ content: `Your message was sent to <@${purchase.user_id}>.`, ephemeral: true, allowedMentions: { parse: [] } });
+      } catch (error) {
+        console.error(`Could not contact shop buyer ${purchase.user_id}:`, error.message);
+        return interaction.reply({ content: 'I could not DM the buyer. They may have direct messages disabled.', ephemeral: true });
+      }
+    }
+    const rawAmount = interaction.fields.getTextInputValue('amount').trim();
+    const amount = Number(rawAmount);
+    const reason = interaction.fields.getTextInputValue('reason').trim();
+    if (!/^\d{1,10}$/.test(rawAmount) || !Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000 || !reason) {
+      return interaction.reply({ content: 'Enter a whole-dollar amount from 1 to 1,000,000,000 and a required audit reason.', ephemeral: true });
+    }
+    try {
+      const result = adjustPlayerBalance(ctx.db, interaction.user.id, purchase.user_id, amount, `Shop purchase ${purchase.id} (${purchase.item_name}): ${reason}`);
+      return interaction.reply({ content: `Added ${formatCurrency(amount, getEconomySettings(ctx.db).currencyName)} to <@${purchase.user_id}>. New wallet balance: ${formatCurrency(result.walletAfter, getEconomySettings(ctx.db).currencyName)}.`, ephemeral: true, allowedMentions: { parse: [] } });
+    } catch (error) {
+      return interaction.reply({ content: error.message, ephemeral: true });
+    }
+  }
   const transferModal = interaction.customId.match(/^gv:economy:modal:transfer:(\d{17,20})$/);
   if (transferModal) {
     const rawAmount = interaction.fields.getTextInputValue('amount').trim();
@@ -2526,7 +3011,7 @@ async function handleEconomyModal(interaction, ctx) {
       return interaction.reply({ content: error.message, ephemeral: true });
     }
   }
-  const gameMatch = interaction.customId.match(/^gv:economy:modal:game:(blackjack|coinflip|roulette|chicken|dice|scratch|slots)$/);
+  const gameMatch = interaction.customId.match(/^gv:economy:modal:game:(blackjack|coinflip|roulette|chicken|dice|scratch|slots|mines|risk_roll|lucky_draw)$/);
   if (gameMatch) {
     const bet = Number(interaction.fields.getTextInputValue('bet'));
     const maximumBet = getEconomySettings(ctx.db).maximumBet;
@@ -2535,7 +3020,15 @@ async function handleEconomyModal(interaction, ctx) {
     }
     if (gameMatch[1] === 'blackjack') return startBlackjackInteraction(interaction, ctx, bet);
     if (gameMatch[1] === 'chicken') return startChickenInteraction(interaction, ctx, bet);
-    const choice = ['coinflip', 'roulette', 'dice'].includes(gameMatch[1])
+    if (gameMatch[1] === 'lucky_draw') return startLuckyDrawInteraction(interaction, ctx, bet);
+    if (gameMatch[1] === 'mines') {
+      const mineCount = Number(interaction.fields.getTextInputValue('mine-count').trim());
+      if (!Number.isSafeInteger(mineCount) || mineCount < 1 || mineCount > 15) {
+        return interaction.reply({ content: 'Choose a whole number of mines from 1 to 15.', ephemeral: true });
+      }
+      return startMinesInteraction(interaction, ctx, bet, mineCount);
+    }
+    const choice = ['coinflip', 'roulette', 'dice', 'risk_roll'].includes(gameMatch[1])
       ? interaction.fields.getTextInputValue('choice').trim().toLowerCase()
       : null;
     return startQuickGame(interaction, ctx, gameMatch[1], bet, choice);
@@ -2560,6 +3053,8 @@ async function handleEconomyModal(interaction, ctx) {
 async function handleEconomyButton(interaction, ctx, routedCustomId = interaction.customId) {
   const managementResult = await handleEconomyManagementButton(interaction, ctx);
   if (managementResult) return managementResult;
+  const purchaseAction = await handleShopPurchaseActionButton(interaction, ctx, routedCustomId);
+  if (purchaseAction) return purchaseAction;
   const gameAction = await handleGameButton(interaction, ctx);
   if (gameAction) return gameAction;
   const transferConfirmation = routedCustomId.match(/^gv:economy:transfer:(confirm|cancel):([a-f0-9-]{36})$/);
@@ -2574,11 +3069,7 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
       maximum_bet: maxBet,
       currency: settings.currencyName,
     });
-    return interaction.reply({
-      embeds: [embed],
-      components: economyGamesMenu(),
-      ephemeral: true,
-    });
+    return interaction.reply(economyEphemeralPanelPayload(embed, economyGamesMenu(), embed.data.color ?? settings.panelColor));
   }
   if (routedCustomId === 'gv:economy:bank') return showBankPanel(interaction, ctx);
   if (routedCustomId === 'gv:economy:transfer') {
@@ -2622,7 +3113,7 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
     const result = economyTransactionsEmbed(ctx.db, targetId, targetId === viewerId ? 'Your Transactions' : 'Member Transactions', Number(rawPage), viewerId);
     return interaction.update({ embeds: [result.embed], components: result.components });
   }
-  if (['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots'].some((game) => routedCustomId === `gv:economy:${game}`)) {
+  if (['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw'].some((game) => routedCustomId === `gv:economy:${game}`)) {
     const game = routedCustomId.split(':').at(-1);
     return interaction.showModal(gameBetModal(game));
   }
@@ -2637,13 +3128,17 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
     const [, action, confirmationId] = purchaseConfirmation;
     if (action === 'cancel') {
       const cancelled = cancelShopPurchase(ctx.db, confirmationId, interaction.user.id);
-      return interaction.update({ content: cancelled ? 'Purchase cancelled. No money was charged.' : 'This purchase confirmation is no longer available.', embeds: [], components: [] });
+      return interaction.update(economyStatusPanel(
+        cancelled ? 'Purchase Cancelled' : 'Confirmation Unavailable',
+        cancelled ? 'No money was charged.' : 'This purchase confirmation is no longer available.',
+        config.EMBED_COLORS.info,
+      ));
     }
     let result;
     try {
       result = completeShopPurchase(ctx.db, confirmationId, interaction.user.id, interaction.id);
     } catch (error) {
-      return interaction.update({ content: `Purchase could not be completed: ${error.message}`, embeds: [], components: [] });
+      return interaction.update(economyStatusPanel('Purchase Not Completed', error.message, config.EMBED_COLORS.error));
     }
     if (!result.purchased) {
       const reasons = {
@@ -2657,13 +3152,31 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
         missing: 'That item is no longer available.',
         disabled: 'That item is disabled.',
       };
-      return interaction.update({ content: reasons[result.reason] ?? 'Purchase could not be completed.', embeds: [], components: [] });
+      return interaction.update(economyStatusPanel(
+        'Purchase Not Completed',
+        reasons[result.reason] ?? 'Purchase could not be completed.',
+        config.EMBED_COLORS.error,
+      ));
     }
-    return interaction.update({
-      content: `Purchase complete. **${formatCurrency(result.totalCost)}** was charged.`,
-      embeds: [],
-      components: [],
-    });
+    await interaction.update(economyStatusPanel(
+      '✅ Purchase Complete',
+      `**${formatCurrency(result.totalCost)}** was charged. Your purchase has been recorded.`,
+      config.EMBED_COLORS.active,
+    ));
+    if (result.duplicate) return;
+    try {
+      const posted = await postShopPurchaseLog(interaction, ctx, result.purchaseId);
+      if (!posted.posted) {
+        const message = posted.reason === 'not-configured'
+          ? ' Purchase logging is not configured; management can set `purchase-log-channel` with `/economy configure`.'
+          : ' The configured purchase-log channel is unavailable or cannot send messages.';
+        return interaction.followUp({ content: message, ephemeral: true });
+      }
+    } catch (error) {
+      console.error(`Purchase ${result.purchaseId} completed but its log could not be delivered:`, error.message);
+      return interaction.followUp({ content: 'Your purchase completed, but its staff log could not be delivered. Management should check the configured log channel and bot permissions.', ephemeral: true });
+    }
+    return;
   }
   const shopBuy = routedCustomId.match(/^gv:economy:shop:buy:([a-f0-9-]{36})$/);
   if (shopBuy) {
@@ -2732,6 +3245,7 @@ module.exports = {
   handleEconomyModal,
   handleEconomyManagementButton,
   handleEconomyManagementSelect,
+  handleShopPurchaseRoleSelect,
   handleTransferUserSelect,
   listShopItems,
   makeDeliveryGameComponents,
@@ -2743,6 +3257,7 @@ module.exports = {
   createManualEconomyCashDrop,
   recordEconomyAudit,
   purchaseShopItem,
+  postShopPurchaseLog,
   removeShopItem,
   resolveDeliveryGame,
   resolveDeliveryOutcome,

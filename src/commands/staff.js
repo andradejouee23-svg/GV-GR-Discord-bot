@@ -5,6 +5,7 @@ const { formatDuration } = require('../utils/format');
 const {
   fetchGuildMember,
   getConfigValue,
+  getInteractionMember,
   getStaffRoleName,
   hasRoleGroup,
   logStaffAction,
@@ -16,7 +17,7 @@ const {
 const { isManagement, isOwner } = require('./staffCenter');
 
 async function ensureManagement(interaction, db, ownerOnly = false) {
-  const member = await fetchGuildMember(interaction.guild, interaction.user.id);
+  const member = await getInteractionMember(interaction);
   const allowed = member && (ownerOnly
     ? isOwner(member, interaction.guild, db)
     : isManagement(member, interaction.guild, db));
@@ -141,7 +142,7 @@ async function staffConfig(interaction, ctx) {
     const previous = getConfigValue(ctx.db, setting);
     setConfigValue(ctx.db, setting, channel.id);
     logAudit(ctx.db, {
-      action: 'permission_change', targetId: interaction.guild.id, actorId: interaction.user.id,
+      action: 'permission_change', targetId: interaction.guildId, actorId: interaction.user.id,
       reason: `Updated ${setting}`, previousValue: previous ?? 'not configured', newValue: channel.id,
     });
     return interaction.reply({ content: `Updated **${setting}** to <#${channel.id}>. The change is saved in SQLite.`, ephemeral: true });
@@ -163,7 +164,7 @@ async function staffConfig(interaction, ctx) {
   }
   setConfigValue(ctx.db, settingKey, updated);
   logAudit(ctx.db, {
-    action: 'permission_change', targetId: interaction.guild.id, actorId: interaction.user.id,
+    action: 'permission_change', targetId: interaction.guildId, actorId: interaction.user.id,
     reason: `${action === 'add' ? 'Added' : 'Removed'} ${role.name} ${group} role`,
     previousValue: roleIds.join(',') || 'none', newValue: updated.join(',') || 'none',
     details: { group, roleId: role.id },

@@ -21,17 +21,18 @@ const {
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, makeEmbed, setConfigValue, validId } = require('../utils/discord');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
 const draftLifetimeMs = 30 * 60_000;
 const panelDefinitions = {
-  staff: { label: 'Staff Duty Panel', title: '🕐 GV GR STAFF DUTY', description: 'Clock in, clock out, or check who is currently on duty.', color: '#8B63C7' },
+  staff: { label: 'Staff Duty Panel', title: '🕐 GV GR STAFF DUTY', description: 'Clock in, clock out, or check who is currently on duty.', color: '#8B63C7', buttonPosition: 'inside' },
   economy: { label: 'Economy Panel', title: '💰 GV GR | ECONOMY', description: 'Manage your virtual roleplay money from one place.', color: '#1F7AE0' },
   economy_daily: { label: 'Daily Economy Panel', title: '💰 GV GR | DAILY ECONOMY', description: 'Wallet, games, and shop.', color: '#1F7AE0' },
   economy_games: { label: 'Games Arcade', title: '🎮 GV GR Games Arcade', description: 'Choose a game below. Wagers are limited to {{max_bet}}. Completed results are private unless you choose to share them.', color: '#1F7AE0' },
   economy_game_result: { label: 'Economy Game Results', title: '🎮 {{game_name}} Result', description: '<@{{player_id}}> {{result}}\n\n**Wager:** {{wager}}\n**Payout:** {{payout}}', color: '#1F7AE0' },
   ticket_citation: { label: 'Public Citation Ticket', title: '🚔 Citation • Ticket #{{ticket_id}}', description: 'A citation was issued to {{member}}. Review the details below and pay using your GV GR wallet.', color: '#E6B83F' },
   police_dashboard: { label: 'Police Dashboard', title: '🚓 GV GR Police Dashboard', description: 'Public dashboard • Police and Management controls are role-restricted. Ticket results and lookups are private.', color: '#8B63C7' },
-  shop: { label: 'Economy Shop', title: '🛍️ GV GR Shop', description: 'Browse available GV GR products.', color: '#9B5DE5' },
+  shop: { label: 'Economy Shop', title: '🛍️ GV GR Shop', description: 'Browse available GV GR products.', color: '#9B5DE5', buttonPosition: 'inside' },
   townjobs: {
     label: 'Town Jobs Panel',
     title: 'GV GR | TOWN JOBS',
@@ -39,7 +40,13 @@ const panelDefinitions = {
     color: '#8B63C7',
     headerImageUrl: 'https://placehold.co/1200x360/2B2D31/8B63C7.png?text=GV+GR+Town+Jobs',
   },
-  vehicle: { label: 'Vehicle Registration Panel', title: '🚘 GV GR VEHICLE REGISTRATION', description: 'Register your roleplay vehicle before driving it in Greenville. Applications are reviewed by GV GR staff.', color: '#36A765' },
+  vehicle: {
+    label: 'Vehicle Registration Panel',
+    title: '🚘 GV GR VEHICLE REGISTRATION',
+    description: 'Register your roleplay vehicle before driving it in Greenville. Applications are reviewed by GV GR staff.',
+    color: '#36A765',
+    headerImageUrl: 'https://placehold.co/1200x360/2B2D31/36A765.png?text=GV+GR+Vehicle+Registration',
+  },
   atsv: { label: 'ATSV Traffic Test', title: '🚦 GV GR • ATSV TRAFFIC TEST', description: 'Complete the traffic knowledge test to receive ATSV certification.', color: '#4388D1' },
   driver_license: { label: 'Driver Application', title: '🪪 GV GR • DRIVER APPLICATION', description: 'Apply for GV GR driver certification. A real-life driver license is not required.', color: '#4388D1' },
   welcome: { label: 'Welcome Messages', title: 'WELCOME TO GV GR!', description: 'Welcome to Greenville RP. We are glad you are here.', color: '#36A765' },
@@ -97,7 +104,7 @@ function getPanelEditorConfig(db, panelKey) {
     headerImageUrl: row?.header_image_url ?? defaults.headerImageUrl ?? '',
     headerImageAltText: row?.header_image_alt_text ?? '',
     headerImagePosition: row?.header_image_position === 'bottom' ? 'bottom' : 'top',
-    buttonPosition: ['inside', 'outside'].includes(row?.button_position) ? row.button_position : 'auto',
+    buttonPosition: ['inside', 'outside'].includes(row?.button_position) ? row.button_position : defaults.buttonPosition ?? 'auto',
     fields: row ? JSON.parse(row.fields_json ?? '[]') : [],
     fieldsReplace: Boolean(row?.fields_replace),
     buttonLabels: row ? JSON.parse(row.button_labels_json) : [],
@@ -151,83 +158,6 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
     }
   }
   return { embed, components };
-}
-
-function displayParts(content) {
-  const parts = [];
-  let remaining = content;
-  while (remaining.length > 4000) {
-    let splitAt = remaining.lastIndexOf('\n', 4000);
-    if (splitAt < 1) splitAt = 4000;
-    parts.push(remaining.slice(0, splitAt));
-    remaining = remaining.slice(splitAt).trimStart();
-  }
-  if (remaining) parts.push(remaining);
-  return parts;
-}
-
-function applyPanelButtonPosition(payload, position, data = {}) {
-  if (position === 'auto' || !payload?.components?.length) return payload;
-  const isV2 = Boolean(payload.flags & MessageFlags.IsComponentsV2);
-  if (isV2) {
-    const containers = payload.components.filter((component) => component.data?.type === 17);
-    if (!containers.length) return payload;
-    const externalRows = payload.components.filter((component) => component.data?.type === 1);
-    const otherComponents = payload.components.filter((component) => component.data?.type !== 17 && component.data?.type !== 1);
-    const rows = [];
-    for (const container of containers) {
-      rows.push(...container.components.filter((component) => component.data?.type === 1));
-      container.components = container.components.filter((component) => component.data?.type !== 1);
-    }
-    if (position === 'inside') {
-      const target = containers.at(-1);
-      for (const row of [...rows, ...externalRows]) target.addActionRowComponents(row);
-      payload.components = [...containers, ...otherComponents];
-    } else {
-      payload.components = [...containers, ...rows, ...externalRows, ...otherComponents];
-    }
-    if (payload.components.length > 5) throw new Error('This panel has too many controls to place outside its container. Remove some buttons or choose inside placement.');
-    return payload;
-  }
-  if (position !== 'inside') return payload;
-
-  const embeds = payload.embeds ?? [];
-  const color = embeds[0]?.data?.color ?? config.EMBED_COLORS.info;
-  const container = new ContainerBuilder().setAccentColor(color);
-  const images = [];
-  const texts = [];
-  for (const embed of embeds) {
-    const data = embed.data ?? {};
-    const text = [
-      data.author?.name ? `-# ${data.author.name}` : '',
-      data.title ? `## ${data.title}` : '',
-      data.description ?? '',
-      ...(data.fields ?? []).map((field) => `**${field.name}**\n${field.value}`),
-      data.footer?.text ? `-# ${data.footer.text}` : '',
-    ].filter(Boolean).join('\n\n');
-    texts.push(...displayParts(text));
-    if (data.image?.url) images.push(data.image.url);
-    if (data.thumbnail?.url) images.push(data.thumbnail.url);
-  }
-  const addImages = (urls) => {
-    for (const url of urls) {
-      const item = new MediaGalleryItemBuilder().setURL(url);
-      if (url === data.headerImageUrl && data.headerImageAltText) item.setDescription(data.headerImageAltText);
-      container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(item));
-    }
-  };
-  if (data.headerImagePosition !== 'bottom') addImages(images);
-  for (const text of texts) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
-  if (data.headerImagePosition === 'bottom') addImages(images);
-  const rows = payload.components.filter((component) => component.data?.type === 1);
-  if (payload.components.length > rows.length) {
-    throw new Error('This panel contains unsupported controls for inside placement.');
-  }
-  for (const row of rows) container.addActionRowComponents(row);
-  payload.flags = MessageFlags.IsComponentsV2;
-  payload.embeds = [];
-  payload.components = [container];
-  return payload;
 }
 
 function createDraft(db, actorId, panelKey, now = new Date()) {
@@ -358,9 +288,7 @@ function editorPreview(draft) {
   })));
   if (data.buttonLabels?.length) embed.addFields({ name: 'Button labels', value: data.buttonLabels.map((button, index) => `${index + 1}. ${button.label || '(unchanged)'}`).join('\n').slice(0, 1000) });
   const embeds = data.headerImageUrl && isHttpsUrl(data.headerImageUrl)
-    ? data.headerImagePosition === 'bottom'
-      ? [embed.setImage(data.headerImageUrl)]
-      : [new EmbedBuilder().setColor(color ?? config.EMBED_COLORS.info).setImage(data.headerImageUrl), embed]
+    ? [embed.setImage(data.headerImageUrl)]
     : [embed];
   const controls = editorButtons(draft);
   controls.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
@@ -557,14 +485,23 @@ async function refreshExistingPanel(client, db, panelKey, data) {
   if (data.headerImageUrl && panelKey !== 'townjobs') {
     if (payload.flags & MessageFlags.IsComponentsV2) {
       const container = payload.components?.find((component) => typeof component.addMediaGalleryComponents === 'function');
-      const alreadyPresent = container?.components.some((component) => component.data?.type === 12
-        && component.data.items?.some((item) => item.data?.media?.url === data.headerImageUrl));
-      if (container && !alreadyPresent) {
+      if (container) {
+        const galleries = container.components.filter((component) => component.data?.type === 12);
+        for (const gallery of galleries) {
+          gallery.data.items = (gallery.data.items ?? [])
+            .filter((item) => item.data?.media?.url !== data.headerImageUrl);
+        }
+        container.components = container.components.filter((component) => component.data?.type !== 12
+          || (component.data.items ?? []).length > 0);
+        const alreadyPresent = container.components.some((component) => component.data?.type === 12
+          && component.data.items?.some((item) => item.data?.media?.url === data.headerImageUrl));
+        if (!alreadyPresent) {
         const item = new MediaGalleryItemBuilder().setURL(data.headerImageUrl);
         if (data.headerImageAltText) item.setDescription(data.headerImageAltText);
         const gallery = new MediaGalleryBuilder().addItems(item);
         if (panelKey === 'vehicle' && data.headerImagePosition === 'bottom') container.addMediaGalleryComponents(gallery);
         else container.components.unshift(gallery);
+        }
       }
     } else if (!(payload.embeds ?? []).some((embed) => embed.data?.image?.url === data.headerImageUrl)) {
       payload.embeds = [...(payload.embeds ?? []), new EmbedBuilder()
@@ -757,7 +694,7 @@ async function handlePanelEditorModal(interaction, ctx) {
         authorText: interaction.fields.getTextInputValue('author').trim(),
         buttonLabels,
       });
-      if (['economy', 'economy_daily', 'vehicle'].includes(draft.panel_key) && !data.fieldsReplace) {
+      if (['economy', 'economy_daily'].includes(draft.panel_key) && !data.fieldsReplace) {
         data.fields = [];
         data.fieldsReplace = true;
       }
@@ -808,6 +745,7 @@ async function handlePanelEditorModal(interaction, ctx) {
 
 module.exports = {
   applyPanelCustomization,
+  applyPanelButtonPosition,
   getPanelEditorConfig,
   ensurePanelHeader,
   removeStoredPanelHeader,

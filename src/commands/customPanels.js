@@ -29,12 +29,45 @@ const buttonStyles = {
   success: ButtonStyle.Success,
   danger: ButtonStyle.Danger,
 };
-const featureActions = new Set([
-  'wallet', 'work', 'bank', 'shop', 'games', 'leaderboard', 'transactions', 'daily',
-  'inventory', 'transfer', 'delivery', 'tickets', 'vehicle_register', 'vehicle_mine',
-  'atsv', 'driver_license',
-]);
+const featureActionGuide = [
+  {
+    name: 'Economy actions',
+    actions: [
+      ['wallet', 'Show your wallet privately.'],
+      ['work', 'Claim a reward with your enabled Town Job role.'],
+      ['bank', 'Open private deposit and withdrawal controls.'],
+      ['shop', 'Browse and buy available shop products.'],
+      ['games', 'Open the economy games menu.'],
+      ['leaderboard', 'Show the server economy leaderboard.'],
+      ['transactions', 'Show your transaction history.'],
+      ['daily', 'Claim your daily reward.'],
+      ['inventory', 'Show your purchased products.'],
+      ['transfer', 'Start a private player-to-player transfer.'],
+      ['delivery', 'Start a Delivery Rush game.'],
+      ['tickets', 'View and pay your citations privately.'],
+    ],
+  },
+  {
+    name: 'Vehicles and applications',
+    actions: [
+      ['vehicle_register', 'Open the vehicle registration form.'],
+      ['vehicle_mine', 'Show your registered vehicles privately.'],
+      ['atsv', 'Open the ATSV traffic test.'],
+      ['driver_license', 'Open the driver application form.'],
+    ],
+  },
+];
+const featureActions = new Set(featureActionGuide.flatMap(({ actions }) => actions.map(([value]) => value)));
 const navigablePanels = new Set(['economy', 'economy_daily', 'shop', 'townjobs', 'vehicle', 'atsv', 'driver_license']);
+const panelActionGuide = [
+  ['panel:economy', 'Open the Economy Panel.'],
+  ['panel:economy_daily', 'Open the daily Economy Panel.'],
+  ['panel:shop', 'Open the Economy Shop panel.'],
+  ['panel:townjobs', 'Open the Town Jobs panel.'],
+  ['panel:vehicle', 'Open the Vehicle Registration panel.'],
+  ['panel:atsv', 'Open the ATSV panel.'],
+  ['panel:driver_license', 'Open the Driver Application panel.'],
+];
 
 function makeId() {
   return randomUUID().replaceAll('-', '');
@@ -267,8 +300,39 @@ function panelControls(panelId) {
       new ButtonBuilder().setCustomId(`gv:custom_panel:dropdown:${panelId}`).setLabel('Edit Dropdown').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:versions:${panelId}`).setLabel('Versions / Rollback').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:archive:${panelId}`).setLabel('Archive').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId(`gv:custom_panel:guide:${panelId}`).setLabel('Action Guide').setStyle(ButtonStyle.Primary),
     ),
   ];
+}
+
+function buttonGuidePayload() {
+  const embed = makeEmbed(
+    config.EMBED_COLORS.management,
+    '🧭 Custom Panel Action Guide',
+    'Use the exact action token after the final `|` in each button or dropdown option. Configure the target panel or form first.',
+  );
+  embed.addFields(...featureActionGuide.map((group) => ({
+    name: group.name,
+    value: group.actions.map(([token, description]) => `\`${token}\` — ${description}`).join('\n'),
+  })));
+  embed.addFields(
+    {
+      name: 'Open a panel',
+      value: panelActionGuide.map(([token, description]) => `\`${token}\` — ${description}`).join('\n'),
+    },
+    {
+      name: 'Other actions',
+      value: [
+        '`form:<form-id>` — Open an enabled Universal Form.',
+        '`link:https://...` — Add a link button or dropdown option.',
+        '`role:<role-id>` — Assign an eligible server role.',
+        '`channel:<channel-id>` — Show a link to a server channel.',
+        '`dm:<message>` — Send the user a private message.',
+        '`reply:<message>` — Show a private reply.',
+      ].join('\n'),
+    },
+  );
+  return { embeds: [embed], ephemeral: true };
 }
 
 function customPanelDetailsPayload(db, panel, notice = '') {
@@ -347,7 +411,7 @@ function buttonListModal(db, panel) {
     .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons')
       .setLabel('Button format: label|emoji|style|action').setStyle(TextInputStyle.Paragraph)
       .setMaxLength(4000).setRequired(false).setValue(value)
-      .setPlaceholder('Wallet||secondary|wallet\nRules||secondary|link:https://example.com')));
+    .setPlaceholder('Wallet||secondary|wallet\nVehicles||secondary|vehicle_mine')));
 }
 
 function dropdownModal(db, panel) {
@@ -364,7 +428,7 @@ function dropdownModal(db, panel) {
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('options')
         .setLabel('Format: label|description|emoji|action').setStyle(TextInputStyle.Paragraph)
         .setMaxLength(4000).setRequired(false).setValue(value)
-        .setPlaceholder('Wallet|View your balance||wallet\nRules|Open community rules|📘|link:https://example.com/rules')),
+        .setPlaceholder('Wallet|View balance||wallet\nVehicles|My registrations||vehicle_mine')),
     );
 }
 
@@ -851,11 +915,12 @@ async function handleCustomPanelButton(interaction, ctx) {
     return interaction.update(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId),
       'Saved version restored to the draft. Publish / Update to apply it to the live panel.'));
   }
-  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|versions):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|versions|guide):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This custom panel control is not recognized.', ephemeral: true });
   const [, action, panelId] = match;
   const panel = panelById(ctx.db, panelId, interaction.guildId);
   if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+  if (action === 'guide') return interaction.reply(buttonGuidePayload());
   if (action === 'edit') return interaction.showModal(panelEditModal(panel));
   if (action === 'buttons') return interaction.showModal(buttonListModal(ctx.db, panel));
   if (action === 'dropdown') return interaction.showModal(dropdownModal(ctx.db, panel));
@@ -1059,21 +1124,34 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   const match = interaction.customId.match(/^gv:custom_panel:channel:([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
+  await interaction.deferUpdate();
+  const finish = (payload) => interaction.editReply(payload);
   const panel = panelById(ctx.db, match[1], interaction.guildId);
-  if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+  if (!panel) return finish({ content: 'This custom panel is not available.', embeds: [], components: [] });
   const channelId = interaction.values[0];
   const channel = await interaction.client.channels.fetch(channelId).catch((error) => {
     console.error(`Could not fetch custom panel destination ${channelId}:`, error.message);
     return null;
   });
-  if (!channel?.isTextBased() || !channel.send) return interaction.reply({ content: 'I could not access that text channel.', ephemeral: true });
-  const guildMember = interaction.guild?.members?.me;
-  if (!guildMember) return interaction.reply({ content: 'I could not verify the bot permissions in that server.', ephemeral: true });
+  if (!channel?.isTextBased() || !channel.send || channel.guildId !== interaction.guildId) {
+    return finish({ content: 'I could not access that text channel in this server.', embeds: [], components: [] });
+  }
+  let guildMember = interaction.guild?.members?.me;
+  if (!guildMember && interaction.guild?.members?.fetchMe) {
+    try {
+      guildMember = await interaction.guild.members.fetchMe();
+    } catch (error) {
+      console.error('Could not fetch the bot member to check custom panel permissions:', error.message);
+    }
+  }
+  if (!guildMember) {
+    return finish({ content: 'I could not verify the bot permissions in that server.', embeds: [], components: [] });
+  }
   const permissions = channel.permissionsFor(guildMember);
   if (!permissions?.has(PermissionFlagsBits.ViewChannel)
     || !permissions.has(PermissionFlagsBits.SendMessages)
     || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
-    return interaction.reply({ content: 'I need View Channel, Send Messages, and Embed Links permissions in that channel.', ephemeral: true });
+    return finish({ content: 'I need View Channel, Send Messages, and Embed Links permissions in that channel.', embeds: [], components: [] });
   }
   let oldMessage;
   let publicationNotice = '';
@@ -1087,7 +1165,7 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
         publicationNotice = ' The previous channel or message no longer exists, so a new one was posted.';
       } else {
         console.error(`Could not fetch previous custom panel message ${panel.message_id}:`, error.message);
-        return interaction.update({
+        return finish({
           content: 'I could not access the existing panel message, so I did not publish a second copy. Check the bot’s access to the previous channel and try again.',
           embeds: [],
           components: [],
@@ -1115,7 +1193,7 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   }
   ctx.db.prepare('UPDATE custom_panels SET channel_id = ?, message_id = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
     .run(channelId, published.id, new Date().toISOString(), panel.panel_id, interaction.guildId);
-  return interaction.update({
+  return finish({
     content: `Custom panel **${panel.name}** was ${panel.message_id && panel.channel_id === channelId ? 'updated' : 'published'} in <#${channelId}>.${publicationNotice}`,
     embeds: [],
     components: [],

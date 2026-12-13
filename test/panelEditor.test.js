@@ -130,7 +130,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
     fields: { getTextInputValue: (key) => key === 'image' ? 'https://example.com/gv-header.png' : 'Greenville economy banner' },
   }), { db: env.db });
   assert.equal(imagePreview.embeds[0].data.image.url, 'https://example.com/gv-header.png');
-  assert.match(imagePreview.embeds[1].data.title, /GV GR • Community Economy/);
+  assert.match(imagePreview.embeds[0].data.title, /GV GR • Community Economy/);
 
   const save = await handlePanelEditorButton(managerInteraction(env, {
     customId: imagePreview.components[1].components[0].data.custom_id,
@@ -205,6 +205,67 @@ test('built-in panel editor moves Economy buttons inside or outside its Componen
   const inside = await renderPanelPayload(env.db, 'economy', env.client);
   assert.equal(inside.components.length, 1);
   assert.equal(inside.components[0].toJSON().components.filter((component) => component.type === 1).length, 3);
+});
+
+test('staff duty panel defaults to in-panel controls', async (t) => {
+  const env = setup(t);
+  env.guild.members.cache = { filter: () => ({ size: 0 }) };
+  env.guild.members.fetch = async () => {};
+  const payload = await renderPanelPayload(env.db, 'staff', env.client);
+  assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+  assert.equal(payload.components.length, 1);
+  const rows = payload.components[0].components.filter((component) => component.data?.type === 1);
+  assert.ok(rows.some((row) => row.components.some((button) => button.data.custom_id === 'gv:ann:open')));
+  assert.ok(rows.some((row) => row.components.some((button) => button.data.custom_id === 'gv:center:checkin')));
+});
+
+test('panel editor button-position dropdown saves the selected layout', async (t) => {
+  const env = setup(t);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const selector = preview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:button_position:'));
+  assert.ok(selector);
+
+  const inside = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: selector.data.custom_id,
+    values: ['inside'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(inside.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:button_position:'))
+    .data.placeholder, /inside panel/i);
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: inside.components.flatMap((row) => row.components)
+      .find((component) => component.data.custom_id.startsWith('gv:panel_editor:save:')).data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.equal(getPanelEditorConfig(env.db, 'economy').buttonPosition, 'inside');
+
+  const nextPreview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const outsideSelector = nextPreview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:button_position:'));
+  const outside = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: outsideSelector.data.custom_id,
+    values: ['outside'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(outside.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:button_position:'))
+    .data.placeholder, /outside panel/i);
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: outside.components.flatMap((row) => row.components)
+      .find((component) => component.data.custom_id.startsWith('gv:panel_editor:save:')).data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.equal(getPanelEditorConfig(env.db, 'economy').buttonPosition, 'outside');
 });
 
 test('panel editor clears inherited author text when the saved override is blank', (t) => {

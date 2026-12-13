@@ -63,6 +63,8 @@ function managerInteraction(customId, db, client) {
     client,
     values: [newChannelId],
     update: async (payload) => payload,
+    deferUpdate: async () => {},
+    editReply: async (payload) => payload,
     reply: async (payload) => payload,
   };
 }
@@ -89,6 +91,17 @@ test('management can create and edit a custom panel and save validated buttons',
   const panel = db.prepare('SELECT * FROM custom_panels WHERE guild_id = ?').get(guildId);
   assert.equal(panel.name, 'Community panel');
   assert.equal(panel.title, '');
+  const controls = await handleCustomPanelSelect({
+    ...managerInteraction('gv:custom_panel:select', db, client),
+    values: [panel.panel_id],
+  }, { db });
+  assert.ok(controls.components.flatMap((row) => row.components)
+    .some((button) => button.data.custom_id === `gv:custom_panel:guide:${panel.panel_id}`));
+  const guide = await handleCustomPanelButton(managerInteraction(`gv:custom_panel:guide:${panel.panel_id}`, db, client), { db });
+  const guideText = JSON.stringify(guide.embeds[0].toJSON());
+  for (const action of ['wallet', 'work', 'vehicle_register', 'vehicle_mine', 'atsv', 'driver_license', 'panel:economy', 'form:<form-id>']) {
+    assert.ok(guideText.includes(action), `Action guide is missing ${action}`);
+  }
 
   const edit = managerInteraction(`gv:custom_panel:edit:${panel.panel_id}`, db, client);
   edit.showModal = async (modal) => modal;
@@ -208,9 +221,12 @@ test('custom panel dropdowns publish supported actions and return custom replies
   open.showModal = async (modal) => modal;
   const modal = await handleCustomPanelButton(open, { db });
   assert.equal(modal.data.custom_id, `gv:custom_panel:modal:dropdown:${panelId}`);
+  assert.doesNotThrow(() => modal.toJSON());
   await handleCustomPanelModal({
     ...managerInteraction(`gv:custom_panel:modal:dropdown:${panelId}`, db, {}),
-    fields: { getTextInputValue: (key) => key === 'placeholder' ? 'Choose a tool' : 'Private reply|Only you can see this||reply:Your application is ready.' },
+    fields: { getTextInputValue: (key) => key === 'placeholder'
+      ? 'Choose a tool'
+      : 'Private reply|Only you can see this||reply:Your application is ready.\nWallet|View your balance||wallet' },
   }, { db });
 
   const saved = db.prepare('SELECT * FROM custom_panel_dropdowns WHERE panel_id = ?').get(panelId);
@@ -219,7 +235,9 @@ test('custom panel dropdowns publish supported actions and return custom replies
   const preview = panelPreviewPayload(db, panel);
   const menu = preview.components.find((row) => row.components[0].data.custom_id === `gv:custom_panel:menu:${panelId}`);
   assert.ok(menu);
+  assert.doesNotThrow(() => menu.toJSON());
   assert.equal(menu.components[0].options[0].data.label, 'Private reply');
+  assert.equal(menu.components[0].options[1].data.label, 'Wallet');
 
   let response;
   await handleCustomPanelSelect({
@@ -229,6 +247,14 @@ test('custom panel dropdowns publish supported actions and return custom replies
   }, { db });
   assert.equal(response.ephemeral, true);
   assert.equal(response.content, 'Your application is ready.');
+
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:menu:${panelId}`, db, {}),
+    values: [menu.components[0].options[1].data.value],
+    reply: async (payload) => { response = payload; return payload; },
+  }, { db });
+  assert.equal(response.ephemeral, true);
+  assert.match(response.embeds[0].data.title, /Wallet/i);
 });
 
 test('custom panels can place buttons inside or outside a container and toggle a divider', async (t) => {
@@ -380,6 +406,7 @@ test('custom panel preview renders without an optional footer and publishes one 
   };
   const oldChannel = {
     id: oldChannelId,
+    guildId,
     isTextBased: () => true,
     send: async () => { throw new Error('Republishing must not send a duplicate.'); },
     permissionsFor: () => ({ has: () => true }),
@@ -387,6 +414,7 @@ test('custom panel preview renders without an optional footer and publishes one 
   };
   const newChannel = {
     id: newChannelId,
+    guildId,
     isTextBased: () => true,
     send: async (payload) => { sent += 1; return { id: 'new-message', ...payload }; },
     permissionsFor: () => ({ has: () => true }),
@@ -399,6 +427,8 @@ test('custom panel preview renders without an optional footer and publishes one 
     ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
     values: [oldChannelId],
   };
+  sameChannel.guild.members.me = null;
+  sameChannel.guild.members.fetchMe = async () => ({ id: 'bot-id' });
   await handleCustomPanelChannelSelect(sameChannel, { db });
   assert.equal(edited, 1);
   assert.equal(sent, 0);

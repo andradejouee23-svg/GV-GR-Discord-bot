@@ -28,6 +28,7 @@ const {
   sendToChannel,
   unixTime,
 } = require('../utils/discord');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const {
   createCheckoutReply,
   createPermanentLeaderboardEmbed,
@@ -38,7 +39,7 @@ const {
 } = require('../utils/staffCenter');
 
 function isOwner(member, guild, db) {
-  return member?.id === guild.ownerId || hasRoleGroup(member, db, 'owners');
+  return member?.id === guild?.ownerId || hasRoleGroup(member, db, 'owners');
 }
 
 function isManagement(member, guild, db) {
@@ -84,7 +85,8 @@ async function handleStaffCenterCommand(interaction, ctx) {
     const status = currentStatus(ctx.db, interaction.user.id);
     const embed = createStaffStatsEmbed(ctx.db, interaction.user.id, interaction.user.username)
       .setFooter({ text: `Staff status: ${status.status}` });
-    return interaction.reply({ embeds: [embed], components: createStaffCenterComponents(), ephemeral: true });
+    const payload = applyPanelButtonPosition({ embeds: [embed], components: createStaffCenterComponents() }, 'inside');
+    return interaction.reply({ ...payload, ephemeral: true });
   }
 
   if (interaction.commandName === 'management-dashboard') {

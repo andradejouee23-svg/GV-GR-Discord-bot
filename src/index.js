@@ -29,7 +29,7 @@ const {
   handleTownJobsManagementModal,
   handleTownJobsManagementSelect,
 } = require('./commands/townJobs');
-const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleTransferUserSelect, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
+const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleShopPurchaseRoleSelect, handleTransferUserSelect, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
 const { handlePanelEditorButton, handlePanelEditorChannelSelect, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
 const {
   handleCustomPanelButton,
@@ -127,13 +127,15 @@ if (requireSetup()) {
   completePastEvents();
   const eventStatusTimer = setInterval(completePastEvents, 60_000);
   eventStatusTimer.unref();
+  const intents = [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildPresences,
+    GatewayIntentBits.GuildMessages,
+  ];
+  if (process.env.ENABLE_MESSAGE_CONTENT_INTENT === 'true') intents.push(GatewayIntentBits.MessageContent);
   const client = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMembers,
-      GatewayIntentBits.GuildPresences,
-      GatewayIntentBits.GuildMessages,
-    ],
+    intents,
     partials: [Partials.Message],
   });
   const context = { client, db, config };
@@ -156,7 +158,10 @@ if (requireSetup()) {
   }
 
   client.once(Events.ClientReady, async (readyClient) => {
-    console.log(`${config.BOT_NAME} connected as ${readyClient.user.tag}.`);
+    console.log(`${config.BOT_NAME} connected as ${readyClient.user.tag} (${readyClient.user.id}).`);
+    if (!readyClient.guilds.cache.has(config.SERVER_ID)) {
+      console.warn(`The bot is not currently a member of configured server ${config.SERVER_ID}. Slash commands can still register while the bot user is absent.`);
+    }
     await runStaffTasks();
     staffTaskTimer = setInterval(runStaffTasks, 15 * 60 * 1000);
     staffTaskTimer.unref();
@@ -231,6 +236,9 @@ if (requireSetup()) {
       }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:economy:staff:')) {
         return handleEconomyManagementSelect(interaction, context);
+      }
+      if (interaction.isRoleSelectMenu() && interaction.customId.startsWith('gv:economy:purchase:role:')) {
+        return handleShopPurchaseRoleSelect(interaction, context);
       }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:forms:')) {
         return handleFormsSelect(interaction, context);
@@ -330,6 +338,12 @@ if (requireSetup()) {
 
   client.on(Events.Error, (error) => console.error('Discord client error:', error));
   client.on(Events.Warn, (message) => console.warn('Discord.js warning:', message));
+  client.on(Events.GuildCreate, (guild) => {
+    console.info(`Bot joined server "${guild.name}" (${guild.id}).`);
+  });
+  client.on(Events.GuildDelete, (guild) => {
+    console.warn(`Bot lost access to server "${guild.name}" (${guild.id}). Check that server's Audit Log for a removal event.`);
+  });
   process.on('SIGINT', closeBot);
   process.on('SIGTERM', closeBot);
   process.on('uncaughtException', (error) => {

@@ -8,8 +8,10 @@ const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
 const { createPanelComponents } = require('../src/commands/clock');
 const { handleOperationsCommand } = require('../src/commands/operations');
+const { getConfigValue, setConfigValue } = require('../src/utils/discord');
 const {
   buildAnnouncementComponents,
+  buildAnnouncementEmbed,
   claimPublishedReward,
   createDraft,
   handleAnnouncementManagerInteraction,
@@ -144,11 +146,92 @@ test('all templates load and draft validation rejects unsafe URLs and invalid co
     fields,
     reply: async (payload) => { editedReply = payload; return payload; },
   }, { db });
+
   const edited = JSON.parse(db.prepare('SELECT data_json FROM announcement_drafts WHERE id = ?').get(draftId).data_json);
   assert.equal(edited.title, 'Edited title');
   assert.equal(edited.imageUrl, 'https://example.com/header.png');
   assert.equal(edited.color, '#12AB34');
   assert.ok(editedReply.components);
+});
+
+test('Session Started template uses configured Quick Start defaults', (t) => {
+  const db = createTestDatabase(t);
+  for (const [key, value] of [
+    ['SESSION_QUICK_START_NAME', 'Community Session'],
+    ['SESSION_QUICK_START_DESCRIPTION', 'Tonight is a special event.'],
+    ['SESSION_QUICK_START_IMAGE_URL', 'https://example.com/session.png'],
+    ['SESSION_QUICK_START_COLOR', '#123456'],
+    ['SESSION_QUICK_START_FOOTER', 'Join the community session'],
+    ['SESSION_QUICK_START_BUTTON_LABEL', 'Join Greenville'],
+    ['SESSION_QUICK_START_BUTTON_EMOJI', '🎮'],
+    ['SESSION_QUICK_START_BUTTON_URL', 'https://example.com/game'],
+    ['SESSION_QUICK_START_BUTTON_URL_LABEL', 'Open the game'],
+    ['SESSION_QUICK_START_BUTTON_URL_EMOJI', '🚗'],
+    ['SESSION_QUICK_START_REWARD_AMOUNT', 250],
+  ]) setConfigValue(db, key, value);
+
+  const data = templateData('session_started', { hostId, sections: [] }, { db });
+  assert.equal(data.title, 'Community Session');
+  assert.equal(data.description, 'Tonight is a special event.');
+  assert.equal(data.imageUrl, 'https://example.com/session.png');
+  assert.equal(data.color, '#123456');
+  assert.equal(data.destinationChannelId, config.SESSION_CHANNEL_ID);
+  assert.equal(data.sessionRewardAmount, 250);
+  const embed = buildAnnouncementEmbed(data, { guildId: config.SERVER_ID, sessionId: 7 });
+  assert.equal(embed.data.footer.text, 'Join the community session');
+  assert.equal(embed.data.image.url, 'https://example.com/session.png');
+  const buttons = buildAnnouncementComponents(data, 'a'.repeat(32), config.SERVER_ID, { sessionId: 7 })[0].components;
+  assert.deepEqual(buttons.map((button) => button.data.label), ['Join Greenville', 'Open the game', 'Claim $250']);
+  assert.equal(buttons[2].data.custom_id, 'gv:session_reward:7');
+});
+
+test('Session Started announcement editor saves its current content as future defaults', async (t) => {
+  const db = createTestDatabase(t);
+  const draftId = createDraft(db, managerId, hostId);
+  const guild = createGuild();
+  const editor = await handleAnnouncementManagerInteraction({
+    ...openInteraction(guild),
+    customId: `gv:ann:template:${draftId}`,
+    values: ['session_started'],
+    message: {},
+    isButton: () => false,
+    isModalSubmit: () => false,
+    update: async (payload) => payload,
+  }, { db });
+  assert.ok(editor.components[1].components.some((button) => button.data.label === 'Save as Default'));
+  const data = {
+    ...templateData('session_started', { hostId, sections: [] }, { db }),
+    title: 'Saved Community Session',
+    description: 'A new default session announcement.',
+    imageUrl: 'https://example.com/default-session.png',
+    color: '#12AB34',
+    sessionFooter: 'See you in Greenville.',
+    sessionJoinButtonLabel: 'Join GV GR',
+    sessionJoinButtonEmoji: '🎙️',
+    sessionRewardAmount: 300,
+    buttons: [{ type: 'link', label: 'Launch Server', emoji: '🎮', target: 'https://example.com/game', optional: true }],
+  };
+  db.prepare('UPDATE announcement_drafts SET data_json = ? WHERE id = ?').run(JSON.stringify(data), draftId);
+  const saved = await handleAnnouncementManagerInteraction({
+    ...openInteraction(guild),
+    customId: `gv:ann:save_defaults:${draftId}`,
+    message: {},
+    isButton: () => true,
+    update: async (payload) => payload,
+  }, { db });
+
+  assert.match(saved.content, /defaults saved/i);
+  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_NAME'), 'Saved Community Session');
+  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION'), 'A new default session announcement.');
+  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_IMAGE_URL'), 'https://example.com/default-session.png');
+  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_COLOR'), '#12AB34');
+  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_FOOTER'), 'See you in Greenville.');
+  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL'), 'Join GV GR');
+  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL'), 'https://example.com/game');
+  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT'), 300);
+  const nextDraft = templateData('session_started', { hostId, sections: [] }, { db });
+  assert.equal(nextDraft.title, 'Saved Community Session');
+  assert.equal(nextDraft.description, 'A new default session announcement.');
 });
 
 test('publish requires confirmation, authorizes managers, and prevents duplicate sends', async (t) => {

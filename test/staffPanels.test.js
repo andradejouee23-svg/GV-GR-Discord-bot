@@ -10,6 +10,7 @@ const { canRefreshStaffPanel } = require('../src/commands/clock');
 const { isManagement, isOwner, isStaff } = require('../src/commands/staffCenter');
 const { handleManagementButton, handleOwnerButton } = require('../src/commands/staffManagement');
 const { handleStaffCenterCommand } = require('../src/commands/staffCenter');
+const { ensureManagement, handleStaffCommand } = require('../src/commands/staff');
 const { handleButton } = require('../src/buttons');
 const { logMessageDeletion } = require('../src/events/messageDelete');
 const {
@@ -47,6 +48,55 @@ test('staff, management, and Owner access remain distinct', (t) => {
   assert.equal(canRefreshStaffPanel(configuredOwner, guild, db), true);
   assert.equal(canRefreshStaffPanel(regularStaff, guild, db), false);
   assert.equal(canRefreshStaffPanel(manager, guild, db), true);
+});
+
+test('management command authorization uses roles on the interaction when member fetch fails', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-management-auth-'));
+  const db = createDatabase(path.join(directory, 'test.sqlite'));
+  t.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const roleId = '1556064708795306157';
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('role_management', JSON.stringify([roleId]));
+  const interaction = {
+    guild: null,
+    member: { roles: [roleId] },
+    user: { id: 'manager-user' },
+    reply: async (payload) => payload,
+  };
+
+  const authorized = await ensureManagement(interaction, db);
+  assert.equal(authorized.id, interaction.user.id);
+  assert.deepEqual(authorized.roles, [roleId]);
+});
+
+test('staffconfig role changes audit using guildId when the guild is not cached', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-staffconfig-guild-'));
+  const db = createDatabase(path.join(directory, 'test.sqlite'));
+  t.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const ownerRoleId = '1556064273472421888';
+  let response;
+  const interaction = {
+    guild: null,
+    guildId: config.SERVER_ID,
+    member: { roles: [ownerRoleId] },
+    user: { id: 'configured-owner' },
+    commandName: 'staffconfig',
+    options: {
+      getSubcommand: () => 'role',
+      getString: (name) => ({ group: 'management', action: 'add' })[name],
+      getRole: () => ({ id: '1666064708795306158', name: 'Management' }),
+    },
+    reply: async (payload) => { response = payload; return payload; },
+  };
+
+  await handleStaffCommand(interaction, { db, config });
+  assert.match(response.content, /Added <@&1666064708795306158> to the \*\*management\*\*/);
+  assert.equal(db.prepare("SELECT target_id FROM staff_audit_logs WHERE action = 'permission_change'").get().target_id, config.SERVER_ID);
 });
 
 test('blacklist commands are retired while existing blacklist records and appeals remain stored', (t) => {
@@ -249,7 +299,7 @@ test('management and Owner dashboard buttons work; Owner toggles user-only delet
     guild: {},
     author: { id: 'message-author', username: 'Player', bot: false },
     channelId: '123456789012345678',
-    content: 'message contents are not logged',
+    content: 'message contents appear here',
   };
   const sent = [];
   const client = {
@@ -270,7 +320,8 @@ test('management and Owner dashboard buttons work; Owner toggles user-only delet
   await logMessageDeletion(deletedMessage, client, db);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM moderation_logs WHERE action = 'message_delete'").get().count, 1);
   assert.equal(sent.length, 1);
-  assert.match(sent[0].embeds[0].data.description, /\*\*User:\*\* <@message-author>/);
-  assert.doesNotMatch(JSON.stringify(sent[0]), /message contents are not logged/);
+  assert.equal(sent[0].embeds[0].data.title, '🗑️ Deleted Message');
+  assert.equal(sent[0].embeds[0].data.description, 'message contents appear here');
+  assert.deepEqual(sent[0].embeds[0].data.fields ?? [], []);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_audit_logs WHERE action = 'message_delete_logging_toggle'").get().count, 2);
 });

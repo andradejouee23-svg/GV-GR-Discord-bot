@@ -269,6 +269,167 @@ function resolveChickenAction(db, userId, gameId, action, now = new Date(), roll
   })();
 }
 
+function playRiskRoll(db, userId, bet, risk = 'balanced', now = new Date(), roll = () => randomInt(100)) {
+  const risks = {
+    steady: { chance: 65, multiplier: 1.5 },
+    balanced: { chance: 40, multiplier: 2.4 },
+    bold: { chance: 20, multiplier: 4.7 },
+  };
+  const selectedRisk = risks[risk];
+  if (!selectedRisk) throw new Error('Choose steady, balanced, or bold risk.');
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Game start time is invalid.');
+  const outcome = roll();
+  if (!Number.isInteger(outcome) || outcome < 0 || outcome > 99) throw new Error('Risk Roll outcome is invalid.');
+  const won = outcome < selectedRisk.chance;
+  const state = { risk, chance: selectedRisk.chance, multiplier: selectedRisk.multiplier, outcome };
+  try {
+    const game = beginGame(db, userId, 'risk_roll', bet, state, nowDate);
+    if (!game.started) return game;
+    return db.transaction(() => {
+      const row = db.prepare('SELECT * FROM economy_games WHERE game_id = ?').get(game.gameId);
+      return { ...game, ...settleGame(db, row, won ? 'won' : 'lost', won ? Math.floor(bet * selectedRisk.multiplier) : 0, state, nowDate.toISOString()) };
+    })();
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') return { started: false, reason: 'active' };
+    throw error;
+  }
+}
+
+function startMinesGame(db, userId, bet, mineCount = 3, now = new Date(), pickCell = (max) => randomInt(max)) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Game start time is invalid.');
+  if (!Number.isSafeInteger(mineCount) || mineCount < 1 || mineCount > 15) {
+    throw new Error('Choose between 1 and 15 mines.');
+  }
+  const cells = Array.from({ length: 16 }, (_, index) => index);
+  for (let index = 0; index < mineCount; index += 1) {
+    const offset = pickCell(cells.length - index);
+    if (!Number.isInteger(offset) || offset < 0 || offset >= cells.length - index) {
+      throw new Error('Mines board generator returned an invalid cell.');
+    }
+    const swapIndex = index + offset;
+    [cells[index], cells[swapIndex]] = [cells[swapIndex], cells[index]];
+  }
+  const state = {
+    mineCount,
+    mines: cells.slice(0, mineCount).sort((a, b) => a - b),
+    revealed: [],
+    multiplier: 1,
+  };
+  try {
+    return beginGame(db, userId, 'mines', bet, state, nowDate);
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') return { started: false, reason: 'active' };
+    throw error;
+  }
+}
+
+function minesMultiplier(mineCount, safeTiles) {
+  if (!Number.isSafeInteger(mineCount) || mineCount < 1 || mineCount > 15
+    || !Number.isSafeInteger(safeTiles) || safeTiles < 0 || safeTiles > 16 - mineCount) {
+    throw new Error('Mines payout calculation is invalid.');
+  }
+  let multiplier = 1;
+  for (let index = 0; index < safeTiles; index += 1) {
+    multiplier *= (16 - index) / (16 - mineCount - index);
+  }
+  return Number((multiplier * 0.97).toFixed(4));
+}
+
+function resolveMinesAction(db, userId, gameId, action, cell = null, now = new Date()) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Game action time is invalid.');
+  const nowIso = nowDate.toISOString();
+  return db.transaction(() => {
+    const game = db.prepare('SELECT * FROM economy_games WHERE game_id = ?').get(gameId);
+    if (!game) return { completed: false, reason: 'missing' };
+    if (game.user_id !== userId) return { completed: false, reason: 'owner' };
+    if (game.game_type !== 'mines') return { completed: false, reason: 'type' };
+    if (game.status !== 'active') return { completed: false, reason: 'resolved' };
+    if (game.expires_at <= nowIso) {
+      db.prepare("UPDATE economy_games SET status = 'expired', resolved_at = ? WHERE game_id = ? AND status = 'active'").run(nowIso, gameId);
+      return { completed: false, reason: 'expired' };
+    }
+    const state = JSON.parse(game.state_json);
+    if (action === 'cashout') {
+      if (state.revealed.length < 1) return { completed: false, reason: 'no-tiles' };
+      return settleGame(db, game, 'won', Math.floor(game.bet * state.multiplier), state, nowIso);
+    }
+    if (action !== 'reveal') return { completed: false, reason: 'action' };
+    if (!Number.isSafeInteger(cell) || cell < 0 || cell > 15) return { completed: false, reason: 'cell' };
+    if (state.revealed.includes(cell)) return { completed: false, reason: 'selected' };
+    if (state.mines.includes(cell)) {
+      const finalState = { ...state, hit: cell };
+      return settleGame(db, game, 'lost', 0, finalState, nowIso);
+    }
+    state.revealed.push(cell);
+    state.multiplier = minesMultiplier(state.mineCount, state.revealed.length);
+    if (state.revealed.length === 16 - state.mineCount) {
+      return settleGame(db, game, 'won', Math.floor(game.bet * state.multiplier), state, nowIso);
+    }
+    db.prepare("UPDATE economy_games SET state_json = ? WHERE game_id = ? AND status = 'active'").run(JSON.stringify(state), gameId);
+    return { completed: false, active: true, state, bet: game.bet };
+  })();
+}
+
+function startLuckyDraw(db, userId, bet, now = new Date(), pickCell = (max) => randomInt(max)) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Game start time is invalid.');
+  const hazardCell = pickCell(6);
+  if (!Number.isSafeInteger(hazardCell) || hazardCell < 0 || hazardCell > 5) {
+    throw new Error('Lucky Draw board generator returned an invalid cell.');
+  }
+  try {
+    return beginGame(db, userId, 'lucky_draw', bet, { hazardCell, revealed: [], multiplier: 1 }, nowDate);
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') return { started: false, reason: 'active' };
+    throw error;
+  }
+}
+
+function luckyDrawMultiplier(safePicks) {
+  if (!Number.isSafeInteger(safePicks) || safePicks < 0 || safePicks > 5) {
+    throw new Error('Lucky Draw payout calculation is invalid.');
+  }
+  return safePicks === 0 ? 1 : Number((6 / (6 - safePicks) * 0.97).toFixed(4));
+}
+
+function resolveLuckyDrawAction(db, userId, gameId, action, cell = null, now = new Date()) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Game action time is invalid.');
+  const nowIso = nowDate.toISOString();
+  return db.transaction(() => {
+    const game = db.prepare('SELECT * FROM economy_games WHERE game_id = ?').get(gameId);
+    if (!game) return { completed: false, reason: 'missing' };
+    if (game.user_id !== userId) return { completed: false, reason: 'owner' };
+    if (game.game_type !== 'lucky_draw') return { completed: false, reason: 'type' };
+    if (game.status !== 'active') return { completed: false, reason: 'resolved' };
+    if (game.expires_at <= nowIso) {
+      db.prepare("UPDATE economy_games SET status = 'expired', resolved_at = ? WHERE game_id = ? AND status = 'active'").run(nowIso, gameId);
+      return { completed: false, reason: 'expired' };
+    }
+    const state = JSON.parse(game.state_json);
+    if (action === 'cashout') {
+      if (state.revealed.length < 1) return { completed: false, reason: 'no-tiles' };
+      return settleGame(db, game, 'won', Math.floor(game.bet * state.multiplier), state, nowIso);
+    }
+    if (action !== 'reveal') return { completed: false, reason: 'action' };
+    if (!Number.isSafeInteger(cell) || cell < 0 || cell > 5) return { completed: false, reason: 'cell' };
+    if (state.revealed.includes(cell)) return { completed: false, reason: 'selected' };
+    if (state.hazardCell === cell) {
+      return settleGame(db, game, 'lost', 0, { ...state, hit: cell }, nowIso);
+    }
+    state.revealed.push(cell);
+    state.multiplier = luckyDrawMultiplier(state.revealed.length);
+    if (state.revealed.length === 5) {
+      return settleGame(db, game, 'won', Math.floor(game.bet * state.multiplier), state, nowIso);
+    }
+    db.prepare("UPDATE economy_games SET state_json = ? WHERE game_id = ? AND status = 'active'").run(JSON.stringify(state), gameId);
+    return { completed: false, active: true, state, bet: game.bet };
+  })();
+}
+
 module.exports = {
   beginBlackjack,
   cardLabel,
@@ -276,9 +437,16 @@ module.exports = {
   playDiceDuel,
   playCoinFlip,
   playRoulette,
+  playRiskRoll,
   playScratchCard,
   playSlots,
   resolveBlackjackAction,
   resolveChickenAction,
+  resolveMinesAction,
+  resolveLuckyDrawAction,
+  minesMultiplier,
+  luckyDrawMultiplier,
+  startLuckyDraw,
+  startMinesGame,
   startChickenRoad,
 };

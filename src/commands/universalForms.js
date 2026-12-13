@@ -194,22 +194,21 @@ function setFormEnabled(db, formId, enabled) {
   if (enabled && form.workflow_type !== 'standard') {
     const assessmentQuestions = questions.filter((question) => question.correct_option !== null);
     if (!form.destination_channel_id) return { error: 'Configure a private review channel before enabling this assessment.' };
-    if (assessmentQuestions.length !== 10 || assessmentQuestions.some((question) =>
+    if (assessmentQuestions.length !== 10
+      || (form.workflow_type === 'atsv' && questions.length !== 10)
+      || assessmentQuestions.some((question) =>
       question.answer_type !== 'choice'
       || !Number.isSafeInteger(question.correct_option)
       || question.correct_option < 0
       || question.correct_option >= question.options.length
       || !question.required)) {
-      return { error: 'Assessments need exactly 10 required multiple-choice questions with valid correct answers.' };
+      return { error: 'Assessments need exactly 10 required multiple-choice questions with valid correct answers and no extra questions.' };
     }
     if (form.workflow_type === 'driver_license'
       && (questions.length !== 12
         || questions[0].answer_type !== 'short' || !questions[0].required
         || questions[1].answer_type !== 'short' || !questions[1].required)) {
       return { error: 'The driver application must include required Roblox and Discord username questions before its 10 scored questions.' };
-    }
-    if (form.workflow_type === 'atsv' && questions.length !== 10) {
-      return { error: 'The ATSV test must contain exactly 10 scored questions.' };
     }
   }
   const changed = db.prepare(`
@@ -272,7 +271,9 @@ function linkFormToButton(db, guildId, componentId, formId, actorId) {
   }
   const form = db.prepare('SELECT enabled FROM universal_forms WHERE form_id = ? AND guild_id = ? AND deleted_at IS NULL')
     .get(formId, guildId);
-  if (!form?.enabled || questionRows(db, formId).length === 0) return { error: 'Enable a form with at least one question before linking it.' };
+  if (!form) return { error: 'This form no longer exists in this server.' };
+  if (questionRows(db, formId).length === 0) return { error: 'Add at least one question before linking this form.' };
+  if (!form.enabled) return { error: 'Enable this form before linking it to a button.' };
   db.prepare(`
     INSERT INTO universal_form_button_links (guild_id, component_id, form_id, created_by, created_at)
     VALUES (?, ?, ?, ?, ?)
@@ -284,7 +285,7 @@ function linkFormToButton(db, guildId, componentId, formId, actorId) {
 
 function formDashboardPayload(db, guildId) {
   const forms = db.prepare(`
-    SELECT f.form_id, f.name, f.enabled, COUNT(q.question_id) AS question_count,
+    SELECT f.form_id, f.name, f.enabled, f.workflow_type, COUNT(q.question_id) AS question_count,
       (SELECT COUNT(*) FROM universal_form_submissions s WHERE s.form_id = f.form_id) AS submission_count
     FROM universal_forms f LEFT JOIN universal_form_questions q ON q.form_id = f.form_id
     WHERE f.guild_id = ? AND f.deleted_at IS NULL
@@ -293,9 +294,21 @@ function formDashboardPayload(db, guildId) {
   const description = forms.length
     ? forms.map((form) => `${form.enabled ? '🟢' : '⚪'} **${form.name}** • ${form.question_count} questions • ${form.submission_count} submissions`).join('\n')
     : 'No universal forms yet. Create a form to define reusable questions and connect it to a Discord button.';
+  const driverLicenseForm = db.prepare(`
+    SELECT form_id FROM universal_forms
+    WHERE guild_id = ? AND workflow_type = 'driver_license' AND deleted_at IS NULL
+    ORDER BY updated_at DESC LIMIT 1
+  `).get(guildId);
   const components = [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('mgmt:uf:create').setLabel('Create Form').setEmoji('➕').setStyle(ButtonStyle.Success),
   )];
+  if (driverLicenseForm) {
+    components[0].addComponents(new ButtonBuilder()
+      .setCustomId('mgmt:uf:official:driver_license')
+      .setLabel('Driver License Test Center')
+      .setEmoji('🪪')
+      .setStyle(ButtonStyle.Primary));
+  }
   if (forms.length) {
     components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId('mgmt:uf:select')
@@ -321,8 +334,13 @@ function formDetailsPayload(db, formId, notice = '') {
   const questionSummary = questions.length
     ? questions.map((question, index) => `${index + 1}. ${question.required ? '🔒' : '▫️'} **${question.label}** · ${question.answer_type.replace('_', ' ')}`).join('\n')
     : 'No questions yet.';
+  const workflowGuidance = form.workflow_type === 'atsv'
+    ? 'Official ATSV assessment • requires a private review channel and exactly 10 required scored multiple-choice questions.'
+    : form.workflow_type === 'driver_license'
+      ? 'Official Driver License Test Center • requires a private review channel, 2 required short-answer identity questions, and exactly 10 required scored multiple-choice questions.'
+      : 'Standard form • add at least one question before enabling.';
   const embed = makeEmbed(config.EMBED_COLORS.info, `📝 ${form.name}`,
-    `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}`);
+    `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Workflow:** ${workflowGuidance}\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}`);
   const buttons = [
     new ButtonBuilder().setCustomId(`mgmt:uf:add:${formId}`).setLabel('Add Question').setEmoji('➕').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`mgmt:uf:configure:${formId}`).setLabel('Form Settings').setEmoji('⚙️').setStyle(ButtonStyle.Secondary),
@@ -359,6 +377,15 @@ function formDetailsPayload(db, formId, notice = '') {
 
 function knownFormButtonOptions(db, guildId) {
   const options = new Map();
+  const builtInButtons = [
+    ['gv:vehicle:register', 'Vehicle: Register Vehicle'],
+    ['gv:vehicle:mine', 'Vehicle: My Registered Vehicles'],
+    ['gv:application:atsv', 'Applications: ATSV Traffic Test'],
+    ['gv:application:driver_license', 'Applications: Driver Application'],
+  ];
+  for (const [componentId, label] of builtInButtons) {
+    options.set(componentId, label);
+  }
   const townJobOptions = getConfigValue(db, 'TOWN_JOBS_ROLE_OPTIONS');
   if (Array.isArray(townJobOptions)) {
     for (const job of townJobOptions) {
@@ -395,7 +422,7 @@ function formLinkPickerPayload(db, guildId, formId) {
     components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId(`mgmt:uf:link_select:${formId}`)
       .setPlaceholder('Choose a known panel button')
-      .addOptions(options.map(({ value, label }) => ({ label, value })))));
+      .addOptions(options.map(({ value, label }) => ({ label, value, description: value.slice(0, 100) })))));
   }
   components.push(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`mgmt:uf:link_manual:${formId}`).setLabel('Enter Component ID').setStyle(ButtonStyle.Secondary),
@@ -403,9 +430,11 @@ function formLinkPickerPayload(db, guildId, formId) {
   ));
   return {
     embeds: [makeEmbed(config.EMBED_COLORS.management, '🔗 Link a Form to a Button',
-      options.length
-      ? 'Select a Town Jobs or Custom Panel button, or enter another supported component’s exact custom ID.'
-      : 'No known Town Jobs or Custom Panel buttons are available yet. You can still enter any supported component’s exact custom ID.')],
+      `${options.length
+        ? 'Select a known panel button or enter another supported component’s exact custom ID.'
+        : 'No known panel buttons are available yet. You can still enter a supported component’s exact custom ID.'}\n\n**Component ID list:**\n${
+        options.length ? options.map(({ value }) => `\`${value}\``).join('\n') : 'No known IDs are available.'
+      }`)],
     components,
   };
 }
@@ -1016,6 +1045,17 @@ async function handleUniversalFormsButton(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (interaction.customId === 'mgmt:uf:dashboard') return interaction.update(formDashboardPayload(ctx.db, interaction.guildId));
   if (interaction.customId === 'mgmt:uf:create') return interaction.showModal(formCreateModal());
+  if (interaction.customId === 'mgmt:uf:official:driver_license') {
+    const form = ctx.db.prepare(`
+      SELECT form_id FROM universal_forms
+      WHERE guild_id = ? AND workflow_type = 'driver_license' AND deleted_at IS NULL
+      ORDER BY updated_at DESC LIMIT 1
+    `).get(interaction.guildId);
+    if (!form) {
+      return interaction.reply({ content: 'The official Driver License Test Center form is unavailable. Reinitialize the built-in form before configuring it.', ephemeral: true });
+    }
+    return interaction.update(formDetailsPayload(ctx.db, form.form_id, 'Official Driver License Test Center workflow selected. Configure the private review channel, then enable and link this form.'));
+  }
   const match = interaction.customId.match(/^mgmt:uf:(add|configure|link|link_manual|toggle|duplicate|archive|submissions|open|preview):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This form control is not recognized.', ephemeral: true });
   const [, action, formId] = match;
@@ -1206,6 +1246,7 @@ module.exports = {
   duplicateForm,
   formDashboardPayload,
   formDetailsPayload,
+  formLinkPickerPayload,
   formPreviewPayload,
   handleFormReviewButton,
   handleFormReviewModal,
@@ -1216,6 +1257,7 @@ module.exports = {
   handleUniversalFormsModal,
   handleUniversalFormsSelect,
   linkFormToButton,
+  knownFormButtonOptions,
   questionRows,
   reorderQuestion,
   setFormEnabled,

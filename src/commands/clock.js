@@ -19,7 +19,12 @@ const {
   setConfigValue,
   unixTime,
 } = require('../utils/discord');
-const { applyPanelCustomization, ensurePanelHeader } = require('./panelEditor');
+const {
+  applyPanelCustomization,
+  ensurePanelHeader,
+  getPanelEditorConfig,
+} = require('./panelEditor');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
 function createPanelComponents() {
   return [
@@ -106,7 +111,12 @@ async function publishPanel(interaction, ctx) {
   }
 
   const customized = applyPanelCustomization(ctx.db, 'staff', await buildPanelEmbed(ctx.db, interaction.guild), createPanelComponents());
-  const payload = { embeds: [customized.embed], components: customized.components };
+  const panelConfig = getPanelEditorConfig(ctx.db, 'staff');
+  const payload = applyPanelButtonPosition(
+    { embeds: [customized.embed], components: customized.components },
+    panelConfig.buttonPosition,
+    panelConfig,
+  );
   let message;
   let savedMessageId = getConfigValue(ctx.db, 'panel_message');
   const header = await ensurePanelHeader(interaction.client, ctx.db, 'staff', channel);
@@ -261,6 +271,7 @@ async function handleClockCommand(interaction, ctx) {
 }
 
 module.exports = {
+  buildPanelEmbed,
   canRefreshStaffPanel,
   createActivityEmbed,
   createPanelComponents,

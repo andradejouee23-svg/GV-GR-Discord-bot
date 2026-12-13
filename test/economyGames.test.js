@@ -10,7 +10,13 @@ const {
   beginBlackjack,
   playDiceDuel,
   playCoinFlip,
+  playRiskRoll,
   playRoulette,
+  resolveMinesAction,
+  resolveLuckyDrawAction,
+  startMinesGame,
+  startLuckyDraw,
+  luckyDrawMultiplier,
   playScratchCard,
   playSlots,
   resolveBlackjackAction,
@@ -147,6 +153,71 @@ test('new game types migrate old economy game records without losing them', (t) 
   const dice = playDiceDuel(reopened, 'legacy-game-player', 20, 'high', new Date('2026-11-09T13:00:00.000Z'), () => 6);
   assert.equal(dice.status, 'won');
   assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM economy_games WHERE game_type = 'dice'").get().count, 1);
+  const riskRoll = playRiskRoll(reopened, 'legacy-game-player', 20, 'steady', new Date('2026-11-09T13:01:00.000Z'), () => 0);
+  assert.equal(riskRoll.status, 'won');
+  assert.equal(riskRoll.payout, 30);
+  const mines = startMinesGame(reopened, 'legacy-game-player', 100, 3, new Date('2026-11-09T13:02:00.000Z'), () => 0);
+  assert.equal(mines.started, true);
+  const safeTile = resolveMinesAction(reopened, 'legacy-game-player', mines.gameId, 'reveal', 3, new Date('2026-11-09T13:02:01.000Z'));
+  assert.equal(safeTile.active, true);
+  assert.equal(safeTile.state.revealed.length, 1);
+  const cashout = resolveMinesAction(reopened, 'legacy-game-player', mines.gameId, 'cashout', null, new Date('2026-11-09T13:02:02.000Z'));
+  assert.equal(cashout.status, 'won');
+  assert.equal(cashout.payout, 119);
+});
+
+test('Mines settles a mine hit once and validates board selections', (t) => {
+  const store = makeStore(t);
+  setWallet(store.db, 'mines-player', 1000);
+  const now = new Date('2026-11-09T14:00:00.000Z');
+  const game = startMinesGame(store.db, 'mines-player', 100, 3, now, () => 0);
+  assert.equal(game.started, true);
+  assert.equal(resolveMinesAction(store.db, 'mines-player', game.gameId, 'reveal', 16, now).reason, 'cell');
+  const lost = resolveMinesAction(store.db, 'mines-player', game.gameId, 'reveal', 0, new Date(now.getTime() + 1000));
+  assert.equal(lost.status, 'lost');
+  assert.equal(lost.payout, 0);
+  assert.equal(resolveMinesAction(store.db, 'mines-player', game.gameId, 'reveal', 0).reason, 'resolved');
+  assert.equal(getWallet(store.db, 'mines-player').wallet_balance, 900);
+  assert.throws(() => startMinesGame(store.db, 'mines-player', 100, 16, now), /1 and 15 mines/);
+});
+
+test('Lucky Draw is a persistent six-token risk game with safe cashout and one-time settlement', (t) => {
+  const store = makeStore(t);
+  setWallet(store.db, 'lucky-draw-player', 1000);
+  const now = new Date('2026-11-09T14:30:00.000Z');
+  const game = startLuckyDraw(store.db, 'lucky-draw-player', 100, now, () => 5);
+  assert.equal(game.started, true);
+  assert.equal(luckyDrawMultiplier(2), 1.455);
+  assert.equal(resolveLuckyDrawAction(store.db, 'another-player', game.gameId, 'reveal', 0, now).reason, 'owner');
+  assert.equal(resolveLuckyDrawAction(store.db, 'lucky-draw-player', game.gameId, 'reveal', 6, now).reason, 'cell');
+  const safePick = resolveLuckyDrawAction(store.db, 'lucky-draw-player', game.gameId, 'reveal', 0, now);
+  assert.equal(safePick.active, true);
+  assert.equal(safePick.state.multiplier, 1.164);
+  const cashout = resolveLuckyDrawAction(store.db, 'lucky-draw-player', game.gameId, 'cashout', null, new Date(now.getTime() + 1000));
+  assert.equal(cashout.status, 'won');
+  assert.equal(cashout.payout, 116);
+  assert.equal(getWallet(store.db, 'lucky-draw-player').wallet_balance, 1016);
+  assert.equal(resolveLuckyDrawAction(store.db, 'lucky-draw-player', game.gameId, 'cashout').reason, 'resolved');
+
+  const secondGame = startLuckyDraw(store.db, 'lucky-draw-player', 100, new Date(now.getTime() + 2000), () => 0);
+  const loss = resolveLuckyDrawAction(store.db, 'lucky-draw-player', secondGame.gameId, 'reveal', 0, new Date(now.getTime() + 3000));
+  assert.equal(loss.status, 'lost');
+  assert.equal(loss.payout, 0);
+  assert.equal(getWallet(store.db, 'lucky-draw-player').wallet_balance, 916);
+});
+
+test('Risk Roll exposes bounded risk choices and rejects invalid random results', (t) => {
+  const store = makeStore(t);
+  setWallet(store.db, 'risk-player', 1000);
+  const now = new Date('2026-11-09T15:00:00.000Z');
+  const won = playRiskRoll(store.db, 'risk-player', 100, 'bold', now, () => 19);
+  assert.equal(won.status, 'won');
+  assert.equal(won.payout, 470);
+  const lost = playRiskRoll(store.db, 'risk-player', 100, 'bold', new Date(now.getTime() + 1000), () => 20);
+  assert.equal(lost.status, 'lost');
+  assert.equal(lost.payout, 0);
+  assert.throws(() => playRiskRoll(store.db, 'risk-player', 100, 'extreme', now), /steady, balanced, or bold/);
+  assert.throws(() => playRiskRoll(store.db, 'risk-player', 100, 'steady', now, () => 100), /outcome is invalid/);
 });
 
 test('Chicken Road supports progressive cashout, rejects repeat settlement, and expires old sessions', (t) => {

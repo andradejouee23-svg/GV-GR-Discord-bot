@@ -358,6 +358,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       image_url TEXT,
       enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
       purchase_limit INTEGER,
+      fulfillment_role_id TEXT,
       deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
@@ -385,6 +386,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       quantity INTEGER NOT NULL CHECK(quantity > 0),
       price INTEGER NOT NULL CHECK(price >= 0),
       total_cost INTEGER NOT NULL CHECK(total_cost >= 0),
+      fulfillment_role_id TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -479,7 +481,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE TABLE IF NOT EXISTS economy_games (
       game_id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES economy_accounts(user_id),
-      game_type TEXT NOT NULL CHECK(game_type IN ('blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots')),
+      game_type TEXT NOT NULL CHECK(game_type IN ('blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw')),
       bet INTEGER NOT NULL CHECK(bet > 0),
       status TEXT NOT NULL CHECK(status IN ('active', 'won', 'lost', 'push', 'expired')),
       state_json TEXT NOT NULL DEFAULT '{}',
@@ -955,6 +957,13 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!shopColumns.has('deleted')) {
     db.exec('ALTER TABLE economy_shop_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1))');
   }
+  if (!shopColumns.has('fulfillment_role_id')) {
+    db.exec('ALTER TABLE economy_shop_items ADD COLUMN fulfillment_role_id TEXT');
+  }
+  const purchaseColumns = new Set(db.pragma('table_info(economy_purchase_history)').map((column) => column.name));
+  if (!purchaseColumns.has('fulfillment_role_id')) {
+    db.exec('ALTER TABLE economy_purchase_history ADD COLUMN fulfillment_role_id TEXT');
+  }
 
   const applicationColumns = new Set(db.pragma('table_info(temporary_admin_applications)').map((column) => column.name));
   const applicationMigrations = [
@@ -1007,13 +1016,13 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!vehicleColumns.has('media_message_id')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_message_id TEXT');
   if (!vehicleColumns.has('media_published_at')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_published_at TEXT');
   const gameTableSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'economy_games'").get()?.sql ?? '';
-  if (!gameTableSql.includes("'scratch'")) {
+  if (!gameTableSql.includes("'mines'") || !gameTableSql.includes("'risk_roll'") || !gameTableSql.includes("'lucky_draw'")) {
     db.exec(`
       BEGIN;
       CREATE TABLE economy_games_new (
         game_id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES economy_accounts(user_id),
-        game_type TEXT NOT NULL CHECK(game_type IN ('blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots')),
+        game_type TEXT NOT NULL CHECK(game_type IN ('blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw')),
         bet INTEGER NOT NULL CHECK(bet > 0),
         status TEXT NOT NULL CHECK(status IN ('active', 'won', 'lost', 'push', 'expired')),
         state_json TEXT NOT NULL DEFAULT '{}',

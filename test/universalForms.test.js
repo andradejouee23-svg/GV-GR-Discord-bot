@@ -8,13 +8,17 @@ const {
   answerPageModal,
   addOrUpdateQuestion,
   createUniversalForm,
+  deleteQuestion,
   duplicateForm,
+  formDashboardPayload,
+  formLinkPickerPayload,
   handleFormReviewButton,
   handleFormReviewModal,
   handleLinkedFormButton,
   handleUniversalFormsButton,
   handleUniversalFormsModal,
   handleUniversalFormsSelect,
+  knownFormButtonOptions,
   linkFormToButton,
   questionRows,
   reorderQuestion,
@@ -53,6 +57,38 @@ function managerGuild() {
 test('universal forms paginate private answers, persist a single submission, and enforce review permissions', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const knownOptions = new Set(knownFormButtonOptions(db, guildId).map((option) => option.value));
+  assert.ok(knownOptions.has('gv:vehicle:register'));
+  assert.ok(knownOptions.has('gv:application:driver_license'));
+  const dashboard = formDashboardPayload(db, guildId);
+  assert.ok(dashboard.components[0].components.some((button) => button.data.custom_id === 'mgmt:uf:official:driver_license'));
+  let officialForm;
+  await handleUniversalFormsButton({
+    customId: 'mgmt:uf:official:driver_license',
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    update: async (payload) => { officialForm = payload; return payload; },
+  }, { db });
+  assert.match(officialForm.embeds[0].data.description, /Official Driver License Test Center workflow selected/);
+  assert.match(officialForm.embeds[0].data.description, /2 required short-answer identity questions/);
+  const atsvForm = db.prepare(`
+    SELECT form_id FROM universal_forms WHERE guild_id = ? AND workflow_type = 'atsv'
+  `).get(guildId);
+  db.prepare('UPDATE universal_forms SET destination_channel_id = ? WHERE form_id = ?').run(channelId, atsvForm.form_id);
+  const extraAssessmentResult = addOrUpdateQuestion(db, atsvForm.form_id, null, {
+    label: 'Unexpected extra question',
+    answerType: 'choice',
+    options: 'First choice\nSecond choice',
+    required: true,
+    correctOption: 0,
+  });
+  assert.ok(extraAssessmentResult.questionId, JSON.stringify(extraAssessmentResult));
+  const extraAssessmentQuestion = extraAssessmentResult.questionId;
+  assert.equal(questionRows(db, atsvForm.form_id).length, 11);
+  assert.match(setFormEnabled(db, atsvForm.form_id, true).error, /exactly 10/);
+  deleteQuestion(db, atsvForm.form_id, extraAssessmentQuestion);
+  assert.deepEqual(setFormEnabled(db, atsvForm.form_id, true), { enabled: true });
   const formId = createUniversalForm(db, guildId, managerId, {
     name: 'Vehicle Intake',
     description: 'Submit vehicle details.',
@@ -60,6 +96,7 @@ test('universal forms paginate private answers, persist a single submission, and
     reviewRoleIds: [reviewerRoleId],
     confirmationMessage: 'Thanks for your application.',
   });
+  assert.match(linkFormToButton(db, guildId, 'gv:vehicle:register', formId, managerId).error, /Add at least one question/);
   for (let index = 0; index < 5; index += 1) {
     assert.ok(addOrUpdateQuestion(db, formId, null, {
       label: `Vehicle detail ${index + 1}`,
@@ -72,8 +109,10 @@ test('universal forms paginate private answers, persist a single submission, and
     answerType: 'number',
     required: true,
   }).questionId;
+  assert.match(linkFormToButton(db, guildId, 'gv:vehicle:register', formId, managerId).error, /Enable this form/);
   assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
   assert.equal(linkFormToButton(db, guildId, 'gv:vehicle:register', formId, managerId).componentId, 'gv:vehicle:register');
+  assert.match(formLinkPickerPayload(db, guildId, formId).embeds[0].data.description, /`gv:application:driver_license`/);
   assert.match(linkFormToButton(db, guildId, 'mgmt:owner', formId, managerId).error, /Internal management/);
   assert.match(linkFormToButton(db, guildId, 'gv:custom_panel:edit:1234', formId, managerId).error, /Internal management/);
   const customButtonId = `gv:custom_panel:button:${'a'.repeat(32)}`;
@@ -370,7 +409,8 @@ test('form manager creates and enables a form, adds a typed question, and links 
     update: async (payload) => payload,
   }, { db });
   const componentId = `gv:custom_panel:button:${customButtonId}`;
-  assert.equal(linkButton.components[0].components[0].toJSON().options[0].value, componentId);
+  const componentOptions = linkButton.components[0].components[0].toJSON().options;
+  assert.ok(componentOptions.some((option) => option.value === componentId));
   const linked = await handleUniversalFormsSelect({
     customId: `mgmt:uf:link_select:${formId}`,
     guildId,

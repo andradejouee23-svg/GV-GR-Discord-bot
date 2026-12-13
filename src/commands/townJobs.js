@@ -185,18 +185,44 @@ function validatePanelSettings(settings) {
 }
 
 async function validateAssignableRole(interaction, roleId) {
+  const guildId = interaction.guildId ?? interaction.guild?.id;
+  let guild = interaction.guild ?? interaction.client.guilds?.cache?.get(guildId);
+  if (!guild && interaction.client.guilds?.fetch) {
+    try {
+      guild = await interaction.client.guilds.fetch(guildId);
+    } catch (error) {
+      console.error(`Could not fetch server ${guildId} while validating Town Job role ${roleId}:`, error.message);
+    }
+  }
+  if (!guild) return { error: 'I could not access this server to check the Town Job role. Confirm that the bot is still a member, then try again.' };
+
   let role;
   try {
-    role = await interaction.guild.roles.fetch(roleId);
-  } catch {
+    role = await guild.roles.fetch(roleId);
+  } catch (error) {
+    console.error(`Could not fetch Town Job role ${roleId}:`, error.message);
     return { error: 'That role could not be found in this server.' };
   }
-  const botMember = interaction.guild.members.me;
-  if (!role || role.managed || !botMember?.permissions.has(PermissionFlagsBits.ManageRoles)
-    || !botMember.roles.highest || role.position >= botMember.roles.highest.position) {
-    return { error: 'The bot needs Manage Roles, and its highest role must be above the selected Town Job role.' };
+  if (!role) return { error: 'That role could not be found in this server.' };
+  if (role.managed) return { error: 'That role is managed by an integration and cannot be assigned by the Town Jobs panel.' };
+
+  let botMember = guild.members.me;
+  if (!botMember && guild.members.fetchMe) {
+    try {
+      botMember = await guild.members.fetchMe();
+    } catch (error) {
+      console.error('Could not fetch the bot member while validating a Town Job role:', error.message);
+    }
   }
-  return { role };
+  if (!botMember) return { error: 'I could not find the bot member in this server. Confirm that the bot has joined, then try again.' };
+  if (!botMember.permissions?.has(PermissionFlagsBits.ManageRoles)) {
+    return { error: 'The bot is missing the Manage Roles permission. Grant it to the bot role, then add the Town Job again.' };
+  }
+  if (!botMember.roles?.highest) return { error: 'I could not verify the bot role position. Check the bot role in Server Settings > Roles.' };
+  if (role.position >= botMember.roles.highest.position) {
+    return { error: `Move the bot's highest role above **${role.name}** in Server Settings > Roles. Discord will not let the bot assign a role at or above its own highest role.` };
+  }
+  return { role, guild };
 }
 
 async function configureTownJobs(interaction, ctx) {
@@ -689,10 +715,10 @@ async function handleTownJobButton(interaction, ctx) {
   if (job.enabled === false || job.available === false) {
     return interaction.reply({ content: 'This Town Job is currently unavailable. Please check the panel again later.', ephemeral: true });
   }
-  const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
-  if (!member) return interaction.reply({ content: 'I could not find your server member record.', ephemeral: true });
   const assignable = await validateAssignableRole(interaction, job.roleId);
   if (assignable.error) return interaction.reply({ content: assignable.error, ephemeral: true });
+  const member = await assignable.guild.members.fetch(interaction.user.id).catch(() => null);
+  if (!member) return interaction.reply({ content: 'I could not find your server member record.', ephemeral: true });
   const currentlyHasRole = member.roles.cache.has(job.roleId);
   const shouldRemove = job.action === 'remove' || (job.action === 'toggle' && currentlyHasRole);
   if (job.action === 'give' && currentlyHasRole) {

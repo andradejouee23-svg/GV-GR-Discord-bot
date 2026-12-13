@@ -695,9 +695,82 @@ function vehicleLookupModal() {
   return modal;
 }
 
+function vehicleRevocationModal(applicationId) {
+  const modal = new ModalBuilder()
+    .setCustomId(`gv:police:vehicle-revoke-submit:${applicationId}`)
+    .setTitle('Revoke Vehicle Registration');
+  const reason = new TextInputBuilder()
+    .setCustomId('reason')
+    .setLabel('Reason for revocation')
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true)
+    .setMaxLength(500)
+    .setPlaceholder('Explain why this registration is being revoked.');
+  modal.addComponents(new ActionRowBuilder().addComponents(reason));
+  return modal;
+}
+
+function plateDistance(left, right) {
+  const rows = Array.from({ length: left.length + 1 }, (_, index) => [index]);
+  rows[0] = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row += 1) {
+    for (let column = 1; column <= right.length; column += 1) {
+      rows[row][column] = Math.min(
+        rows[row - 1][column] + 1,
+        rows[row][column - 1] + 1,
+        rows[row - 1][column - 1] + (left[row - 1] === right[column - 1] ? 0 : 1),
+      );
+      if (row > 1 && column > 1
+        && left[row - 1] === right[column - 2]
+        && left[row - 2] === right[column - 1]) {
+        rows[row][column] = Math.min(rows[row][column], rows[row - 2][column - 2] + 1);
+      }
+    }
+  }
+  return rows[left.length][right.length];
+}
+
+function findVehicleLookupMatches(db, normalized) {
+  const exact = db.prepare(`
+    SELECT id, applicant_id, roblox_username, make_model, plate, registration_state,
+      vehicle_year, color, registration_code, status, expires_at
+    FROM vehicle_applications
+    WHERE plate_normalized = ? AND status = 'approved'
+    ORDER BY reviewed_at DESC LIMIT 5
+  `).all(normalized);
+  if (exact.length) return { exact: true, rows: exact };
+
+  const maxDistance = Math.min(2, Math.max(1, Math.floor(normalized.length * 0.2)));
+  const candidates = db.prepare(`
+    SELECT id, applicant_id, roblox_username, make_model, plate, plate_normalized,
+      registration_state, vehicle_year, color, registration_code, status, expires_at
+    FROM vehicle_applications
+    WHERE status = 'approved'
+    ORDER BY reviewed_at DESC LIMIT 5000
+  `).all()
+    .map((row) => ({ row, distance: plateDistance(normalized, row.plate_normalized) }))
+    .filter(({ row, distance }) => Math.abs(normalized.length - row.plate_normalized.length) <= maxDistance
+      && distance > 0 && distance <= maxDistance)
+    .sort((left, right) => left.distance - right.distance
+      || left.row.plate.localeCompare(right.row.plate))
+    .slice(0, 5);
+  return { exact: false, rows: candidates.map(({ row }) => row) };
+}
+
 async function handlePoliceButton(interaction, ctx, routedCustomId = interaction.customId) {
   if (routedCustomId === 'gv:economy:tickets') return listPlayerTickets(interaction, ctx);
   if (routedCustomId === 'gv:police:tickets') return listPoliceTickets(interaction, ctx);
+  const revokeMatch = routedCustomId.match(/^gv:police:vehicle-revoke:(\d+)$/);
+  if (revokeMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    const applicationId = Number(revokeMatch[1]);
+    const application = ctx.db.prepare("SELECT id FROM vehicle_applications WHERE id = ? AND status = 'approved'")
+      .get(applicationId);
+    if (!application) {
+      return interaction.reply({ content: 'This registration is no longer active and cannot be revoked from this lookup.', ephemeral: true });
+    }
+    return interaction.showModal(vehicleRevocationModal(applicationId));
+  }
   if (routedCustomId === 'gv:police:create_ticket') {
     if (!await ensurePolice(interaction, ctx.db)) return;
     return interaction.reply({
@@ -808,32 +881,55 @@ async function handlePoliceModal(interaction, ctx) {
       content: `Citation **#${result.ticket.ticket_id}** was posted in <#${result.message.channelId}> for <@${result.ticket.user_id}>. ${result.dmSent ? 'The player was notified by DM.' : 'The public ticket is live, but I could not DM the player.'}\n${result.message.url}`,
     });
   }
-  if (interaction.customId !== 'gv:police:vehicle-lookup') return null;
+  const revocationMatch = interaction.customId.match(/^gv:police:vehicle-revoke-submit:(\d+)$/);
+  if (interaction.customId !== 'gv:police:vehicle-lookup' && !revocationMatch) return null;
   if (!await ensurePolice(interaction, ctx.db)) return;
+  if (revocationMatch) {
+    const reason = interaction.fields.getTextInputValue('reason').trim();
+    if (!reason) return interaction.reply({ content: 'A revocation reason is required.', ephemeral: true });
+    const { notifyApplicant, registrationCode, revokeApprovedVehicle, updateReviewMessage, decisionEmbed } = require('./vehicles');
+    const application = revokeApprovedVehicle(ctx.db, Number(revocationMatch[1]), interaction.user.id, reason);
+    if (!application) {
+      return interaction.reply({ content: 'This registration is no longer active and was not changed.', ephemeral: true });
+    }
+    const embed = decisionEmbed(application, false);
+    const reviewUpdated = await updateReviewMessage(interaction.client, application, embed);
+    const notification = await notifyApplicant(interaction.client, ctx.db, application, embed, false);
+    return interaction.reply({
+      content: `Registration ${registrationCode(application.id)} was revoked. ${
+        notification === 'dm' ? 'The applicant was notified by DM.'
+          : notification === 'channel' ? 'The applicant was notified in the registration channel because DMs are unavailable.'
+            : 'The applicant could not be notified; please contact them directly.'
+      }${reviewUpdated ? '' : ' The original review message could not be refreshed.'}`,
+      ephemeral: true,
+    });
+  }
   const plate = interaction.fields.getTextInputValue('plate').trim().toUpperCase().replace(/\s+/g, ' ');
   if (!/^[A-Z0-9][A-Z0-9 -]{0,15}$/.test(plate)) {
     return interaction.reply({ content: 'Enter a plate with 1–16 letters, numbers, spaces, or hyphens.', ephemeral: true });
   }
-  require('./vehicles').processVehicleExpirations(ctx.db);
+  const { processVehicleExpirations, registrationCode } = require('./vehicles');
+  processVehicleExpirations(ctx.db);
   const normalized = plate.replace(/[^A-Z0-9]/g, '');
-  const rows = ctx.db.prepare(`
-    SELECT id, applicant_id, roblox_username, make_model, plate, registration_state,
-      vehicle_year, color, registration_code, status, expires_at
-    FROM vehicle_applications
-    WHERE plate_normalized = ? AND status = 'approved'
-    ORDER BY reviewed_at DESC LIMIT 5
-  `).all(normalized);
+  const { exact, rows } = findVehicleLookupMatches(ctx.db, normalized);
   const description = rows.length
     ? rows.map((row) => [
-      `**Registration:** ${row.registration_code || `#${row.id}`} • ${row.status.toUpperCase()}`,
+      `**${exact ? 'Exact match' : 'Possible match'}:** ${row.registration_code || registrationCode(row.id)} • ${row.status.toUpperCase()}`,
       `**Owner:** <@${row.applicant_id}> • Roblox: ${row.roblox_username}`,
       `**Vehicle:** ${row.vehicle_year || 'Year not recorded'} ${row.color} ${row.make_model}`,
       `**Plate:** ${row.plate} • ${row.registration_state}`,
       row.expires_at ? `**Expires:** <t:${Math.floor(new Date(row.expires_at).getTime() / 1000)}:D>` : '**Expires:** Never',
     ].join('\n')).join('\n\n')
-    : `No active vehicle registration was found for **${plate}**.`;
+    : `No active registration matched **${plate}**. Check the plate and try again.`;
+  const components = rows.map((row) => new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`gv:police:vehicle-revoke:${row.id}`)
+      .setLabel(`Revoke ${row.registration_code || registrationCode(row.id)}`)
+      .setStyle(ButtonStyle.Danger),
+  ));
   return interaction.reply({
     embeds: [makeEmbed(config.EMBED_COLORS.info, `🔎 Vehicle Check • ${plate}`, description.slice(0, 4000))],
+    ...(components.length ? { components } : {}),
     ephemeral: true,
   });
 }

@@ -20,6 +20,7 @@ const {
   getStaffRoleName,
   logStaffAction,
   makeEmbed,
+  setConfigValue,
   unixTime,
   validId,
 } = require('../utils/discord');
@@ -87,17 +88,31 @@ function templateData(template, data, ctx) {
   const result = { ...data, template };
   const sessionChannel = getConfigValue(ctx.db, 'SESSION_CHANNEL_ID');
   const eventChannel = getConfigValue(ctx.db, 'EVENT_CHANNEL_ID');
-  const launch = { type: 'link', label: 'Launch Greenville RP', emoji: '🎮', target: '', optional: true };
 
   if (template === 'session_started') {
+    const defaults = require('./operations').getSessionQuickStartDefaults(ctx.db);
+    const launch = {
+      type: 'link',
+      label: defaults.buttonUrl ? defaults.buttonUrlLabel : 'Launch Greenville RP',
+      emoji: defaults.buttonUrl ? defaults.buttonUrlEmoji : '🎮',
+      target: defaults.buttonUrl ?? '',
+      optional: true,
+    };
     return {
       ...result,
-      title: '🎙️ RP Session Started',
-      description: 'A new Greenville RP session is now live. Staff can join using the button below.',
+      title: defaults.name,
+      description: defaults.description,
+      imageUrl: defaults.imageUrl ?? '',
+      color: defaults.colorHex,
       destinationChannelId: sessionChannel,
       buttons: [launch],
+      sessionFooter: defaults.footer,
+      sessionJoinButtonLabel: defaults.buttonLabel,
+      sessionJoinButtonEmoji: defaults.buttonEmoji,
+      sessionRewardAmount: defaults.buttonUrl && defaults.rewardAmount > 0 ? defaults.rewardAmount : 0,
     };
   }
+  const launch = { type: 'link', label: 'Launch Greenville RP', emoji: '🎮', target: '', optional: true };
   if (template === 'upcoming_session') {
     return {
       ...result,
@@ -168,6 +183,12 @@ function parseSections(value) {
   }).filter((section) => section.value);
 }
 
+function customButtonLimit(data) {
+  if (data.template !== 'session_started') return 5;
+  const fixedButtons = 1 + (Number.isSafeInteger(data.sessionRewardAmount) && data.sessionRewardAmount > 0 ? 1 : 0);
+  return 5 - fixedButtons;
+}
+
 function emojiIsValid(value) {
   if (!value) return true;
   if (value.length > 100 || /\s/.test(value)) return false;
@@ -189,9 +210,9 @@ function validateDraft(data) {
     if (!section.name.trim() || section.name.length > 256) errors.push('Section headings must contain 1 to 256 characters.');
     if (!section.value.trim() || section.value.length > 1024) errors.push('Section text must contain 1 to 1,024 characters.');
   }
-  const customButtonLimit = data.template === 'session_started' ? 4 : 5;
-  if (data.buttons.length > customButtonLimit) {
-    errors.push(`This template supports at most ${customButtonLimit} custom buttons${data.template === 'session_started' ? ' plus Join Session' : ''}.`);
+  const buttonLimit = customButtonLimit(data);
+  if (data.buttons.length > buttonLimit) {
+    errors.push(`This template supports at most ${buttonLimit} custom buttons${data.template === 'session_started' ? ' plus its session controls' : ''}.`);
   }
   for (const button of data.buttons) {
     if (!button.label?.trim() || button.label.length > 80) errors.push('Button labels must contain 1 to 80 characters.');
@@ -236,7 +257,9 @@ function buildAnnouncementEmbed(data, { guildId, sessionId, startedAt } = {}) {
     if (sessionId) embed.addFields({ name: 'Session', value: `#${sessionId}`, inline: true });
   }
   if (data.sections.length) embed.addFields(...data.sections);
-  embed.setFooter({ text: `GV GR • ${templateLabels[data.template] ?? 'Custom Announcement'}` });
+  embed.setFooter({ text: data.template === 'session_started' && data.sessionFooter
+    ? data.sessionFooter
+    : `GV GR • ${templateLabels[data.template] ?? 'Custom Announcement'}` });
   return embed;
 }
 
@@ -269,11 +292,18 @@ function buildAnnouncementComponents(data, draftId, guildId, { preview = false, 
   if (data.template === 'session_started') {
     const join = new ButtonBuilder()
       .setCustomId(preview ? 'gv:ann:preview_join' : `gv:session_join:${sessionId}`)
-      .setLabel('Join Session')
-      .setEmoji('🎙️')
+      .setLabel(data.sessionJoinButtonLabel || 'Join Session')
+      .setEmoji(data.sessionJoinButtonEmoji || '🎙️')
       .setStyle(ButtonStyle.Primary)
       .setDisabled(preview);
     buttons.unshift(join);
+    if (!preview && sessionId && Number.isSafeInteger(data.sessionRewardAmount) && data.sessionRewardAmount > 0) {
+      buttons.push(new ButtonBuilder()
+        .setCustomId(`gv:session_reward:${sessionId}`)
+        .setLabel(`Claim $${new Intl.NumberFormat('en-US').format(data.sessionRewardAmount)}`)
+        .setEmoji('💵')
+        .setStyle(ButtonStyle.Success));
+    }
   }
   return buttons.length ? [new ActionRowBuilder().addComponents(...buttons.slice(0, 5))] : [];
 }
@@ -306,6 +336,9 @@ function editorPayload(draft) {
   const controls = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`gv:ann:preview:${draft.id}`).setLabel('Preview').setEmoji('👁️').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`gv:ann:publish:${draft.id}`).setLabel('Review & Publish').setEmoji('📣').setStyle(ButtonStyle.Primary),
+    ...(data.template === 'session_started' ? [
+      new ButtonBuilder().setCustomId(`gv:ann:save_defaults:${draft.id}`).setLabel('Save as Default').setEmoji('💾').setStyle(ButtonStyle.Success),
+    ] : []),
     new ButtonBuilder().setCustomId(`gv:ann:cancel:${draft.id}`).setLabel('Discard').setStyle(ButtonStyle.Danger),
   );
   return {
@@ -334,7 +367,7 @@ function editorButtonMenu(draft) {
     .setPlaceholder('Add, edit, or remove a button')
     .addOptions(options.slice(0, 25));
   return {
-    content: `**Button editor** · ${draft.data.buttons.length} of ${draft.data.template === 'session_started' ? 4 : 5} custom buttons`,
+    content: `**Button editor** · ${draft.data.buttons.length} of ${customButtonLimit(draft.data)} custom buttons`,
     embeds: [],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -489,6 +522,33 @@ function applyButton(data, pending, target = '') {
   delete data.pendingButton;
 }
 
+function saveSessionStartedDefaults(db, data) {
+  if (data.template !== 'session_started') throw new Error('Only Session Started announcements can be saved as defaults.');
+  const errors = validateDraft(data);
+  const launch = data.buttons.find((button) => button.type === 'link');
+  const rewardAmount = Number(data.sessionRewardAmount ?? 0);
+  if (!emojiIsValid(data.sessionJoinButtonEmoji ?? '')
+    || !String(data.sessionJoinButtonLabel ?? '').trim()
+    || !Number.isSafeInteger(rewardAmount) || rewardAmount < 0 || rewardAmount > 1_000_000_000) {
+    errors.push('The saved session join button or reward settings are invalid.');
+  }
+  if (errors.length) throw new Error(errors.join('\n'));
+
+  for (const [key, value] of [
+    ['SESSION_QUICK_START_NAME', data.title.trim()],
+    ['SESSION_QUICK_START_DESCRIPTION', data.description],
+    ['SESSION_QUICK_START_IMAGE_URL', data.imageUrl || null],
+    ['SESSION_QUICK_START_COLOR', data.color.startsWith('#') ? data.color.toUpperCase() : `#${data.color.toUpperCase()}`],
+    ['SESSION_QUICK_START_FOOTER', data.sessionFooter ?? ''],
+    ['SESSION_QUICK_START_BUTTON_LABEL', data.sessionJoinButtonLabel.trim()],
+    ['SESSION_QUICK_START_BUTTON_EMOJI', data.sessionJoinButtonEmoji ?? ''],
+    ['SESSION_QUICK_START_BUTTON_URL', launch?.target || null],
+    ['SESSION_QUICK_START_BUTTON_URL_LABEL', launch?.label ?? 'Open Greenville RP'],
+    ['SESSION_QUICK_START_BUTTON_URL_EMOJI', launch?.emoji ?? '🎮'],
+    ['SESSION_QUICK_START_REWARD_AMOUNT', rewardAmount],
+  ]) setConfigValue(db, key, value);
+}
+
 async function handleTemplateSelect(interaction, ctx, draft) {
   const template = interaction.values[0];
   if (!templateLabels[template]) {
@@ -555,7 +615,7 @@ async function handleButtonMenu(interaction, ctx, draft) {
   if (!['link', 'channel', 'role', 'private', 'reward'].includes(type)) {
     return replyOrUpdate(interaction, { content: 'Choose a supported button action.', components: [] });
   }
-  const limit = draft.data.template === 'session_started' ? 4 : 5;
+  const limit = customButtonLimit(draft.data);
   if (!isEdit && draft.data.buttons.length >= limit) {
     return replyOrUpdate(interaction, { content: `This template already has the maximum of ${limit} custom buttons.`, components: [] });
   }
@@ -644,10 +704,13 @@ async function publishAnnouncement(interaction, ctx, draft) {
     try {
       const createSession = ctx.db.transaction(() => {
         if (ctx.db.prepare("SELECT id FROM sessions WHERE status = 'active'").get()) throw new Error('An RP session is already active.');
+        const rewardAmount = Number.isSafeInteger(draft.data.sessionRewardAmount)
+          && draft.data.sessionRewardAmount > 0 && draft.data.sessionRewardAmount <= 1_000_000_000
+          ? draft.data.sessionRewardAmount : 0;
         const result = ctx.db.prepare(`
-          INSERT INTO sessions (name, description, host_id, host_name, started_at)
-          VALUES (?, ?, ?, ?, ?)
-        `).run(draft.data.title, draft.data.description, host.id, host.user.username, startedAt);
+          INSERT INTO sessions (name, description, host_id, host_name, started_at, reward_amount)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(draft.data.title, draft.data.description, host.id, host.user.username, startedAt, rewardAmount);
         const id = Number(result.lastInsertRowid);
         ctx.db.prepare('INSERT INTO session_participants (session_id, user_id, username, joined_at) VALUES (?, ?, ?, ?)')
           .run(id, host.id, host.user.username, startedAt);
@@ -692,6 +755,20 @@ async function handleButtonInteraction(interaction, ctx, draft) {
   const [,, action] = interaction.customId.split(':');
   if (action === 'preview') return replyOrUpdate(interaction, previewPayload(draft, interaction.guild.id));
   if (action === 'edit') return replyOrUpdate(interaction, editorPayload(draft));
+  if (action === 'save_defaults') {
+    if (draft.data.template !== 'session_started') {
+      return replyOrUpdate(interaction, { content: 'Only Session Started announcements can be saved as defaults.', embeds: [], components: [] });
+    }
+    try {
+      saveSessionStartedDefaults(ctx.db, draft.data);
+    } catch (error) {
+      return replyOrUpdate(interaction, { content: `Session defaults were not saved: ${error.message}`, embeds: [], components: [] });
+    }
+    return replyOrUpdate(interaction, {
+      ...editorPayload(draft),
+      content: 'Session Started defaults saved. New Session Started announcements will use this content.',
+    });
+  }
   if (action === 'publish') {
     const errors = validateDraft(draft.data);
     if (errors.length) return replyOrUpdate(interaction, {
@@ -965,6 +1042,7 @@ module.exports = {
   openAnnouncementManager,
   parseColor,
   parseSections,
+  saveSessionStartedDefaults,
   templateData,
   templateLabels,
   templateMenu,

@@ -8,6 +8,7 @@ const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
 const {
+  handlePoliceButton,
   handlePoliceModal,
   handlePoliceUserSelect,
   handleTicketCommandRouter,
@@ -209,7 +210,7 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   assert.equal(editedPanel.components.at(-1).components.some((button) => button.data.custom_id.startsWith('gv:ticket:public:pay:')), false);
 });
 
-test('police dashboard protects vehicle verification and searches active vehicle records', async (t) => {
+test('police dashboard finds exact and likely vehicle plates and lets officers revoke the selected registration', async (t) => {
   const db = createStore(t);
   setConfigValue(db, 'role_police', [policeRoleId]);
   const vehicle = db.prepare(`
@@ -221,6 +222,10 @@ test('police dashboard protects vehicle verification and searches active vehicle
   `).run(playerId, 'CityDriver', 'Sedan', 'GV 123', 'GV123', 'CA:GV123', 'CA', 'Blue', 2022,
     '2026-10-01T10:00:00.000Z', '2026-10-01T10:05:00.000Z', officerId, 'GV-2026-0001');
   assert.ok(vehicle.lastInsertRowid > 0);
+  const applicantNotices = [];
+  const client = {
+    users: { fetch: async () => ({ send: async (payload) => applicantNotices.push(payload) }) },
+  };
 
   let dashboard;
   const dashboardPosts = [];
@@ -307,6 +312,59 @@ test('police dashboard protects vehicle verification and searches active vehicle
   }, { db });
   assert.match(modalResult.embeds[0].data.description, /CityDriver/);
   assert.match(modalResult.embeds[0].data.description, /GV 123/);
+  assert.match(modalResult.embeds[0].data.description, /Exact match/);
+
+  await handlePoliceModal({
+    customId: 'gv:police:vehicle-lookup',
+    guild: { id: config.SERVER_ID, ownerId: 'server-owner' },
+    member: officerMember(),
+    user: { id: officerId },
+    fields: { getTextInputValue: () => 'gv-132' },
+    reply: async (payload) => { modalResult = payload; return payload; },
+  }, { db });
+  assert.match(modalResult.embeds[0].data.description, /Possible match/);
+  assert.match(modalResult.embeds[0].data.description, /GV 123/);
+  const revokeButtonId = modalResult.components[0].components[0].data.custom_id;
+  assert.equal(revokeButtonId, `gv:police:vehicle-revoke:${vehicle.lastInsertRowid}`);
+
+  let revokeModal;
+  await handlePoliceButton({
+    customId: revokeButtonId,
+    guild: { id: config.SERVER_ID, ownerId: 'server-owner' },
+    member: officerMember(),
+    user: { id: officerId },
+    showModal: async (modal) => { revokeModal = modal; return modal; },
+  }, { db });
+  assert.equal(revokeModal.data.custom_id, `gv:police:vehicle-revoke-submit:${vehicle.lastInsertRowid}`);
+
+  let revokeResult;
+  await handlePoliceModal({
+    customId: revokeModal.data.custom_id,
+    guild: { id: config.SERVER_ID, ownerId: 'server-owner' },
+    member: officerMember(),
+    user: { id: officerId },
+    client,
+    fields: { getTextInputValue: () => 'Registration is no longer valid.' },
+    reply: async (payload) => { revokeResult = payload; return payload; },
+  }, { db });
+  assert.match(revokeResult.content, /was revoked/);
+  assert.equal(db.prepare('SELECT status FROM vehicle_applications WHERE id = ?').get(vehicle.lastInsertRowid).status, 'revoked');
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM vehicle_registration_history WHERE application_id = ? AND action = 'revoked'")
+    .get(vehicle.lastInsertRowid).count, 1);
+  assert.equal(applicantNotices.length, 1);
+  let staleRevokeResult;
+  await handlePoliceModal({
+    customId: revokeModal.data.custom_id,
+    guild: { id: config.SERVER_ID, ownerId: 'server-owner' },
+    member: officerMember(),
+    user: { id: officerId },
+    client,
+    fields: { getTextInputValue: () => 'Submitting the old revoke form again.' },
+    reply: async (payload) => { staleRevokeResult = payload; return payload; },
+  }, { db });
+  assert.match(staleRevokeResult.content, /no longer active/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM vehicle_registration_history WHERE application_id = ? AND action = 'revoked'")
+    .get(vehicle.lastInsertRowid).count, 1);
 });
 
 test('citation deadlines are marked overdue while remaining payable', async (t) => {

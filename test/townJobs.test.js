@@ -337,9 +337,16 @@ test('role buttons assign, toggle, remove, and respect configured role behavior'
 test('job buttons reject unavailable settings and role hierarchy failures', async (t) => {
   const env = createEnvironment(t);
   const job = { id: 'a1b2c3d4', roleId: jobRoleIds[0], label: 'Police', description: '', emoji: '', action: 'give', style: 'primary' };
+  env.guild.members.me.roles.highest.position = 1;
+  const addReply = await handleTownJobsCommand(commandInteraction(env, 'add', jobOptions({
+    label: job.label,
+    role: env.roles.get(job.roleId),
+  })), { db: env.db });
+  assert.match(addReply.content, /move the bot's highest role above/i);
+  assert.equal(getTownJobOptions(env.db).length, 0);
+
   env.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('TOWN_JOBS_ROLE_OPTIONS', JSON.stringify([job]));
   const member = addMember(env, 'town-jobs-player');
-  env.guild.members.me.roles.highest.position = 1;
   let reply;
   await handleButton({
     customId: `gv:townjobs:role:${job.id}`,
@@ -347,6 +354,17 @@ test('job buttons reject unavailable settings and role hierarchy failures', asyn
     user: { id: member.id },
     reply: async (payload) => { reply = payload; return payload; },
   }, { db: env.db });
-  assert.match(reply.content, /highest role must be above/);
+  assert.match(reply.content, /move the bot's highest role above/i);
+  assert.equal(member.roles.cache.has(job.roleId), false);
+
+  env.guild.members.me.roles.highest.position = 100;
+  env.guild.members.me.permissions.has = () => false;
+  await handleButton({
+    customId: `gv:townjobs:role:${job.id}`,
+    guild: env.guild,
+    user: { id: member.id },
+    reply: async (payload) => { reply = payload; return payload; },
+  }, { db: env.db });
+  assert.match(reply.content, /missing the Manage Roles permission/i);
   assert.equal(member.roles.cache.has(job.roleId), false);
 });

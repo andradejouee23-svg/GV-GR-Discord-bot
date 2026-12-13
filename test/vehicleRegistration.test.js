@@ -13,6 +13,7 @@ const {
   handleVehicleManagementModal,
   handleVehicleManagementSelect,
   handleVehicleModal,
+  getReviewChannel,
   processVehicleExpirations,
   registrationCode,
   savePendingApplication,
@@ -144,6 +145,7 @@ test('panel posts and refreshes; applicants submit a validated application with 
   assert.match(publicPanelText, /Police, Fire Rescue/);
   assert.match(publicPanelText, /must NOT be registered/i);
   assert.match(publicPanelText, /My Registered Vehicles/);
+  assert.match(publicPanelText, /placehold\.co/);
 
   let firstModal;
   await handleVehicleButton({
@@ -222,6 +224,19 @@ test('panel posts and refreshes; applicants submit a validated application with 
   assert.match(repeatApplicant.content, /already have a vehicle application pending/);
   const repeatPlate = await submitBasic('another-applicant');
   assert.match(repeatPlate.content, /plate is already pending review/);
+});
+
+test('vehicle review channel lookup uses guildId when the interaction guild is uncached', async (t) => {
+  const env = createEnvironment(t);
+  env.client.guilds = { cache: new Map([[env.guild.id, env.guild]]) };
+
+  const result = await getReviewChannel({
+    guild: null,
+    guildId: env.guild.id,
+    client: env.client,
+  }, { db: env.db });
+
+  assert.equal(result.channel.id, reviewChannelId);
 });
 
 test('only management can decide applications; decisions are persisted and applicants are notified', async (t) => {
