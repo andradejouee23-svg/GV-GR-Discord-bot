@@ -226,7 +226,7 @@ if (requireSetup()) {
       )) {
         return handleAnnouncementManagerInteraction(interaction, context);
       }
-      if (interaction.isStringSelectMenu() && interaction.customId === 'gv:panel_editor:select') {
+      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:panel_editor:')) {
         return handlePanelEditorSelect(interaction, context);
       }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:economy:staff:')) {

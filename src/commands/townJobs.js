@@ -102,7 +102,13 @@ function makeJobComponents(options) {
 function getTownJobsDisplaySettings(db) {
   const settings = getTownJobsSettings(db);
   const editor = getPanelEditorConfig(db, 'townjobs');
-  return { ...settings, title: editor.title, description: editor.description, headerImageUrl: editor.headerImageUrl };
+  return {
+    ...settings,
+    title: editor.title,
+    description: editor.description,
+    headerImageUrl: editor.headerImageUrl,
+    headerImageAltText: editor.headerImageAltText,
+  };
 }
 
 function townJobsPanelText(settings) {
@@ -134,7 +140,8 @@ function townJobsPanelPayload(db) {
   const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management);
   if (settings.headerImageUrl) {
     container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(settings.headerImageUrl).setDescription('GV GR Town Jobs'),
+      new MediaGalleryItemBuilder().setURL(settings.headerImageUrl)
+        .setDescription(settings.headerImageAltText || 'GV GR Town Jobs'),
     ));
   }
   for (const text of splitTextDisplay(townJobsPanelText(settings))) {

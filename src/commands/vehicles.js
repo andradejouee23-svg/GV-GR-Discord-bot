@@ -153,14 +153,17 @@ function vehiclePanelComponents() {
 function vehiclePanelPayload(db) {
   const customized = applyPanelCustomization(db, 'vehicle', vehiclePanelEmbed(), vehiclePanelComponents());
   const embed = customized.embed;
-  const stored = db.prepare('SELECT header_image_position FROM panel_editor_configs WHERE panel_key = ?').get('vehicle');
+  const stored = db.prepare('SELECT header_image_url, header_image_alt_text, header_image_position FROM panel_editor_configs WHERE panel_key = ?').get('vehicle');
+  const imageUrl = stored?.header_image_url || embed.data.image?.url;
   const container = new ContainerBuilder().setAccentColor(embed.data.color ?? config.EMBED_COLORS.active);
   const addImage = () => {
-    if (embed.data.image?.url) {
-      container.addMediaGalleryComponents(new MediaGalleryBuilder()
-        .addItems(new MediaGalleryItemBuilder().setURL(embed.data.image.url)));
+    if (imageUrl) {
+      const image = new MediaGalleryItemBuilder().setURL(imageUrl);
+      if (stored?.header_image_alt_text) image.setDescription(stored.header_image_alt_text);
+      container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
     }
   };
+  if (stored?.header_image_position !== 'bottom') addImage();
   const content = [
     embed.data.title ? `## ${embed.data.title}` : '',
     embed.data.description ?? '',
@@ -175,7 +178,6 @@ function vehiclePanelPayload(db) {
     remaining = remaining.slice(splitAt).trimStart();
   }
   if (remaining) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(remaining));
-  if (stored?.header_image_position !== 'bottom') addImage();
   container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   container.addActionRowComponents(customized.components[0]);
   if (stored?.header_image_position === 'bottom') addImage();

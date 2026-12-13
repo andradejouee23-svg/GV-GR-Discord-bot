@@ -132,7 +132,8 @@ test('staff panel starts and ends a branded RP session announcement through butt
   assert.equal(quickSession.channel_id, sessionChannelId);
   assert.ok(quickSession.message_id);
   const quickAnnouncement = sent.find((payload) => payload.embeds?.[0]?.data.title === '🎙️ GV GR • Greenville RP Session');
-  assert.match(quickAnnouncement.embeds[0].data.description, /SESSION LIVE/);
+  assert.equal(quickAnnouncement.embeds[0].data.description, 'A new Greenville RP session is now live. Staff can join using the button below.');
+  assert.doesNotMatch(quickAnnouncement.embeds[0].data.description, /Host|Started|Session\s+#/);
   assert.equal(quickAnnouncement.components[0].components[0].data.custom_id, 'gv:session_join:2');
 
   await handleButton({
@@ -153,6 +154,8 @@ test('Quick Start keeps its link, privately awards once per session, and updates
   setConfigValue(db, 'role_management', [managerRoleId]);
   setConfigValue(db, 'SESSION_CHANNEL_ID', sessionChannelId);
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL', 'https://example.com/join');
+  setConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION', 'Meet at the main dealership at 7 PM.');
+  setConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL', 'Join the convoy');
   setConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT', 50);
 
   const memberFor = (id, roleId) => ({
@@ -210,6 +213,9 @@ test('Quick Start keeps its link, privately awards once per session, and updates
   assert.equal(sent.filter((payload) => payload.components).length, 1);
   const buttons = publishedMessage.components[0].components.map((button) => button.toJSON());
   assert.equal(buttons[0].custom_id, 'gv:session_join:1');
+  assert.equal(buttons[0].label, 'Join the convoy');
+  assert.equal(publishedMessage.embeds[0].data.description, 'Meet at the main dealership at 7 PM.');
+  assert.doesNotMatch(publishedMessage.embeds[0].data.description, /SESSION LIVE|Host|Started|Session\s+#/);
   assert.equal(buttons[1].style, 5);
   assert.equal(buttons[1].url, 'https://example.com/join');
   assert.equal(buttons[2].custom_id, 'gv:session_reward:1');

@@ -609,7 +609,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       author_text TEXT,
       color_hex TEXT,
       header_image_url TEXT,
+      header_image_alt_text TEXT NOT NULL DEFAULT '',
       header_image_position TEXT NOT NULL DEFAULT 'top' CHECK(header_image_position IN ('top', 'bottom')),
+      button_position TEXT NOT NULL DEFAULT 'auto' CHECK(button_position IN ('auto', 'inside', 'outside')),
       fields_json TEXT NOT NULL DEFAULT '[]',
       button_labels_json TEXT NOT NULL DEFAULT '[]',
       header_channel_id TEXT,
@@ -973,7 +975,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!applicationDraftColumns.has('current_page')) db.exec('ALTER TABLE temporary_admin_application_drafts ADD COLUMN current_page INTEGER NOT NULL DEFAULT 0');
   const panelEditorColumns = new Set(db.pragma('table_info(panel_editor_configs)').map((column) => column.name));
   if (!panelEditorColumns.has('fields_json')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN fields_json TEXT NOT NULL DEFAULT '[]'");
+  if (!panelEditorColumns.has('fields_replace')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN fields_replace INTEGER NOT NULL DEFAULT 0');
+  if (!panelEditorColumns.has('header_image_alt_text')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_alt_text TEXT NOT NULL DEFAULT ''");
   if (!panelEditorColumns.has('header_image_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_position TEXT NOT NULL DEFAULT 'top'");
+  if (!panelEditorColumns.has('button_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN button_position TEXT NOT NULL DEFAULT 'auto'");
   const customPanelColumns = new Set(db.pragma('table_info(custom_panels)').map((column) => column.name));
   if (!customPanelColumns.has('button_position')) {
     db.exec("ALTER TABLE custom_panels ADD COLUMN button_position TEXT NOT NULL DEFAULT 'outside' CHECK(button_position IN ('inside', 'outside'))");

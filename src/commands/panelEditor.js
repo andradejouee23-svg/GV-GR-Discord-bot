@@ -5,6 +5,7 @@ const {
   ButtonStyle,
   ChannelSelectMenuBuilder,
   ChannelType,
+  ContainerBuilder,
   EmbedBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
@@ -12,6 +13,7 @@ const {
   ModalBuilder,
   StringSelectMenuBuilder,
   StickerFormatType,
+  TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
   PermissionFlagsBits,
@@ -93,8 +95,11 @@ function getPanelEditorConfig(db, panelKey) {
     authorText: row?.author_text ?? '',
     colorHex: row?.color_hex ?? defaults.color,
     headerImageUrl: row?.header_image_url ?? defaults.headerImageUrl ?? '',
+    headerImageAltText: row?.header_image_alt_text ?? '',
     headerImagePosition: row?.header_image_position === 'bottom' ? 'bottom' : 'top',
+    buttonPosition: ['inside', 'outside'].includes(row?.button_position) ? row.button_position : 'auto',
     fields: row ? JSON.parse(row.fields_json ?? '[]') : [],
+    fieldsReplace: Boolean(row?.fields_replace),
     buttonLabels: row ? JSON.parse(row.button_labels_json) : [],
     headerChannelId: row?.header_channel_id ?? null,
     headerMessageId: row?.header_message_id ?? null,
@@ -112,7 +117,16 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
   embed.setAuthor(row.author_text ? { name: interpolatePanelText(row.author_text, variables) } : null);
   if (row.header_image_url && row.header_image_position === 'bottom') embed.setImage(row.header_image_url);
   const fieldOverrides = JSON.parse(row.fields_json ?? '[]');
-  if (fieldOverrides.length) {
+  if (row.fields_replace) {
+    embed.setFields(fieldOverrides
+      .slice()
+      .sort((left, right) => left.index - right.index)
+      .map((field) => ({
+        name: interpolatePanelText(field.name, variables),
+        value: interpolatePanelText(field.value, variables),
+        inline: Boolean(field.inline),
+      })));
+  } else if (fieldOverrides.length) {
     const fields = (embed.data.fields ?? []).map((field) => ({ name: field.name, value: field.value, inline: Boolean(field.inline) }));
     fieldOverrides.forEach((field, position) => {
       const index = Number.isSafeInteger(field.index) ? field.index : position;
@@ -137,6 +151,83 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
     }
   }
   return { embed, components };
+}
+
+function displayParts(content) {
+  const parts = [];
+  let remaining = content;
+  while (remaining.length > 4000) {
+    let splitAt = remaining.lastIndexOf('\n', 4000);
+    if (splitAt < 1) splitAt = 4000;
+    parts.push(remaining.slice(0, splitAt));
+    remaining = remaining.slice(splitAt).trimStart();
+  }
+  if (remaining) parts.push(remaining);
+  return parts;
+}
+
+function applyPanelButtonPosition(payload, position, data = {}) {
+  if (position === 'auto' || !payload?.components?.length) return payload;
+  const isV2 = Boolean(payload.flags & MessageFlags.IsComponentsV2);
+  if (isV2) {
+    const containers = payload.components.filter((component) => component.data?.type === 17);
+    if (!containers.length) return payload;
+    const externalRows = payload.components.filter((component) => component.data?.type === 1);
+    const otherComponents = payload.components.filter((component) => component.data?.type !== 17 && component.data?.type !== 1);
+    const rows = [];
+    for (const container of containers) {
+      rows.push(...container.components.filter((component) => component.data?.type === 1));
+      container.components = container.components.filter((component) => component.data?.type !== 1);
+    }
+    if (position === 'inside') {
+      const target = containers.at(-1);
+      for (const row of [...rows, ...externalRows]) target.addActionRowComponents(row);
+      payload.components = [...containers, ...otherComponents];
+    } else {
+      payload.components = [...containers, ...rows, ...externalRows, ...otherComponents];
+    }
+    if (payload.components.length > 5) throw new Error('This panel has too many controls to place outside its container. Remove some buttons or choose inside placement.');
+    return payload;
+  }
+  if (position !== 'inside') return payload;
+
+  const embeds = payload.embeds ?? [];
+  const color = embeds[0]?.data?.color ?? config.EMBED_COLORS.info;
+  const container = new ContainerBuilder().setAccentColor(color);
+  const images = [];
+  const texts = [];
+  for (const embed of embeds) {
+    const data = embed.data ?? {};
+    const text = [
+      data.author?.name ? `-# ${data.author.name}` : '',
+      data.title ? `## ${data.title}` : '',
+      data.description ?? '',
+      ...(data.fields ?? []).map((field) => `**${field.name}**\n${field.value}`),
+      data.footer?.text ? `-# ${data.footer.text}` : '',
+    ].filter(Boolean).join('\n\n');
+    texts.push(...displayParts(text));
+    if (data.image?.url) images.push(data.image.url);
+    if (data.thumbnail?.url) images.push(data.thumbnail.url);
+  }
+  const addImages = (urls) => {
+    for (const url of urls) {
+      const item = new MediaGalleryItemBuilder().setURL(url);
+      if (url === data.headerImageUrl && data.headerImageAltText) item.setDescription(data.headerImageAltText);
+      container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(item));
+    }
+  };
+  if (data.headerImagePosition !== 'bottom') addImages(images);
+  for (const text of texts) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+  if (data.headerImagePosition === 'bottom') addImages(images);
+  const rows = payload.components.filter((component) => component.data?.type === 1);
+  if (payload.components.length > rows.length) {
+    throw new Error('This panel contains unsupported controls for inside placement.');
+  }
+  for (const row of rows) container.addActionRowComponents(row);
+  payload.flags = MessageFlags.IsComponentsV2;
+  payload.embeds = [];
+  payload.components = [container];
+  return payload;
 }
 
 function createDraft(db, actorId, panelKey, now = new Date()) {
@@ -271,10 +362,18 @@ function editorPreview(draft) {
       ? [embed.setImage(data.headerImageUrl)]
       : [new EmbedBuilder().setColor(color ?? config.EMBED_COLORS.info).setImage(data.headerImageUrl), embed]
     : [embed];
+  const controls = editorButtons(draft);
+  controls.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+    .setCustomId(`gv:panel_editor:button_position:${draft.draft_id}`)
+    .setPlaceholder(`Buttons: ${data.buttonPosition === 'inside' ? 'inside panel' : data.buttonPosition === 'outside' ? 'outside panel' : 'current layout'}`)
+    .addOptions([
+      { label: 'Inside the panel', value: 'inside', default: data.buttonPosition === 'inside' },
+      { label: 'Outside the panel', value: 'outside', default: data.buttonPosition === 'outside' },
+    ])));
   return {
     embeds,
     components: [
-      ...editorButtons(draft),
+      ...controls,
       new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
         .setCustomId(`gv:panel_editor:channel:${draft.draft_id}`)
         .setPlaceholder('Choose where to publish this panel')
@@ -331,7 +430,10 @@ function colorModal(draft) {
 
 function imageModal(draft) {
   return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle(draft.panel_key === 'townjobs' ? 'Town Jobs Top Image' : 'Panel Header Image')
-    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('Image URL or server sticker ID').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512).setValue(draft.data.headerImageUrl).setPlaceholder('https://example.com/header.png or sticker ID')));
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('Image URL or server sticker ID').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512).setValue(draft.data.headerImageUrl).setPlaceholder('https://example.com/header.png or sticker ID')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('alt').setLabel('Image alt text (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(1000).setValue(draft.data.headerImageAltText).setPlaceholder('Describe the image for screen readers')),
+    );
 }
 
 function sectionsModal(draft) {
@@ -388,8 +490,9 @@ async function removeStoredPanelHeader(client, db, panelKey) {
 }
 
 async function renderPanelPayload(db, key, client) {
-  if (key === 'townjobs') return require('./townJobs').townJobsPanelPayload(db);
-  if (key === 'police_dashboard') return require('./tickets').policeDashboardPayload(db);
+  const settings = getPanelEditorConfig(db, key);
+  if (key === 'townjobs') return applyPanelButtonPosition(require('./townJobs').townJobsPanelPayload(db), settings.buttonPosition, settings);
+  if (key === 'police_dashboard') return applyPanelButtonPosition(require('./tickets').policeDashboardPayload(db), settings.buttonPosition, settings);
   let embed;
   let components;
   if (key === 'staff') {
@@ -400,14 +503,14 @@ async function renderPanelPayload(db, key, client) {
   } else if (key === 'economy') {
     const economy = require('./economy');
     const settings = economy.getEconomySettings(db);
-    return economy.economyPanelPayload(settings, db);
+    return applyPanelButtonPosition(economy.economyPanelPayload(settings, db), getPanelEditorConfig(db, key).buttonPosition, getPanelEditorConfig(db, key));
   } else if (key === 'economy_daily') {
     const economy = require('./economy');
     const settings = economy.getEconomySettings(db);
-    return economy.economyDailyPanelPayload(settings, db);
+    return applyPanelButtonPosition(economy.economyDailyPanelPayload(settings, db), getPanelEditorConfig(db, key).buttonPosition, getPanelEditorConfig(db, key));
   } else if (key === 'vehicle') {
     const vehicles = require('./vehicles');
-    return vehicles.vehiclePanelPayload(db);
+    return applyPanelButtonPosition(vehicles.vehiclePanelPayload(db), settings.buttonPosition, settings);
   } else if (key === 'atsv' || key === 'driver_license') {
     const applications = require('./applications');
     const payload = applications.applicationPanelPayload(key);
@@ -420,7 +523,7 @@ async function renderPanelPayload(db, key, client) {
     return null;
   }
   const customized = applyPanelCustomization(db, key, embed, components);
-  return { embeds: [customized.embed], components: customized.components };
+  return applyPanelButtonPosition({ embeds: [customized.embed], components: customized.components }, settings.buttonPosition, settings);
 }
 
 async function refreshExistingPanel(client, db, panelKey, data) {
@@ -454,10 +557,14 @@ async function refreshExistingPanel(client, db, panelKey, data) {
   if (data.headerImageUrl && panelKey !== 'townjobs') {
     if (payload.flags & MessageFlags.IsComponentsV2) {
       const container = payload.components?.find((component) => typeof component.addMediaGalleryComponents === 'function');
-      const vehicleAlreadyHasBottomImage = panelKey === 'vehicle' && data.headerImagePosition === 'bottom';
-      if (container && !vehicleAlreadyHasBottomImage) {
-        container.addMediaGalleryComponents(new MediaGalleryBuilder()
-          .addItems(new MediaGalleryItemBuilder().setURL(data.headerImageUrl)));
+      const alreadyPresent = container?.components.some((component) => component.data?.type === 12
+        && component.data.items?.some((item) => item.data?.media?.url === data.headerImageUrl));
+      if (container && !alreadyPresent) {
+        const item = new MediaGalleryItemBuilder().setURL(data.headerImageUrl);
+        if (data.headerImageAltText) item.setDescription(data.headerImageAltText);
+        const gallery = new MediaGalleryBuilder().addItems(item);
+        if (panelKey === 'vehicle' && data.headerImagePosition === 'bottom') container.addMediaGalleryComponents(gallery);
+        else container.components.unshift(gallery);
       }
     } else if (!(payload.embeds ?? []).some((embed) => embed.data?.image?.url === data.headerImageUrl)) {
       payload.embeds = [...(payload.embeds ?? []), new EmbedBuilder()
@@ -498,15 +605,20 @@ async function saveConfiguration(interaction, ctx, draft) {
   const now = new Date().toISOString();
   ctx.db.prepare(`
     INSERT INTO panel_editor_configs (panel_key, title, description, footer_text, author_text, color_hex,
-      header_image_url, header_image_position, fields_json, button_labels_json, updated_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      header_image_url, header_image_alt_text, header_image_position, button_position,
+      fields_json, fields_replace, button_labels_json, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(panel_key) DO UPDATE SET title = excluded.title, description = excluded.description,
       footer_text = excluded.footer_text, author_text = excluded.author_text, color_hex = excluded.color_hex,
-      header_image_url = excluded.header_image_url, header_image_position = excluded.header_image_position,
-      fields_json = excluded.fields_json, button_labels_json = excluded.button_labels_json,
+      header_image_url = excluded.header_image_url, header_image_alt_text = excluded.header_image_alt_text,
+      header_image_position = excluded.header_image_position, button_position = excluded.button_position,
+      fields_json = excluded.fields_json, fields_replace = excluded.fields_replace,
+      button_labels_json = excluded.button_labels_json,
       updated_by = excluded.updated_by, updated_at = excluded.updated_at
   `).run(draft.panel_key, data.title, data.description, data.footerText, data.authorText, data.colorHex,
-    data.headerImageUrl, data.headerImagePosition === 'bottom' ? 'bottom' : 'top', JSON.stringify(data.fields ?? []), JSON.stringify(data.buttonLabels), interaction.user.id, now);
+    data.headerImageUrl, data.headerImageAltText ?? '', data.headerImagePosition === 'bottom' ? 'bottom' : 'top',
+    data.buttonPosition ?? 'auto', JSON.stringify(data.fields ?? []), data.fieldsReplace ? 1 : 0,
+    JSON.stringify(data.buttonLabels), interaction.user.id, now);
   ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
   const target = panelTarget(ctx.db, draft.panel_key);
   if (target && validId(data.publishChannelId)) setConfigValue(ctx.db, target.channelKey, data.publishChannelId);
@@ -563,8 +675,25 @@ async function handlePanelEditorButton(interaction, ctx) {
 }
 
 async function handlePanelEditorSelect(interaction, ctx) {
-  if (interaction.customId !== 'gv:panel_editor:select') return null;
+  if (interaction.customId !== 'gv:panel_editor:select'
+    && !interaction.customId.startsWith('gv:panel_editor:button_position:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const positionMatch = interaction.customId.match(/^gv:panel_editor:button_position:([a-f0-9]{32})$/);
+  if (positionMatch) {
+    const draft = getDraft(ctx.db, positionMatch[1], interaction.user.id);
+    if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+    const [position] = interaction.values;
+    if (!['inside', 'outside'].includes(position)) return interaction.reply({ content: 'Choose inside or outside placement.', ephemeral: true });
+    try {
+      const payload = await renderPanelPayload(ctx.db, draft.panel_key, interaction.client);
+      if (payload) applyPanelButtonPosition(payload, position, draft.data);
+    } catch (error) {
+      return interaction.reply({ content: error.message, ephemeral: true });
+    }
+    draft.data.buttonPosition = position;
+    saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+    return interaction.update(editorPreview(draft));
+  }
   const panelKey = interaction.values[0];
   if (!panelDefinitions[panelKey]) return interaction.reply({ content: 'That panel type is not supported.', ephemeral: true });
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
@@ -628,6 +757,10 @@ async function handlePanelEditorModal(interaction, ctx) {
         authorText: interaction.fields.getTextInputValue('author').trim(),
         buttonLabels,
       });
+      if (['economy', 'economy_daily', 'vehicle'].includes(draft.panel_key) && !data.fieldsReplace) {
+        data.fields = [];
+        data.fieldsReplace = true;
+      }
     }
   } else if (match[1] === 'color') {
     const color = interaction.fields.getTextInputValue('color').trim();
@@ -635,6 +768,8 @@ async function handlePanelEditorModal(interaction, ctx) {
     data.colorHex = color.startsWith('#') ? color.toUpperCase() : `#${color.toUpperCase()}`;
   } else if (match[1] === 'image') {
     let image = interaction.fields.getTextInputValue('image').trim();
+    const altText = interaction.fields.getTextInputValue('alt').trim();
+    if (altText.length > 1000) return interaction.reply({ content: 'Image alt text must be 1,000 characters or fewer.', ephemeral: true });
     if (/^\d{17,20}$/.test(image)) {
       let sticker;
       try {
@@ -653,6 +788,7 @@ async function handlePanelEditorModal(interaction, ctx) {
     }
     if (!isHttpsUrl(image)) return interaction.reply({ content: 'Enter a valid HTTPS image URL or a sticker ID from this server.', ephemeral: true });
     data.headerImageUrl = image;
+    data.headerImageAltText = image ? altText : '';
     if (draft.panel_key === 'townjobs') data.headerImagePosition = 'top';
   } else {
     const raw = interaction.fields.getTextInputValue('fields').trim();
@@ -664,6 +800,7 @@ async function handlePanelEditorModal(interaction, ctx) {
       return interaction.reply({ content: 'Sections need a field number from 1–25, a 1–256 character heading, and a 1–1,024 character description.', ephemeral: true });
     }
     data.fields = fields;
+    data.fieldsReplace = true;
   }
   saveDraft(ctx.db, draft.draft_id, interaction.user.id, data);
   return interaction.reply({ ...editorPreview({ ...draft, data }), ephemeral: true });

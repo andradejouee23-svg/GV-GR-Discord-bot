@@ -15,6 +15,7 @@ const {
   handlePanelEditorSelect,
   panelDefinitions,
   renderPanelEmbed,
+  renderPanelPayload,
 } = require('../src/commands/panelEditor');
 const { setConfigValue } = require('../src/utils/discord');
 const { issueTicket } = require('../src/commands/tickets');
@@ -126,7 +127,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   }), { db: env.db });
   const imagePreview = await handlePanelEditorModal(managerInteraction(env, {
     customId: imageModal.data.custom_id,
-    fields: { getTextInputValue: () => 'https://example.com/gv-header.png' },
+    fields: { getTextInputValue: (key) => key === 'image' ? 'https://example.com/gv-header.png' : 'Greenville economy banner' },
   }), { db: env.db });
   assert.equal(imagePreview.embeds[0].data.image.url, 'https://example.com/gv-header.png');
   assert.match(imagePreview.embeds[1].data.title, /GV GR • Community Economy/);
@@ -140,6 +141,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(saved.title, 'GV GR • Community Economy');
   assert.equal(saved.colorHex, '#5865F2');
   assert.equal(saved.headerImageUrl, 'https://example.com/gv-header.png');
+  assert.equal(saved.headerImageAltText, 'Greenville economy banner');
   assert.equal(saved.buttonLabels[0].label, 'Open wallet');
   assert.equal(env.sends.length, 0);
   assert.equal(env.edits.length, 1);
@@ -147,6 +149,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /GV GR • Community Economy/);
   assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /COMMUNITY SERVICES/);
   assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /https:\/\/example\.com\/gv-header\.png/);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Greenville economy banner/);
   assert.ok(env.edits[0].components[0].components
     .flatMap((component) => component.components ?? [])
     .some((button) => button.data?.custom_id === 'gv:economy:wallet'));
@@ -184,6 +187,24 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(getPanelEditorConfig(env.db, 'economy').headerImageUrl, '');
   assert.equal(getPanelEditorConfig(env.db, 'economy').headerMessageId, null);
   assert.equal(env.deleted.length, 0);
+});
+
+test('built-in panel editor moves Economy buttons inside or outside its Components V2 container', async (t) => {
+  const env = setup(t);
+  const now = new Date().toISOString();
+  env.db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, button_position, updated_by, updated_at)
+    VALUES ('economy', 'outside', ?, ?)
+  `).run(managerId, now);
+  const outside = await renderPanelPayload(env.db, 'economy', env.client);
+  assert.equal(outside.components.length, 4);
+  assert.equal(outside.components[0].toJSON().components.some((component) => component.type === 1), false);
+  assert.equal(outside.components.slice(1).every((component) => component.toJSON().type === 1), true);
+
+  env.db.prepare('UPDATE panel_editor_configs SET button_position = ? WHERE panel_key = ?').run('inside', 'economy');
+  const inside = await renderPanelPayload(env.db, 'economy', env.client);
+  assert.equal(inside.components.length, 1);
+  assert.equal(inside.components[0].toJSON().components.filter((component) => component.type === 1).length, 3);
 });
 
 test('panel editor clears inherited author text when the saved override is blank', (t) => {
@@ -395,6 +416,25 @@ test('panel editor refreshes the existing Vehicle Registration panel without cha
   ]);
 });
 
+test('panel section edits replace old vehicle instructions and blank sections clear them', (t) => {
+  const env = setup(t);
+  const now = new Date().toISOString();
+  env.db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, description, fields_json, fields_replace, updated_by, updated_at)
+    VALUES ('vehicle', 'Only this instruction remains.', ?, 1, ?, ?)
+  `).run(JSON.stringify([{ index: 0, name: 'New requirements', value: 'Only this instruction remains.', inline: false }]), managerId, now);
+  const payload = require('../src/commands/vehicles').vehiclePanelPayload(env.db);
+  const display = JSON.stringify(payload.components[0].toJSON());
+  assert.match(display, /New requirements/);
+  assert.doesNotMatch(display, /CIVILIAN VEHICLES ONLY|Prepare|Decision and status/);
+
+  env.db.prepare('UPDATE panel_editor_configs SET description = ?, fields_json = ?, fields_replace = 1 WHERE panel_key = ?')
+    .run('Replacement text only.', '[]', 'vehicle');
+  const clearedPayload = require('../src/commands/vehicles').vehiclePanelPayload(env.db);
+  const clearedDisplay = JSON.stringify(clearedPayload.components[0].toJSON());
+  assert.doesNotMatch(clearedDisplay, /CIVILIAN VEHICLES ONLY|Prepare|Decision and status/);
+});
+
 test('Town Jobs editor only changes display text and its in-panel top image', async (t) => {
   const env = setup(t);
   const roleId = '1666064708795306151';
@@ -410,7 +450,7 @@ test('Town Jobs editor only changes display text and its in-panel top image', as
   }), { db: env.db });
   assert.match(getPanelEditorConfig(env.db, 'townjobs').headerImageUrl, /placehold\.co/);
   assert.deepEqual(preview.components.flatMap((row) => row.components).map((button) => button.data.custom_id.split(':')[2]), [
-    'text', 'image', 'save', 'cancel', 'channel',
+    'text', 'image', 'save', 'cancel', 'button_position', 'channel',
   ]);
   const textModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: preview.components[0].components[0].data.custom_id, showModal: async (modal) => modal,

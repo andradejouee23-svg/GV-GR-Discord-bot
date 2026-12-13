@@ -153,11 +153,12 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
   container.addSeparatorComponents(new SeparatorBuilder()
     .setDivider(true)
     .setSpacing(SeparatorSpacingSize.Small));
-  container.addActionRowComponents(new ActionRowBuilder().addComponents(buttons));
+  const actionRow = new ActionRowBuilder().addComponents(buttons);
+  if (panel.buttonPosition !== 'outside') container.addActionRowComponents(actionRow);
   return {
     flags: MessageFlags.IsComponentsV2,
     embeds: [],
-    components: [container],
+    components: panel.buttonPosition === 'outside' ? [container, actionRow] : [container],
     allowedMentions: { parse: [] },
   };
 }

@@ -218,7 +218,7 @@ async function submitSessionModal(interaction, ctx) {
   return publishSessionAnnouncement(interaction, ctx, host, name, description);
 }
 
-async function publishSessionAnnouncement(interaction, ctx, host, name, description, defaults = getSessionQuickStartDefaults(ctx.db)) {
+async function publishSessionAnnouncement(interaction, ctx, host, name, description, defaults = getSessionQuickStartDefaults(ctx.db), quickStart = false) {
   const now = new Date().toISOString();
   const rewardAmount = defaults.buttonUrl && Number.isSafeInteger(defaults.rewardAmount)
     && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000
@@ -237,8 +237,8 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   })();
   if (!sessionId) return interaction.reply({ content: 'Another RP session is already active. End it before starting a new one.', ephemeral: true });
 
-  const embed = makeEmbed(defaults.color, `🎙️ GV GR • ${name}`,
-    `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? `\n\n💵 Use **Claim $${new Intl.NumberFormat('en-US').format(rewardAmount)}** for a one-time session reward.` : ''}`)
+  const liveDetails = `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? `\n\n💵 Use **Claim $${new Intl.NumberFormat('en-US').format(rewardAmount)}** for a one-time session reward.` : ''}`;
+  const embed = makeEmbed(defaults.color, `🎙️ GV GR • ${name}`, quickStart ? description || ' ' : liveDetails)
     .setFooter({ text: defaults.footer || 'GV GR • RP Session' })
     .setTimestamp(new Date(now));
   if (defaults.imageUrl) embed.setImage(defaults.imageUrl);
@@ -277,7 +277,7 @@ async function handleSessionPanelButton(interaction, ctx) {
       return interaction.reply({ content: 'An RP session is already active. End it before starting another.', ephemeral: true });
     }
     const defaults = getSessionQuickStartDefaults(ctx.db);
-    return publishSessionAnnouncement(interaction, ctx, host, defaults.name, defaults.description, defaults);
+    return publishSessionAnnouncement(interaction, ctx, host, defaults.name, defaults.description, defaults, true);
   }
   if (interaction.customId === 'gv:session_panel:start') {
     const host = await fetchGuildMember(interaction.guild, interaction.user.id);
