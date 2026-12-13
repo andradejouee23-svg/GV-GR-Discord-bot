@@ -12,6 +12,7 @@ const {
   handleCustomPanelSelect,
   panelPreviewPayload,
   parsePanelButtons,
+  parsePanelDropdown,
   restorePanelVersion,
 } = require('../src/commands/customPanels');
 const { addOrUpdateQuestion, createUniversalForm, setFormEnabled } = require('../src/commands/universalForms');
@@ -186,6 +187,48 @@ test('custom panel actions accept only supported features, enabled forms, and pa
   assert.match(parsePanelButtons(db, guildId, 'Run code||danger|shell').error, /supported feature/i);
   assert.match(parsePanelButtons(db, guildId, 'Apply||success|form:missing').error, /enabled Universal Form/i);
   assert.match(parsePanelButtons(db, guildId, 'Wallet||invalid|wallet').error, /supported style/i);
+});
+
+test('custom panel dropdowns publish supported actions and return custom replies privately', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'c'.repeat(32);
+  insertPanel(db, { panelId });
+  const parsed = parsePanelDropdown(db, guildId, 'Choose a tool', [
+    'Private reply|Only you can see this||reply:Your application is ready.',
+    'Website|Open the community website|🌐|link:https://example.com',
+    `Role|Request a configured role||role:${newChannelId}`,
+    `Channel|Open a server channel||channel:${newChannelId}`,
+    'DM|Send yourself a private note||dm:Your request was received.',
+  ].join('\n'));
+  assert.equal(parsed.options.length, 5);
+  assert.match(parsePanelDropdown(db, guildId, '', 'Run code|||shell').error, /supported feature/i);
+
+  const open = managerInteraction(`gv:custom_panel:dropdown:${panelId}`, db, {});
+  open.showModal = async (modal) => modal;
+  const modal = await handleCustomPanelButton(open, { db });
+  assert.equal(modal.data.custom_id, `gv:custom_panel:modal:dropdown:${panelId}`);
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:dropdown:${panelId}`, db, {}),
+    fields: { getTextInputValue: (key) => key === 'placeholder' ? 'Choose a tool' : 'Private reply|Only you can see this||reply:Your application is ready.' },
+  }, { db });
+
+  const saved = db.prepare('SELECT * FROM custom_panel_dropdowns WHERE panel_id = ?').get(panelId);
+  const option = JSON.parse(saved.options_json)[0];
+  const panel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  const preview = panelPreviewPayload(db, panel);
+  const menu = preview.components.find((row) => row.components[0].data.custom_id === `gv:custom_panel:menu:${panelId}`);
+  assert.ok(menu);
+  assert.equal(menu.components[0].options[0].data.label, 'Private reply');
+
+  let response;
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:menu:${panelId}`, db, {}),
+    values: [option.option_id],
+    reply: async (payload) => { response = payload; return payload; },
+  }, { db });
+  assert.equal(response.ephemeral, true);
+  assert.equal(response.content, 'Your application is ready.');
 });
 
 test('custom panels can place buttons inside or outside a container and toggle a divider', async (t) => {

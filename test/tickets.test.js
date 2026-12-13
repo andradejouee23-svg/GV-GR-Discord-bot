@@ -205,6 +205,7 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   assert.match(paid.content, /paid from your wallet/);
   assert.equal(getWallet(db, playerId).wallet_balance, 170);
   const editedPanel = publicEdits.at(-1).components[0];
+  assert.equal(editedPanel.data.accent_color, config.EMBED_COLORS.active);
   assert.equal(editedPanel.components.at(-1).components.some((button) => button.data.custom_id.startsWith('gv:ticket:public:pay:')), false);
 });
 

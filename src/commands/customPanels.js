@@ -93,6 +93,17 @@ function panelButtons(db, panelId) {
   return db.prepare('SELECT * FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panelId);
 }
 
+function panelDropdown(db, panelId) {
+  const saved = db.prepare('SELECT * FROM custom_panel_dropdowns WHERE panel_id = ?').get(panelId);
+  return saved ? { ...saved, options: JSON.parse(saved.options_json) } : null;
+}
+
+function dropdownButtonLimit(panel) {
+  if (panel.button_position === 'inside') return 25;
+  if (panel.divider_enabled || (panel.image_url && panel.image_mode === 'alt_text')) return 15;
+  return 20;
+}
+
 function snapshotCustomPanel(db, panelId, actorId, reason) {
   const panel = db.prepare(`
     SELECT name, title, description, color_hex, footer_text, image_url, image_mode, image_alt_text,
@@ -103,7 +114,7 @@ function snapshotCustomPanel(db, panelId, actorId, reason) {
   db.prepare(`
     INSERT INTO custom_panel_versions (version_id, panel_id, reason, snapshot_json, created_by, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
-  `).run(makeId(), panelId, reason, JSON.stringify({ panel, buttons: panelButtons(db, panelId) }),
+  `).run(makeId(), panelId, reason, JSON.stringify({ panel, buttons: panelButtons(db, panelId), dropdown: panelDropdown(db, panelId) }),
     actorId, new Date().toISOString());
 }
 
@@ -141,6 +152,20 @@ function customPanelComponents(db, panelId, { disabled = false } = {}) {
       row.addComponents(builder);
     }
     rows.push(row);
+  }
+  const dropdown = panelDropdown(db, panelId);
+  if (dropdown) {
+    const menu = new StringSelectMenuBuilder()
+      .setCustomId(`gv:custom_panel:menu:${panelId}`)
+      .setPlaceholder(dropdown.placeholder)
+      .setDisabled(disabled)
+      .addOptions(dropdown.options.map((option) => ({
+        label: option.label,
+        value: option.option_id,
+        ...(option.description ? { description: option.description } : {}),
+        ...(option.emoji ? { emoji: option.emoji } : {}),
+      })));
+    rows.push(new ActionRowBuilder().addComponents(menu));
   }
   return rows;
 }
@@ -239,6 +264,7 @@ function panelControls(panelId) {
     ),
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:custom_panel:publish:${panelId}`).setLabel('Publish / Update').setEmoji('📣').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`gv:custom_panel:dropdown:${panelId}`).setLabel('Edit Dropdown').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:versions:${panelId}`).setLabel('Versions / Rollback').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:archive:${panelId}`).setLabel('Archive').setStyle(ButtonStyle.Danger),
     ),
@@ -247,11 +273,13 @@ function panelControls(panelId) {
 
 function customPanelDetailsPayload(db, panel, notice = '') {
   const buttons = panelButtons(db, panel.panel_id);
+  const dropdown = panelDropdown(db, panel.panel_id);
   const description = [
     notice,
     `**Panel ID:** \`${panel.panel_id}\``,
     `**Status:** ${panel.channel_id && panel.message_id ? `Published in <#${panel.channel_id}>` : 'Not published'}`,
     `**Buttons:** ${buttons.length}/25 · ${panel.button_position === 'inside' ? 'inside panel' : 'outside panel'}`,
+    `**Dropdown:** ${dropdown ? `${dropdown.options.length} options` : 'None'}`,
     `**Divider:** ${panel.divider_enabled ? 'On' : 'Off'}`,
     `**Image display:** ${panel.image_mode === 'alt_text' ? 'Alt text' : 'Standard'}${panel.image_alt_text ? ' (description saved)' : ''}`,
     `**Saved versions:** ${db.prepare('SELECT COUNT(*) AS count FROM custom_panel_versions WHERE panel_id = ?').get(panel.panel_id).count}`,
@@ -322,6 +350,24 @@ function buttonListModal(db, panel) {
       .setPlaceholder('Wallet||secondary|wallet\nRules||secondary|link:https://example.com')));
 }
 
+function dropdownModal(db, panel) {
+  const dropdown = panelDropdown(db, panel.panel_id);
+  const options = dropdown?.options ?? [];
+  const value = options.map((option) =>
+    `${option.label}|${option.description}|${option.emoji}|${option.action_type === 'feature' ? option.action_value : option.action_type === 'form' ? `form:${option.action_value}` : `panel:${option.action_value}`}`)
+    .join('\n');
+  return new ModalBuilder().setCustomId(`gv:custom_panel:modal:dropdown:${panel.panel_id}`).setTitle('Configure Panel Dropdown')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('placeholder')
+        .setLabel('Dropdown placeholder').setStyle(TextInputStyle.Short).setMaxLength(150)
+        .setRequired(false).setValue(dropdown?.placeholder ?? 'Choose an action')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('options')
+        .setLabel('Format: label|description|emoji|action').setStyle(TextInputStyle.Paragraph)
+        .setMaxLength(4000).setRequired(false).setValue(value)
+        .setPlaceholder('Wallet|View your balance||wallet\nRules|Open community rules|📘|link:https://example.com/rules')),
+    );
+}
+
 function validateButtonAction(db, guildId, rawAction) {
   const action = String(rawAction ?? '').trim();
   if (featureActions.has(action)) return { type: 'feature', value: action };
@@ -345,7 +391,25 @@ function validateButtonAction(db, guildId, rawAction) {
     if (navigablePanels.has(panelKey)) return { type: 'panel', value: panelKey };
     return { error: 'Choose a supported public panel to open.' };
   }
-  return { error: 'Choose a supported feature, enabled form ID, panel key, or HTTPS link.' };
+  if (action.startsWith('role:') && /^\d{17,20}$/.test(action.slice(5))) return { type: 'panel', value: action };
+  if (action.startsWith('channel:') && /^\d{17,20}$/.test(action.slice(8))) return { type: 'panel', value: action };
+  if (action.startsWith('dm:') && action.slice(3).trim().length > 0 && action.slice(3).length <= 2000) {
+    return { type: 'panel', value: `dm:${action.slice(3).trim()}` };
+  }
+  if (action.startsWith('reply:') && action.slice(6).trim().length > 0 && action.slice(6).length <= 2000) {
+    return { type: 'panel', value: `reply:${action.slice(6).trim()}` };
+  }
+  if ((action.startsWith('role:') && /^\d{17,20}$/.test(action.slice(5)))
+    || (action.startsWith('channel:') && /^\d{17,20}$/.test(action.slice(8)))) {
+    return { type: 'panel', value: action };
+  }
+  if (action.startsWith('dm:') && action.slice(3).trim().length > 0 && action.slice(3).length <= 2000) {
+    return { type: 'panel', value: `dm:${action.slice(3).trim()}` };
+  }
+  if (action.startsWith('reply:') && action.slice(6).trim().length > 0 && action.slice(6).length <= 2000) {
+    return { type: 'panel', value: `reply:${action.slice(6).trim()}` };
+  }
+  return { error: 'Choose a supported feature, enabled form ID, panel key, HTTPS link, role/channel ID, dm:message, or reply:message.' };
 }
 
 function parsePanelButtons(db, guildId, text) {
@@ -374,6 +438,59 @@ function parsePanelButtons(db, guildId, text) {
     buttons.push({ position, label: cleanLabel, emoji: cleanEmoji, style: cleanStyle, ...action });
   }
   return { buttons };
+}
+
+function parsePanelDropdown(db, guildId, placeholder, text) {
+  const cleanPlaceholder = String(placeholder ?? '').trim() || 'Choose an action';
+  if (cleanPlaceholder.length > 150) return { error: 'Dropdown placeholder must be 150 characters or fewer.' };
+  const lines = String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+  if (lines.length > 25) return { error: 'A dropdown can contain at most 25 options.' };
+  const options = [];
+  for (const [position, line] of lines.entries()) {
+    const parts = line.split('|');
+    if (parts.length > 4) return { error: `Dropdown option ${position + 1} has too many | separators.` };
+    const [label = '', description = '', emoji = '', rawAction = ''] = parts;
+    const cleanLabel = label.trim();
+    const cleanDescription = description.trim();
+    const cleanEmoji = emoji.trim();
+    if (!cleanLabel || cleanLabel.length > 100 || cleanDescription.length > 100 || cleanEmoji.length > 100) {
+      return { error: `Dropdown option ${position + 1} needs a 1–100 character label, optional 100-character description, and valid emoji.` };
+    }
+    const action = validateButtonAction(db, guildId, rawAction);
+    if (action.error) return { error: `Dropdown option ${position + 1}: ${action.error}` };
+    options.push({ option_id: makeId(), label: cleanLabel, description: cleanDescription, emoji: cleanEmoji,
+      action_type: action.type, action_value: action.value });
+  }
+  if (options.length) {
+    try {
+      new StringSelectMenuBuilder().setCustomId('gv:custom_panel:validate')
+        .setPlaceholder(cleanPlaceholder)
+        .addOptions(options.map((option) => ({ label: option.label, value: option.option_id,
+          ...(option.description ? { description: option.description } : {}),
+          ...(option.emoji ? { emoji: option.emoji } : {}) }))).toJSON();
+    } catch {
+      return { error: 'The dropdown contains an invalid label, emoji, or option.' };
+    }
+  }
+  return { placeholder: cleanPlaceholder, options };
+}
+
+function savePanelDropdown(db, panelId, dropdown, actorId) {
+  snapshotCustomPanel(db, panelId, actorId, 'Dropdown configuration changed');
+  if (!dropdown.options.length) {
+    db.prepare('DELETE FROM custom_panel_dropdowns WHERE panel_id = ?').run(panelId);
+    return;
+  }
+  const buttons = panelButtons(db, panelId);
+  const panel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  if (buttons.length > dropdownButtonLimit(panel)) {
+    throw new Error(`A panel with this dropdown layout can have at most ${dropdownButtonLimit(panel)} buttons.`);
+  }
+  db.prepare(`
+    INSERT INTO custom_panel_dropdowns (panel_id, placeholder, options_json) VALUES (?, ?, ?)
+    ON CONFLICT(panel_id) DO UPDATE SET placeholder = excluded.placeholder, options_json = excluded.options_json
+  `).run(panelId, dropdown.placeholder, JSON.stringify(dropdown.options));
+  db.prepare('UPDATE custom_panels SET updated_at = ? WHERE panel_id = ?').run(new Date().toISOString(), panelId);
 }
 
 function savePanelButtons(db, panelId, buttons, actorId) {
@@ -476,6 +593,23 @@ function panelVersionPreviewPayload(db, panel, version) {
   };
 }
 
+function validStoredAction(db, guildId, actionType, actionValue) {
+  if (typeof actionValue !== 'string') return false;
+  if (actionType === 'feature') return featureActions.has(actionValue);
+  if (actionType === 'form') {
+    return /^[a-f0-9]{32}$/.test(actionValue)
+      && Boolean(db.prepare('SELECT form_id FROM universal_forms WHERE form_id = ? AND guild_id = ?').get(actionValue, guildId));
+  }
+  if (actionType !== 'panel') return false;
+  if (navigablePanels.has(actionValue)) return true;
+  if (actionValue.startsWith('url:')) return validImageUrl(actionValue.slice(4));
+  if (actionValue.startsWith('role:') || actionValue.startsWith('channel:')) {
+    return /^\d{17,20}$/.test(actionValue.slice(actionValue.indexOf(':') + 1));
+  }
+  return (actionValue.startsWith('dm:') && actionValue.slice(3).trim().length > 0 && actionValue.length <= 2003)
+    || (actionValue.startsWith('reply:') && actionValue.slice(6).trim().length > 0 && actionValue.length <= 2006);
+}
+
 function restorePanelVersion(db, panel, version, actorId) {
   let snapshot;
   try {
@@ -500,11 +634,7 @@ function restorePanelVersion(db, panel, version, actorId) {
   for (const [position, button] of buttons.entries()) {
     if (!button || !/^[a-f0-9]{32}$/.test(button.button_id) || typeof button.label !== 'string'
       || typeof button.emoji !== 'string' || !Object.hasOwn(buttonStyles, button.style)
-      || !['feature', 'form', 'panel'].includes(button.action_type) || typeof button.action_value !== 'string'
-      || (button.action_type === 'feature' && !featureActions.has(button.action_value))
-      || (button.action_type === 'panel' && !navigablePanels.has(button.action_value))
-      || (button.action_type === 'form' && (!/^[a-f0-9]{32}$/.test(button.action_value)
-        || !db.prepare('SELECT form_id FROM universal_forms WHERE form_id = ? AND guild_id = ?').get(button.action_value, panel.guild_id)))) {
+      || !validStoredAction(db, panel.guild_id, button.action_type, button.action_value)) {
       return { error: `Saved version button ${position + 1} is invalid and cannot be restored.` };
     }
     try {
@@ -515,6 +645,16 @@ function restorePanelVersion(db, panel, version, actorId) {
     } catch {
       return { error: `Saved version button ${position + 1} has invalid Discord button data.` };
     }
+  }
+  const dropdown = snapshot.dropdown ?? null;
+  if (dropdown && (typeof dropdown.placeholder !== 'string' || dropdown.placeholder.length > 150
+    || !Array.isArray(dropdown.options) || dropdown.options.length > 25 || buttons.length > dropdownButtonLimit(savedPanel)
+    || dropdown.options.some((option) => !option || !/^[a-f0-9]{32}$/.test(option.option_id)
+      || typeof option.label !== 'string' || !option.label || option.label.length > 100
+      || typeof option.description !== 'string' || option.description.length > 100
+      || typeof option.emoji !== 'string' || option.emoji.length > 100
+      || !validStoredAction(db, panel.guild_id, option.action_type, option.action_value)))) {
+    return { error: 'This saved version has an invalid dropdown and cannot be restored.' };
   }
   const restore = db.transaction(() => {
     snapshotCustomPanel(db, panel.panel_id, actorId, 'Before version restore');
@@ -534,6 +674,14 @@ function restorePanelVersion(db, panel, version, actorId) {
     `);
     buttons.forEach((button, position) => insert.run(button.button_id, panel.panel_id, position,
       button.label, button.emoji, button.style, button.action_type, button.action_value));
+    if (dropdown) {
+      db.prepare(`
+        INSERT INTO custom_panel_dropdowns (panel_id, placeholder, options_json) VALUES (?, ?, ?)
+        ON CONFLICT(panel_id) DO UPDATE SET placeholder = excluded.placeholder, options_json = excluded.options_json
+      `).run(panel.panel_id, dropdown.placeholder, JSON.stringify(dropdown.options));
+    } else {
+      db.prepare('DELETE FROM custom_panel_dropdowns WHERE panel_id = ?').run(panel.panel_id);
+    }
   });
   restore();
   return { ok: true };
@@ -558,6 +706,89 @@ function customPanelMenu(db, guildId) {
   return rows;
 }
 
+async function executePanelAction(interaction, ctx, actionType, actionValue) {
+  if (actionType === 'form') {
+    return require('./universalForms').openUniversalFormById(interaction, ctx, actionValue);
+  }
+  if (actionType === 'panel') {
+    if (actionValue.startsWith('reply:')) {
+      return interaction.reply({ content: actionValue.slice(6), ephemeral: true, allowedMentions: { parse: [] } });
+    }
+    if (actionValue.startsWith('dm:')) {
+      try {
+        await interaction.user.send({ content: actionValue.slice(3), allowedMentions: { parse: [] } });
+        return interaction.reply({ content: 'I sent you a private message.', ephemeral: true });
+      } catch {
+        return interaction.reply({ content: 'I could not send you a DM. Check your server privacy settings and try again.', ephemeral: true });
+      }
+    }
+    if (actionValue.startsWith('role:')) {
+      const guild = interaction.guild;
+      const role = await guild?.roles?.fetch(actionValue.slice(5)).catch(() => null);
+      const botMember = guild?.members?.me;
+      if (!role || role.managed || role.permissions?.has(PermissionFlagsBits.Administrator)
+        || !botMember?.permissions?.has(PermissionFlagsBits.ManageRoles)
+        || botMember.roles.highest.comparePositionTo(role) <= 0) {
+        return interaction.reply({ content: 'That role cannot be assigned by this panel.', ephemeral: true });
+      }
+      const member = interaction.member?.roles?.add
+        ? interaction.member
+        : await guild.members.fetch(interaction.user.id).catch(() => null);
+      if (!member?.roles?.add) return interaction.reply({ content: 'I could not find your server membership.', ephemeral: true });
+      try {
+        await member.roles.add(role, 'Self-assigned through a configured GV GR panel');
+        return interaction.reply({ content: `Added the **${role.name}** role.`, ephemeral: true });
+      } catch {
+        return interaction.reply({ content: 'I could not assign that role. Check the bot role hierarchy and permissions.', ephemeral: true });
+      }
+    }
+    if (actionValue.startsWith('url:') || actionValue.startsWith('channel:')) {
+      const url = actionValue.startsWith('url:')
+        ? actionValue.slice(4)
+        : `https://discord.com/channels/${interaction.guildId}/${actionValue.slice(8)}`;
+      const label = actionValue.startsWith('url:') ? 'Open link' : 'Open channel';
+      return interaction.reply({
+        content: label,
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(label).setURL(url),
+        )],
+        ephemeral: true,
+      });
+    }
+    const payload = await require('./panelEditor').renderPanelPayload(ctx.db, actionValue, interaction.client);
+    return payload
+      ? interaction.reply({ ...payload, ephemeral: true })
+      : interaction.reply({ content: 'That panel is no longer available.', ephemeral: true });
+  }
+  const routes = {
+    wallet: ['economy', 'gv:economy:wallet'],
+    work: ['economy', 'gv:economy:work'],
+    bank: ['economy', 'gv:economy:bank'],
+    shop: ['economy', 'gv:economy:shop'],
+    games: ['economy', 'gv:economy:games'],
+    leaderboard: ['economy', 'gv:economy:leaderboard'],
+    transactions: ['economy', 'gv:economy:transactions'],
+    daily: ['economy', 'gv:economy:daily'],
+    inventory: ['economy', 'gv:economy:inventory'],
+    transfer: ['economy', 'gv:economy:transfer'],
+    delivery: ['economy', 'gv:economy:delivery:start'],
+    tickets: ['police', 'gv:economy:tickets'],
+    vehicle_register: ['vehicle', 'gv:vehicle:register'],
+    vehicle_mine: ['vehicle', 'gv:vehicle:mine'],
+    atsv: ['workflow', 'atsv'],
+    driver_license: ['workflow', 'driver_license'],
+  };
+  const route = routes[actionValue];
+  if (!route) return interaction.reply({ content: 'This configured panel action is not supported.', ephemeral: true });
+  if (route[0] === 'economy') return require('./economy').handleEconomyButton(interaction, ctx, route[1]);
+  if (route[0] === 'police') return require('./tickets').handlePoliceButton(interaction, ctx, route[1]);
+  if (route[0] === 'vehicle') return require('./vehicles').handleVehicleButton(interaction, ctx, route[1]);
+  const form = ctx.db.prepare('SELECT form_id FROM universal_forms WHERE guild_id = ? AND workflow_type = ? AND enabled = 1 AND deleted_at IS NULL')
+    .get(interaction.guildId, route[1]);
+  if (!form) return interaction.reply({ content: 'That application is not enabled yet.', ephemeral: true });
+  return require('./universalForms').openUniversalFormById(interaction, ctx, form.form_id);
+}
+
 async function handleCustomPanelButton(interaction, ctx) {
   if (!interaction.customId.startsWith('gv:custom_panel:')) return null;
   if (interaction.customId.startsWith('gv:custom_panel:button:')) {
@@ -568,42 +799,7 @@ async function handleCustomPanelButton(interaction, ctx) {
       WHERE b.button_id = ? AND p.guild_id = ?
     `).get(buttonId, interaction.guildId);
     if (!button || button.archived_at) return interaction.reply({ content: 'This panel action is no longer available.', ephemeral: true });
-    if (button.action_type === 'form') {
-      return require('./universalForms').openUniversalFormById(interaction, ctx, button.action_value);
-    }
-    if (button.action_type === 'panel') {
-      const payload = await require('./panelEditor').renderPanelPayload(ctx.db, button.action_value, interaction.client);
-      return payload
-        ? interaction.reply({ ...payload, ephemeral: true })
-        : interaction.reply({ content: 'That panel is no longer available.', ephemeral: true });
-    }
-    const routes = {
-      wallet: ['economy', 'gv:economy:wallet'],
-      work: ['economy', 'gv:economy:work'],
-      bank: ['economy', 'gv:economy:bank'],
-      shop: ['economy', 'gv:economy:shop'],
-      games: ['economy', 'gv:economy:games'],
-      leaderboard: ['economy', 'gv:economy:leaderboard'],
-      transactions: ['economy', 'gv:economy:transactions'],
-      daily: ['economy', 'gv:economy:daily'],
-      inventory: ['economy', 'gv:economy:inventory'],
-      transfer: ['economy', 'gv:economy:transfer'],
-      delivery: ['economy', 'gv:economy:delivery:start'],
-      tickets: ['police', 'gv:economy:tickets'],
-      vehicle_register: ['vehicle', 'gv:vehicle:register'],
-      vehicle_mine: ['vehicle', 'gv:vehicle:mine'],
-      atsv: ['workflow', 'atsv'],
-      driver_license: ['workflow', 'driver_license'],
-    };
-    const route = routes[button.action_value];
-    if (!route) return interaction.reply({ content: 'This configured panel action is not supported.', ephemeral: true });
-    if (route[0] === 'economy') return require('./economy').handleEconomyButton(interaction, ctx, route[1]);
-    if (route[0] === 'police') return require('./tickets').handlePoliceButton(interaction, ctx, route[1]);
-    if (route[0] === 'vehicle') return require('./vehicles').handleVehicleButton(interaction, ctx, route[1]);
-    const form = ctx.db.prepare('SELECT form_id FROM universal_forms WHERE guild_id = ? AND workflow_type = ? AND enabled = 1 AND deleted_at IS NULL')
-      .get(interaction.guildId, route[1]);
-    if (!form) return interaction.reply({ content: 'That application is not enabled yet.', ephemeral: true });
-    return require('./universalForms').openUniversalFormById(interaction, ctx, form.form_id);
+    return executePanelAction(interaction, ctx, button.action_type, button.action_value);
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (interaction.customId === 'gv:custom_panel:create') return interaction.showModal(createPanelModal());
@@ -655,13 +851,14 @@ async function handleCustomPanelButton(interaction, ctx) {
     return interaction.update(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId),
       'Saved version restored to the draft. Publish / Update to apply it to the live panel.'));
   }
-  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|image|layout|layout_back|preview|publish|archive|versions):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|versions):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This custom panel control is not recognized.', ephemeral: true });
   const [, action, panelId] = match;
   const panel = panelById(ctx.db, panelId, interaction.guildId);
   if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
   if (action === 'edit') return interaction.showModal(panelEditModal(panel));
   if (action === 'buttons') return interaction.showModal(buttonListModal(ctx.db, panel));
+  if (action === 'dropdown') return interaction.showModal(dropdownModal(ctx.db, panel));
   if (action === 'image') return interaction.showModal(panelImageModal(panel));
   if (action === 'layout') return interaction.update(panelLayoutPayload(panel));
   if (action === 'layout_back') return interaction.update(customPanelDetailsPayload(ctx.db, panel));
@@ -690,6 +887,14 @@ async function handleCustomPanelButton(interaction, ctx) {
 
 async function handleCustomPanelSelect(interaction, ctx) {
   if (!interaction.customId.startsWith('gv:custom_panel:')) return null;
+  const menuMatch = interaction.customId.match(/^gv:custom_panel:menu:([a-f0-9]{32})$/);
+  if (menuMatch) {
+    const panel = panelById(ctx.db, menuMatch[1], interaction.guildId);
+    const dropdown = panel && panelDropdown(ctx.db, panel.panel_id);
+    const option = dropdown?.options.find((item) => item.option_id === interaction.values[0]);
+    if (!option) return interaction.reply({ content: 'This panel option is no longer available.', ephemeral: true });
+    return executePanelAction(interaction, ctx, option.action_type, option.action_value);
+  }
   if (!await ensureManagement(interaction, ctx.db)) return;
   const layoutMatch = interaction.customId.match(/^gv:custom_panel:layout_(position|divider|image):([a-f0-9]{32})$/);
   if (layoutMatch) {
@@ -707,6 +912,17 @@ async function handleCustomPanelSelect(interaction, ctx) {
     }
     if (layoutMatch[1] === 'image' && value === 'alt_text' && panel.image_url && !panel.image_alt_text.trim()) {
       return interaction.reply({ content: 'Add an image description with Edit Image before selecting alt-text display.', ephemeral: true });
+    }
+    const revisedLayout = { ...panel };
+    if (layoutMatch[1] === 'position') revisedLayout.button_position = value;
+    if (layoutMatch[1] === 'divider') revisedLayout.divider_enabled = value === 'on' ? 1 : 0;
+    if (layoutMatch[1] === 'image') revisedLayout.image_mode = value;
+    if (panelDropdown(ctx.db, panel.panel_id)
+      && panelButtons(ctx.db, panel.panel_id).length > dropdownButtonLimit(revisedLayout)) {
+      return interaction.reply({
+        content: `This layout supports at most ${dropdownButtonLimit(revisedLayout)} buttons with a dropdown. Remove some buttons first.`,
+        ephemeral: true,
+      });
     }
     const save = ctx.db.transaction(() => {
       snapshotCustomPanel(ctx.db, panel.panel_id, interaction.user.id, 'Panel layout changed');
@@ -815,8 +1031,26 @@ async function handleCustomPanelModal(interaction, ctx) {
     if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
     const parsed = parsePanelButtons(ctx.db, interaction.guildId, interaction.fields.getTextInputValue('buttons'));
     if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
+    if (ctx.db.prepare('SELECT panel_id FROM custom_panel_dropdowns WHERE panel_id = ?').get(panel.panel_id)
+      && parsed.buttons.length > dropdownButtonLimit(panel)) {
+      return interaction.reply({ content: `A panel with this dropdown layout can have at most ${dropdownButtonLimit(panel)} buttons.`, ephemeral: true });
+    }
     savePanelButtons(ctx.db, panel.panel_id, parsed.buttons, interaction.user.id);
     return interaction.reply(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId), 'Button actions saved as a draft.'));
+  }
+  const dropdownMatch = interaction.customId.match(/^gv:custom_panel:modal:dropdown:([a-f0-9]{32})$/);
+  if (dropdownMatch) {
+    const panel = panelById(ctx.db, dropdownMatch[1], interaction.guildId);
+    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    const parsed = parsePanelDropdown(ctx.db, interaction.guildId,
+      interaction.fields.getTextInputValue('placeholder'), interaction.fields.getTextInputValue('options'));
+    if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
+    if (parsed.options.length && panelButtons(ctx.db, panel.panel_id).length > dropdownButtonLimit(panel)) {
+      return interaction.reply({ content: `A panel with this dropdown layout can have at most ${dropdownButtonLimit(panel)} buttons.`, ephemeral: true });
+    }
+    savePanelDropdown(ctx.db, panel.panel_id, parsed, interaction.user.id);
+    return interaction.reply(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId),
+      parsed.options.length ? 'Dropdown saved as a draft.' : 'Dropdown removed from the draft.'));
   }
   return interaction.reply({ content: 'This custom panel form is not recognized.', ephemeral: true });
 }
@@ -908,6 +1142,7 @@ module.exports = {
   panelLayoutPayload,
   panelPreviewPayload,
   parsePanelButtons,
+  parsePanelDropdown,
   panelVersionsPayload,
   restorePanelVersion,
 };

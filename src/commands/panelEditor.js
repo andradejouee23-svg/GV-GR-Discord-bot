@@ -3,7 +3,11 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelSelectMenuBuilder,
+  ChannelType,
   EmbedBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
   MessageFlags,
   ModalBuilder,
   StringSelectMenuBuilder,
@@ -105,7 +109,7 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
   if (row.description != null) embed.setDescription(interpolatePanelText(row.description, variables) || ' ');
   if (color !== null) embed.setColor(color);
   embed.setFooter(row.footer_text ? { text: interpolatePanelText(row.footer_text, variables) } : null);
-  if (row.author_text) embed.setAuthor({ name: interpolatePanelText(row.author_text, variables) });
+  embed.setAuthor(row.author_text ? { name: interpolatePanelText(row.author_text, variables) } : null);
   if (row.header_image_url && row.header_image_position === 'bottom') embed.setImage(row.header_image_url);
   const fieldOverrides = JSON.parse(row.fields_json ?? '[]');
   if (fieldOverrides.length) {
@@ -138,6 +142,7 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
 function createDraft(db, actorId, panelKey, now = new Date()) {
   const id = randomUUID().replaceAll('-', '');
   const data = getPanelEditorConfig(db, panelKey);
+  data.publishChannelId = panelTarget(db, panelKey)?.channelId ?? '';
   const createdAt = now.toISOString();
   db.prepare('INSERT INTO panel_editor_drafts (draft_id, actor_id, panel_key, data_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(id, actorId, panelKey, JSON.stringify(data), new Date(now.getTime() + draftLifetimeMs).toISOString(), createdAt);
@@ -266,7 +271,18 @@ function editorPreview(draft) {
       ? [embed.setImage(data.headerImageUrl)]
       : [new EmbedBuilder().setColor(color ?? config.EMBED_COLORS.info).setImage(data.headerImageUrl), embed]
     : [embed];
-  return { embeds, components: editorButtons(draft) };
+  return {
+    embeds,
+    components: [
+      ...editorButtons(draft),
+      new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
+        .setCustomId(`gv:panel_editor:channel:${draft.draft_id}`)
+        .setPlaceholder('Choose where to publish this panel')
+        .setChannelTypes(ChannelType.GuildText)
+        .setMinValues(1)
+        .setMaxValues(1)),
+    ],
+  };
 }
 
 function textModal(draft) {
@@ -348,41 +364,8 @@ function panelTarget(db, key) {
 }
 
 async function ensurePanelHeader(client, db, panelKey, channel) {
-  const saved = db.prepare('SELECT header_image_url, header_image_position, header_channel_id, header_message_id FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
-  if (!saved) return { created: false, messageId: null };
-  if (!saved.header_image_url || saved.header_image_position === 'bottom') {
-    if (saved.header_channel_id && saved.header_message_id) {
-      try {
-        const oldChannel = await client.channels.fetch(saved.header_channel_id);
-        const oldHeader = oldChannel?.isTextBased() ? await oldChannel.messages.fetch(saved.header_message_id) : null;
-        if (oldHeader?.author?.id === client.user?.id) await oldHeader.delete();
-      } catch {}
-      db.prepare('UPDATE panel_editor_configs SET header_channel_id = NULL, header_message_id = NULL WHERE panel_key = ?').run(panelKey);
-    }
-    return { created: false, messageId: null };
-  }
-  if (saved.header_channel_id === channel.id && saved.header_message_id) {
-    try {
-      const current = await channel.messages.fetch(saved.header_message_id);
-      const currentUrl = current.embeds?.[0]?.image?.url;
-      if (current?.author?.id === client.user?.id && currentUrl === saved.header_image_url) return { created: false, messageId: current.id };
-    } catch {}
-  }
-  const data = getPanelEditorConfig(db, panelKey);
-  const imageMessage = await channel.send({
-    embeds: [new EmbedBuilder().setColor(parseHex(data.colorHex) ?? config.EMBED_COLORS.info).setImage(saved.header_image_url)],
-    allowedMentions: { parse: [] },
-  });
-  if (saved.header_channel_id && saved.header_message_id) {
-    try {
-      const previousChannel = await client.channels.fetch(saved.header_channel_id);
-      const previous = previousChannel?.isTextBased() ? await previousChannel.messages.fetch(saved.header_message_id) : null;
-      if (previous?.author?.id === client.user?.id) await previous.delete();
-    } catch {}
-  }
-  db.prepare('UPDATE panel_editor_configs SET header_channel_id = ?, header_message_id = ? WHERE panel_key = ?')
-    .run(channel.id, imageMessage.id, panelKey);
-  return { created: true, messageId: imageMessage.id };
+  const removed = await removeStoredPanelHeader(client, db, panelKey);
+  return { created: false, messageId: null, removed };
 }
 
 async function removeStoredPanelHeader(client, db, panelKey) {
@@ -424,8 +407,7 @@ async function renderPanelPayload(db, key, client) {
     return economy.economyDailyPanelPayload(settings, db);
   } else if (key === 'vehicle') {
     const vehicles = require('./vehicles');
-    embed = vehicles.vehiclePanelEmbed();
-    components = vehicles.vehiclePanelComponents();
+    return vehicles.vehiclePanelPayload(db);
   } else if (key === 'atsv' || key === 'driver_license') {
     const applications = require('./applications');
     const payload = applications.applicationPanelPayload(key);
@@ -466,10 +448,22 @@ async function refreshExistingPanel(client, db, panelKey, data) {
   }
   const payload = await renderPanelPayload(db, panelKey, client);
   if (!payload) return { refreshed: false, reason: 'renderer' };
-  if ((!(payload.flags & MessageFlags.IsComponentsV2)
-      || (data.headerImageUrl && data.headerImagePosition !== 'bottom'))
-    && !permissions.has(PermissionFlagsBits.EmbedLinks)) {
+  if ((!payload.flags || data.headerImageUrl) && !permissions.has(PermissionFlagsBits.EmbedLinks)) {
     return { refreshed: false, reason: 'permissions' };
+  }
+  if (data.headerImageUrl && panelKey !== 'townjobs') {
+    if (payload.flags & MessageFlags.IsComponentsV2) {
+      const container = payload.components?.find((component) => typeof component.addMediaGalleryComponents === 'function');
+      const vehicleAlreadyHasBottomImage = panelKey === 'vehicle' && data.headerImagePosition === 'bottom';
+      if (container && !vehicleAlreadyHasBottomImage) {
+        container.addMediaGalleryComponents(new MediaGalleryBuilder()
+          .addItems(new MediaGalleryItemBuilder().setURL(data.headerImageUrl)));
+      }
+    } else if (!(payload.embeds ?? []).some((embed) => embed.data?.image?.url === data.headerImageUrl)) {
+      payload.embeds = [...(payload.embeds ?? []), new EmbedBuilder()
+        .setColor(parseHex(data.colorHex) ?? config.EMBED_COLORS.info)
+        .setImage(data.headerImageUrl)];
+    }
   }
   let oldMessage;
   let oldMessageChannel = channel;
@@ -481,27 +475,7 @@ async function refreshExistingPanel(client, db, panelKey, data) {
       try { oldMessage = await oldMessageChannel.messages.fetch(target.messageId); } catch {}
     }
   }
-  let headerMessage = null;
-  if (panelKey !== 'townjobs' && data.headerImageUrl && data.headerImagePosition !== 'bottom') {
-    const imageEmbed = new EmbedBuilder().setColor(parseHex(data.colorHex) ?? config.EMBED_COLORS.info).setImage(data.headerImageUrl);
-    headerMessage = await channel.send({ embeds: [imageEmbed], allowedMentions: { parse: [] } });
-    const newMessage = await channel.send({ ...payload, allowedMentions: { parse: [] } });
-    if (oldMessage?.author?.id === client.user?.id) await oldMessage.delete().catch(() => {});
-    const savedConfig = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
-    if (savedConfig?.header_channel_id && savedConfig.header_message_id) {
-      try {
-        const previousHeaderChannel = await client.channels.fetch(savedConfig.header_channel_id);
-        const previousHeader = previousHeaderChannel?.isTextBased()
-          ? await previousHeaderChannel.messages.fetch(savedConfig.header_message_id)
-          : null;
-        if (previousHeader.author?.id === client.user?.id) await previousHeader.delete();
-      } catch {}
-    }
-    db.prepare('UPDATE panel_editor_configs SET header_channel_id = ?, header_message_id = ? WHERE panel_key = ?')
-      .run(channel.id, headerMessage.id, panelKey);
-    setConfigValue(db, target.messageKey, newMessage.id);
-    if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
-  } else if (oldMessage?.author?.id === client.user?.id) {
+  if (oldMessage?.author?.id === client.user?.id) {
     if (oldMessageChannel.id === channel.id) {
       await oldMessage.edit(payload);
     } else {
@@ -515,20 +489,7 @@ async function refreshExistingPanel(client, db, panelKey, data) {
     setConfigValue(db, target.messageKey, newMessage.id);
     if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
   }
-  let headerRemoved = true;
-  if (panelKey === 'townjobs') {
-    headerRemoved = await removeStoredPanelHeader(client, db, panelKey);
-  } else if (!data.headerImageUrl || data.headerImagePosition === 'bottom') {
-    const savedConfig = db.prepare('SELECT header_channel_id, header_message_id FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
-    if (savedConfig?.header_channel_id && savedConfig.header_message_id) {
-      try {
-        const oldHeaderChannel = await client.channels.fetch(savedConfig.header_channel_id);
-        const oldHeader = oldHeaderChannel?.isTextBased() ? await oldHeaderChannel.messages.fetch(savedConfig.header_message_id) : null;
-        if (oldHeader?.author?.id === client.user?.id) await oldHeader.delete();
-      } catch {}
-      db.prepare('UPDATE panel_editor_configs SET header_channel_id = NULL, header_message_id = NULL WHERE panel_key = ?').run(panelKey);
-    }
-  }
+  const headerRemoved = await removeStoredPanelHeader(client, db, panelKey);
   return { refreshed: true, headerRemoved };
 }
 
@@ -547,6 +508,8 @@ async function saveConfiguration(interaction, ctx, draft) {
   `).run(draft.panel_key, data.title, data.description, data.footerText, data.authorText, data.colorHex,
     data.headerImageUrl, data.headerImagePosition === 'bottom' ? 'bottom' : 'top', JSON.stringify(data.fields ?? []), JSON.stringify(data.buttonLabels), interaction.user.id, now);
   ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
+  const target = panelTarget(ctx.db, draft.panel_key);
+  if (target && validId(data.publishChannelId)) setConfigValue(ctx.db, target.channelKey, data.publishChannelId);
   let refreshed = { refreshed: false, reason: 'no-existing-panel' };
   try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, data); }
   catch (error) { console.error(`Could not refresh edited ${draft.panel_key} panel:`, error.message); }
@@ -606,6 +569,23 @@ async function handlePanelEditorSelect(interaction, ctx) {
   if (!panelDefinitions[panelKey]) return interaction.reply({ content: 'That panel type is not supported.', ephemeral: true });
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
   const draft = getDraft(ctx.db, draftId, interaction.user.id);
+  return interaction.update(editorPreview(draft));
+}
+
+async function handlePanelEditorChannelSelect(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:panel_editor:channel:([a-f0-9]{32})$/);
+  if (!match) return null;
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  const draft = getDraft(ctx.db, match[1], interaction.user.id);
+  if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+  const channelId = interaction.values[0];
+  let channel;
+  try { channel = await interaction.client.channels.fetch(channelId); } catch {}
+  if (!channel?.isTextBased() || channel.guildId !== interaction.guildId) {
+    return interaction.reply({ content: 'Choose a text channel in this server.', ephemeral: true });
+  }
+  draft.data.publishChannelId = channel.id;
+  saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
   return interaction.update(editorPreview(draft));
 }
 
@@ -697,6 +677,7 @@ module.exports = {
   refreshExistingPanel,
   openPanelEditor,
   handlePanelEditorButton,
+  handlePanelEditorChannelSelect,
   handlePanelEditorCommand,
   handlePanelEditorModal,
   handlePanelEditorSelect,

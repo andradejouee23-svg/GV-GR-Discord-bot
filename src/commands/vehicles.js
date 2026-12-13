@@ -3,11 +3,18 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ContainerBuilder,
   FileUploadBuilder,
   LabelBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   StringSelectMenuBuilder,
+  TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
   UserSelectMenuBuilder,
@@ -139,7 +146,40 @@ function vehiclePanelComponents() {
   return [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('gv:vehicle:register').setLabel('Register Vehicle').setEmoji('📝').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('gv:vehicle:mine').setLabel('My Registered Vehicles').setEmoji('🚘').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('gv:application:driver_license').setLabel('Apply for Driver License').setEmoji('🪪').setStyle(ButtonStyle.Primary),
   )];
+}
+
+function vehiclePanelPayload(db) {
+  const customized = applyPanelCustomization(db, 'vehicle', vehiclePanelEmbed(), vehiclePanelComponents());
+  const embed = customized.embed;
+  const stored = db.prepare('SELECT header_image_position FROM panel_editor_configs WHERE panel_key = ?').get('vehicle');
+  const container = new ContainerBuilder().setAccentColor(embed.data.color ?? config.EMBED_COLORS.active);
+  const addImage = () => {
+    if (embed.data.image?.url) {
+      container.addMediaGalleryComponents(new MediaGalleryBuilder()
+        .addItems(new MediaGalleryItemBuilder().setURL(embed.data.image.url)));
+    }
+  };
+  const content = [
+    embed.data.title ? `## ${embed.data.title}` : '',
+    embed.data.description ?? '',
+    ...(embed.data.fields ?? []).map((field) => `**${field.name}**\n${field.value}`),
+    embed.data.footer?.text ? `-# ${embed.data.footer.text}` : '',
+  ].filter(Boolean).join('\n\n');
+  let remaining = content;
+  while (remaining.length > 4000) {
+    let splitAt = remaining.lastIndexOf('\n', 4000);
+    if (splitAt < 1) splitAt = 4000;
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(remaining.slice(0, splitAt)));
+    remaining = remaining.slice(splitAt).trimStart();
+  }
+  if (remaining) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(remaining));
+  if (stored?.header_image_position !== 'bottom') addImage();
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  container.addActionRowComponents(customized.components[0]);
+  if (stored?.header_image_position === 'bottom') addImage();
+  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
 }
 
 function vehicleDescription(vehicle) {
@@ -206,8 +246,7 @@ async function openVehiclePanel(interaction, ctx) {
     return interaction.reply({ content: 'I need View Channel, Send Messages, and Embed Links permissions in the registration channel.', ephemeral: true });
   }
 
-  const customized = applyPanelCustomization(ctx.db, 'vehicle', vehiclePanelEmbed(), vehiclePanelComponents());
-  const payload = { embeds: [customized.embed], components: customized.components };
+  const payload = vehiclePanelPayload(ctx.db);
   let message;
   let savedMessageId = getConfigValue(ctx.db, 'vehicle_panel_message_id');
   const header = await ensurePanelHeader(interaction.client, ctx.db, 'vehicle', channel);
@@ -1075,4 +1114,5 @@ module.exports = {
   vehicleMemberPickerPayload,
   validateVehicleDetails,
   vehiclePanelComponents,
+  vehiclePanelPayload,
 };

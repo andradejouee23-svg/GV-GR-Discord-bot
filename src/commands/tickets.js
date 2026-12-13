@@ -134,7 +134,9 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
   ].join('\n');
   const parsedColor = Number.parseInt(panel.colorHex.replace(/^#/, ''), 16);
   const container = new ContainerBuilder()
-    .setAccentColor(Number.isInteger(parsedColor) ? parsedColor : config.EMBED_COLORS.warning);
+    .setAccentColor(ticket.status === 'paid'
+      ? config.EMBED_COLORS.active
+      : Number.isInteger(parsedColor) ? parsedColor : config.EMBED_COLORS.warning);
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
     `## ${title}\n${description || ' '}`,
   ));

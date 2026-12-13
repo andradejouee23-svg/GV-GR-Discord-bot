@@ -30,7 +30,7 @@ const {
   handleTownJobsManagementSelect,
 } = require('./commands/townJobs');
 const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleTransferUserSelect, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
-const { handlePanelEditorButton, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
+const { handlePanelEditorButton, handlePanelEditorChannelSelect, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
 const {
   handleCustomPanelButton,
   handleCustomPanelChannelSelect,
@@ -246,6 +246,9 @@ if (requireSetup()) {
       }
       if (interaction.isChannelSelectMenu() && interaction.customId.startsWith('gv:custom_panel:channel:')) {
         return handleCustomPanelChannelSelect(interaction, context);
+      }
+      if (interaction.isChannelSelectMenu() && interaction.customId.startsWith('gv:panel_editor:channel:')) {
+        return handlePanelEditorChannelSelect(interaction, context);
       }
       if (interaction.isChannelSelectMenu() && interaction.customId === 'mgmt:townjobs:channel') {
         return handleTownJobsManagementChannelSelect(interaction, context);

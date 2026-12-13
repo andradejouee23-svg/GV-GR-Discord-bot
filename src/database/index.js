@@ -669,6 +669,12 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE INDEX IF NOT EXISTS custom_panel_buttons_order
       ON custom_panel_buttons(panel_id, position);
 
+    CREATE TABLE IF NOT EXISTS custom_panel_dropdowns (
+      panel_id TEXT PRIMARY KEY REFERENCES custom_panels(panel_id) ON DELETE CASCADE,
+      placeholder TEXT NOT NULL,
+      options_json TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS custom_panel_versions (
       version_id TEXT PRIMARY KEY,
       panel_id TEXT NOT NULL REFERENCES custom_panels(panel_id),

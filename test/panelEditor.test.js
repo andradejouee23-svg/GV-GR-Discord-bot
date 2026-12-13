@@ -3,8 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { StickerFormatType } = require('discord.js');
-const { MessageFlags } = require('discord.js');
+const { EmbedBuilder, MessageFlags, StickerFormatType } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const {
@@ -142,15 +141,16 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(saved.colorHex, '#5865F2');
   assert.equal(saved.headerImageUrl, 'https://example.com/gv-header.png');
   assert.equal(saved.buttonLabels[0].label, 'Open wallet');
-  assert.equal(env.sends.length, 2);
-  assert.equal(env.sends[0].embeds[0].data.image.url, 'https://example.com/gv-header.png');
-  assert.equal(env.sends[1].flags, MessageFlags.IsComponentsV2);
-  assert.match(JSON.stringify(env.sends[1].components[0].toJSON()), /GV GR • Community Economy/);
-  assert.match(JSON.stringify(env.sends[1].components[0].toJSON()), /COMMUNITY SERVICES/);
-  assert.ok(env.sends[1].components[0].components
+  assert.equal(env.sends.length, 0);
+  assert.equal(env.edits.length, 1);
+  assert.equal(env.edits[0].flags, MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /GV GR • Community Economy/);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /COMMUNITY SERVICES/);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /https:\/\/example\.com\/gv-header\.png/);
+  assert.ok(env.edits[0].components[0].components
     .flatMap((component) => component.components ?? [])
     .some((button) => button.data?.custom_id === 'gv:economy:wallet'));
-  assert.equal(env.deleted.length, 1);
+  assert.equal(env.deleted.length, 0);
 
   const secondPreview = await handlePanelEditorSelect(managerInteraction(env, {
     customId: 'gv:panel_editor:select', values: ['economy'], update: async (payload) => payload,
@@ -183,7 +183,18 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   }), { db: env.db });
   assert.equal(getPanelEditorConfig(env.db, 'economy').headerImageUrl, '');
   assert.equal(getPanelEditorConfig(env.db, 'economy').headerMessageId, null);
-  assert.equal(env.deleted.length, 2);
+  assert.equal(env.deleted.length, 0);
+});
+
+test('panel editor clears inherited author text when the saved override is blank', (t) => {
+  const env = setup(t);
+  env.db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, author_text, updated_by, updated_at)
+    VALUES ('economy', '', ?, ?)
+  `).run(managerId, new Date().toISOString());
+  const embed = new EmbedBuilder().setAuthor({ name: 'Old panel author' });
+  const customized = applyPanelCustomization(env.db, 'economy', embed).embed;
+  assert.equal(customized.toJSON().author, undefined);
 });
 
 test('panel editor turns available server sticker IDs into panel images and rejects Lottie stickers', async (t) => {
@@ -225,7 +236,7 @@ test('panel editor turns available server sticker IDs into panel images and reje
   }), { db: env.db });
   assert.match(saved.content, /customization saved/i);
   assert.equal(getPanelEditorConfig(env.db, 'economy').headerImageUrl, stickerUrl);
-  assert.equal(env.sends[0].embeds[0].data.image.url, stickerUrl);
+  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), new RegExp(stickerUrl));
 });
 
 test('panel editor exposes editable arcade and game-result templates while citation facts remain separate', (t) => {
@@ -374,10 +385,13 @@ test('panel editor refreshes the existing Vehicle Registration panel without cha
   }), { db: env.db });
 
   assert.equal(env.edits.length, 1);
-  assert.equal(env.edits[0].embeds[0].data.title, 'GV GR Vehicle Services');
-  assert.deepEqual(env.edits[0].components.flatMap((row) => row.components).map((button) => button.data.custom_id), [
+  assert.equal(env.edits[0].flags, MessageFlags.IsComponentsV2);
+  const container = env.edits[0].components[0].toJSON();
+  assert.match(JSON.stringify(container), /GV GR Vehicle Services/);
+  assert.deepEqual(container.components.find((component) => component.type === 1).components.map((button) => button.custom_id), [
     'gv:vehicle:register',
     'gv:vehicle:mine',
+    'gv:application:driver_license',
   ]);
 });
 
@@ -396,7 +410,7 @@ test('Town Jobs editor only changes display text and its in-panel top image', as
   }), { db: env.db });
   assert.match(getPanelEditorConfig(env.db, 'townjobs').headerImageUrl, /placehold\.co/);
   assert.deepEqual(preview.components.flatMap((row) => row.components).map((button) => button.data.custom_id.split(':')[2]), [
-    'text', 'image', 'save', 'cancel',
+    'text', 'image', 'save', 'cancel', 'channel',
   ]);
   const textModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: preview.components[0].components[0].data.custom_id, showModal: async (modal) => modal,

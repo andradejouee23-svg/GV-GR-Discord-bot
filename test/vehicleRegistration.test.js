@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { MessageFlags } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const {
@@ -133,10 +134,12 @@ test('panel posts and refreshes; applicants submit a validated application with 
   assert.match(secondPanel.content, /refreshed/);
   assert.equal(env.panelPosts.length, 1);
   assert.equal(env.panelEdits.length, 1);
-  assert.deepEqual(env.panelPosts[0].components[0].components.map((button) => button.data.label), [
-    'Register Vehicle', 'My Registered Vehicles',
+  assert.equal(env.panelPosts[0].flags, MessageFlags.IsComponentsV2);
+  const vehiclePanel = env.panelPosts[0].components[0].toJSON();
+  assert.deepEqual(vehiclePanel.components.find((component) => component.type === 1).components.map((button) => button.label), [
+    'Register Vehicle', 'My Registered Vehicles', 'Apply for Driver License',
   ]);
-  const publicPanelText = JSON.stringify(env.panelPosts[0].embeds[0].data);
+  const publicPanelText = JSON.stringify(vehiclePanel);
   assert.match(publicPanelText, /CIVILIAN VEHICLES ONLY/);
   assert.match(publicPanelText, /Police, Fire Rescue/);
   assert.match(publicPanelText, /must NOT be registered/i);

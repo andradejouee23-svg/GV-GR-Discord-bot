@@ -9,6 +9,13 @@ const { updateReport } = require('../commands/safety');
 const { handleStaffCenterButton, handleShiftReminder } = require('../commands/staffCenter');
 
 async function handleButton(interaction, ctx) {
+  const application = interaction.customId.match(/^gv:application:(atsv|driver_license)$/);
+  if (application) {
+    const form = ctx.db.prepare('SELECT form_id FROM universal_forms WHERE guild_id = ? AND workflow_type = ? AND enabled = 1 AND deleted_at IS NULL')
+      .get(interaction.guildId, application[1]);
+    if (!form) return interaction.reply({ content: 'That application is not enabled yet.', ephemeral: true });
+    return require('../commands/universalForms').openUniversalFormById(interaction, ctx, form.form_id);
+  }
   if (interaction.customId.startsWith('gv:ticket:')
     || interaction.customId.startsWith('gv:police:')
     || interaction.customId === 'gv:economy:tickets') {
