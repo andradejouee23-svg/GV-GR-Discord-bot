@@ -84,6 +84,17 @@ function saveDraft(db, draft) {
     .run(JSON.stringify(draft.data), draft.id);
 }
 
+function announcementDefaultsKey(template) {
+  return `ANNOUNCEMENT_DEFAULTS_${template.toUpperCase()}`;
+}
+
+function applySavedTemplateDefaults(db, template, data) {
+  const saved = getConfigValue(db, announcementDefaultsKey(template));
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return data;
+  const merged = { ...data, ...saved, template };
+  return validateDraft(merged).length ? data : merged;
+}
+
 function templateData(template, data, ctx) {
   const result = { ...data, template };
   const sessionChannel = getConfigValue(ctx.db, 'SESSION_CHANNEL_ID');
@@ -114,24 +125,24 @@ function templateData(template, data, ctx) {
   }
   const launch = { type: 'link', label: 'Launch Greenville RP', emoji: '🎮', target: '', optional: true };
   if (template === 'upcoming_session') {
-    return {
+    return applySavedTemplateDefaults(ctx.db, template, {
       ...result,
       title: '📅 Upcoming RP Session',
       description: 'A Greenville RP session is coming up. Add the date, time, host, and any details before publishing.',
       destinationChannelId: sessionChannel,
       buttons: [launch, ...(validId(sessionChannel) ? [{ type: 'channel', label: 'View Session Channel', emoji: '📍', target: sessionChannel }] : [])],
-    };
+    });
   }
   if (template === 'special_event') {
-    return {
+    return applySavedTemplateDefaults(ctx.db, template, {
       ...result,
       title: '🎉 Special Greenville RP Event',
       description: 'Join us for a special Greenville RP event. Add the event time and details before publishing.',
       destinationChannelId: eventChannel,
       buttons: validId(eventChannel) ? [{ type: 'channel', label: 'View Event Channel', emoji: '📍', target: eventChannel }] : [],
-    };
+    });
   }
-  return {
+  return applySavedTemplateDefaults(ctx.db, template, {
     ...result,
     title: '',
     description: '',
@@ -140,7 +151,7 @@ function templateData(template, data, ctx) {
     sections: [],
     buttons: [],
     destinationChannelId: getConfigValue(ctx.db, 'STAFF_ANNOUNCEMENT_CHANNEL_ID'),
-  };
+  });
 }
 
 async function openAnnouncementManager(interaction, ctx, { hostId = null, authorized = false } = {}) {
@@ -153,7 +164,7 @@ async function openAnnouncementManager(interaction, ctx, { hostId = null, author
   }
   const id = createDraft(ctx.db, interaction.user.id, hostId);
   return interaction.reply({
-    content: 'Choose a template to start building your announcement. This draft expires after 15 minutes.',
+    content: 'Choose a template to start building your announcement. Saved defaults are shared with all managers and prefill future drafts. This draft expires after 15 minutes.',
     components: templateMenu(id),
     ephemeral: true,
   });
@@ -336,9 +347,7 @@ function editorPayload(draft) {
   const controls = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`gv:ann:preview:${draft.id}`).setLabel('Preview').setEmoji('👁️').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`gv:ann:publish:${draft.id}`).setLabel('Review & Publish').setEmoji('📣').setStyle(ButtonStyle.Primary),
-    ...(data.template === 'session_started' ? [
-      new ButtonBuilder().setCustomId(`gv:ann:save_defaults:${draft.id}`).setLabel('Save as Default').setEmoji('💾').setStyle(ButtonStyle.Success),
-    ] : []),
+    new ButtonBuilder().setCustomId(`gv:ann:save_defaults:${draft.id}`).setLabel('Save as Default').setEmoji('💾').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`gv:ann:cancel:${draft.id}`).setLabel('Discard').setStyle(ButtonStyle.Danger),
   );
   return {
@@ -549,6 +558,25 @@ function saveSessionStartedDefaults(db, data) {
   ]) setConfigValue(db, key, value);
 }
 
+function saveAnnouncementTemplateDefaults(db, data) {
+  if (data.template === 'session_started') return saveSessionStartedDefaults(db, data);
+  if (!['upcoming_session', 'special_event', 'custom'].includes(data.template)) {
+    throw new Error('Choose a supported announcement template before saving defaults.');
+  }
+  const errors = validateDraft(data);
+  if (errors.length) throw new Error(errors.join('\n'));
+  setConfigValue(db, announcementDefaultsKey(data.template), {
+    title: data.title.trim(),
+    description: data.description,
+    imageUrl: data.imageUrl || '',
+    color: data.color.startsWith('#') ? data.color.toUpperCase() : `#${data.color.toUpperCase()}`,
+    sections: data.sections,
+    buttons: data.buttons,
+    destinationChannelId: data.destinationChannelId,
+    mentionEveryone: Boolean(data.mentionEveryone),
+  });
+}
+
 async function handleTemplateSelect(interaction, ctx, draft) {
   const template = interaction.values[0];
   if (!templateLabels[template]) {
@@ -756,17 +784,14 @@ async function handleButtonInteraction(interaction, ctx, draft) {
   if (action === 'preview') return replyOrUpdate(interaction, previewPayload(draft, interaction.guild.id));
   if (action === 'edit') return replyOrUpdate(interaction, editorPayload(draft));
   if (action === 'save_defaults') {
-    if (draft.data.template !== 'session_started') {
-      return replyOrUpdate(interaction, { content: 'Only Session Started announcements can be saved as defaults.', embeds: [], components: [] });
-    }
     try {
-      saveSessionStartedDefaults(ctx.db, draft.data);
+      saveAnnouncementTemplateDefaults(ctx.db, draft.data);
     } catch (error) {
-      return replyOrUpdate(interaction, { content: `Session defaults were not saved: ${error.message}`, embeds: [], components: [] });
+      return replyOrUpdate(interaction, { content: `Announcement defaults were not saved: ${error.message}`, embeds: [], components: [] });
     }
     return replyOrUpdate(interaction, {
       ...editorPayload(draft),
-      content: 'Session Started defaults saved. New Session Started announcements will use this content.',
+      content: `${templateLabels[draft.data.template] ?? 'Announcement'} defaults saved for all managers. New drafts will use this content.`,
     });
   }
   if (action === 'publish') {
@@ -1022,7 +1047,7 @@ async function handleAnnouncementManagerInteraction(interaction, ctx) {
   if (interaction.customId.startsWith('gv:ann:role:')) return handleRoleButton(interaction, ctx);
   if (interaction.customId.startsWith('gv:ann:private:')) return handlePrivateMessageButton(interaction, ctx);
   if (interaction.customId.startsWith('gv:ann:reward:')) return handleRewardButton(interaction, ctx);
-  if (interaction.customId === 'gv:ann:open') return openAnnouncementManager(interaction, ctx);
+  if (/^gv:ann:open(?::|$)/.test(interaction.customId)) return openAnnouncementManager(interaction, ctx);
   const parts = interaction.customId.split(':');
   const draftId = parts[3];
   const draft = await requireDraft(interaction, ctx, draftId);
@@ -1043,6 +1068,7 @@ module.exports = {
   parseColor,
   parseSections,
   saveSessionStartedDefaults,
+  saveAnnouncementTemplateDefaults,
   templateData,
   templateLabels,
   templateMenu,

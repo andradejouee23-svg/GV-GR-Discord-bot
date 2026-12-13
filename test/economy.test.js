@@ -857,9 +857,18 @@ test('economy game slash commands and decision buttons connect to persistent gam
   assert.equal(gameMenu.ephemeral, true);
   assert.match(panelText(gameMenu), /Custom Arcade/);
   assert.match(panelText(gameMenu), /\$12,000/);
-  const gameSelect = panelActionRows(gameMenu)[0].components[0];
-  assert.equal(gameSelect.data.custom_id, 'gv:economy:games:select');
-  assert.equal(gameSelect.options.length, 10);
+  const gameButtons = panelButtons(gameMenu);
+  assert.deepEqual(gameButtons.map((button) => button.data.label), [
+    'Blackjack', 'Coin Flip', 'Roulette', 'Chicken Road', 'Dice Duel',
+    'Scratch Card', 'Lucky Slots', 'Mines', 'Risk Roll', 'Lucky Draw',
+  ]);
+  assert.ok(gameButtons.every((button) => button.data.custom_id.startsWith('gv:economy:')));
+  let minesWagerModal;
+  await handleButton({
+    customId: gameButtons.find((button) => button.data.label === 'Mines').data.custom_id,
+    showModal: async (modal) => { minesWagerModal = modal; return modal; },
+  }, { db: store.db });
+  assert.equal(minesWagerModal.data.custom_id, 'gv:economy:modal:game:mines');
   let wagerModal;
   await handleEconomyGameSelect({
     customId: 'gv:economy:games:select',
@@ -907,6 +916,7 @@ test('economy game slash commands and decision buttons connect to persistent gam
     reply: async (payload) => { minesStart = payload; return payload; },
   }, { db: store.db });
   assert.match(panelText(minesStart), /Mines/);
+  assert.equal(minesStart.flags, MessageFlags.IsComponentsV2);
   const minesRows = panelActionRows(minesStart);
   assert.equal(minesRows.length, 5);
   assert.equal(minesRows.slice(0, 4).every((row) => row.components.length === 4), true);
@@ -1561,6 +1571,9 @@ test('Delivery Rush panel button starts a private game and only its owner can ch
   assert.match(startReply.embeds[0].data.title, /Delivery Rush/);
   assert.deepEqual(startReply.components[0].components.map((button) => button.data.label), ['Fast Route', 'Safe Route', 'Shortcut']);
   const choiceId = startReply.components[0].components[1].data.custom_id;
+  const activeGame = store.db.prepare('SELECT game_id FROM economy_delivery_games WHERE user_id = ? AND status = ?')
+    .get(playerId, 'active');
+  assert.ok(choiceId.includes(activeGame.game_id));
 
   let deniedReply;
   await handleButton({
@@ -1571,9 +1584,20 @@ test('Delivery Rush panel button starts a private game and only its owner can ch
   assert.match(deniedReply.content, /Only the player who started/);
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_delivery_games WHERE status = 'active'").get().count, 1);
 
+  let recoveredPanel;
+  const staleChoiceId = choiceId.replace(activeGame.game_id, '00000000-0000-4000-8000-000000000000');
+  await handleButton({
+    customId: staleChoiceId,
+    user: { id: playerId },
+    update: async (payload) => { recoveredPanel = payload; return payload; },
+  }, { db: store.db });
+  assert.match(recoveredPanel.embeds[0].data.description, /Choose a route below/);
+  const currentChoiceId = recoveredPanel.components[0].components[1].data.custom_id;
+  assert.ok(currentChoiceId.includes(activeGame.game_id));
+
   let resolution;
   await handleButton({
-    customId: choiceId,
+    customId: currentChoiceId,
     user: { id: playerId },
     update: async (payload) => { resolution = payload; return payload; },
     reply: async (payload) => payload,
@@ -1587,7 +1611,7 @@ test('Delivery Rush panel button starts a private game and only its owner can ch
 
   let duplicateReply;
   await handleButton({
-    customId: choiceId,
+    customId: currentChoiceId,
     user: { id: playerId },
     reply: async (payload) => { duplicateReply = payload; return payload; },
   }, { db: store.db });

@@ -421,15 +421,27 @@ test('custom panel preview renders without an optional footer and publishes one 
   };
   const client = {
     user: { id: 'bot-id' },
-    channels: { fetch: async (id) => id === oldChannelId ? oldChannel : newChannel },
+    channels: { fetch: async (id) => {
+      selectionOrder.push('channel');
+      return id === oldChannelId ? oldChannel : newChannel;
+    } },
   };
+  const selectionOrder = [];
   const sameChannel = {
     ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
     values: [oldChannelId],
   };
+  sameChannel.deferUpdate = async () => { selectionOrder.push('acknowledged'); };
+  const fetchManager = sameChannel.guild.members.fetch;
+  sameChannel.guild.members.fetch = async (userId) => {
+    selectionOrder.push('authorization');
+    return fetchManager(userId);
+  };
   sameChannel.guild.members.me = null;
   sameChannel.guild.members.fetchMe = async () => ({ id: 'bot-id' });
   await handleCustomPanelChannelSelect(sameChannel, { db });
+  assert.equal(selectionOrder[0], 'acknowledged');
+  assert.ok(selectionOrder.indexOf('acknowledged') < selectionOrder.indexOf('authorization'));
   assert.equal(edited, 1);
   assert.equal(sent, 0);
 
@@ -437,6 +449,27 @@ test('custom panel preview renders without an optional footer and publishes one 
   assert.equal(sent, 1);
   assert.equal(deleted, 1);
   assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?').get(panelId).message_id, 'new-message');
+});
+
+test('panel publishing acknowledges channel selections before authorization and reports denials', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'c'.repeat(32);
+  let deferred = false;
+  let reply;
+  let fetchedChannel = false;
+  const interaction = managerInteraction(`gv:custom_panel:channel:${panelId}`, db, {
+    channels: { fetch: async () => { fetchedChannel = true; return null; } },
+  });
+  interaction.user = { id: 'unprivileged-user' };
+  interaction.deferred = false;
+  interaction.deferUpdate = async () => { deferred = true; interaction.deferred = true; };
+  interaction.editReply = async (payload) => { reply = payload; return payload; };
+
+  await handleCustomPanelChannelSelect(interaction, { db });
+  assert.equal(deferred, true);
+  assert.match(reply.content, /configured management roles only/);
+  assert.equal(fetchedChannel, false);
 });
 
 test('custom panel archive is management-only and disables published controls', async (t) => {

@@ -1175,9 +1175,17 @@ function startDeliveryGame(db, userId, settings, now = new Date(), scenarioPicke
         UPDATE economy_delivery_games SET status = 'expired'
         WHERE user_id = ? AND status = 'active' AND expires_at <= ?
       `).run(userId, nowIso);
-      const active = db.prepare("SELECT game_id, expires_at FROM economy_delivery_games WHERE user_id = ? AND status = 'active'")
+      const active = db.prepare("SELECT game_id, scenario, expires_at FROM economy_delivery_games WHERE user_id = ? AND status = 'active'")
         .get(userId);
-      if (active) return { started: false, reason: 'active', expiresAt: active.expires_at };
+      if (active) {
+        return {
+          started: false,
+          reason: 'active',
+          gameId: active.game_id,
+          scenario: active.scenario,
+          expiresAt: active.expires_at,
+        };
+      }
 
       const cooldown = db.prepare('SELECT last_started_at FROM economy_delivery_cooldowns WHERE user_id = ?').get(userId);
       if (cooldown) {
@@ -1212,6 +1220,15 @@ function makeDeliveryGameComponents(gameId) {
     new ButtonBuilder().setCustomId(`gv:economy:delivery:choose:${gameId}:safe`).setLabel('Safe Route').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`gv:economy:delivery:choose:${gameId}:shortcut`).setLabel('Shortcut').setStyle(ButtonStyle.Secondary),
   )];
+}
+
+function deliveryGamePayload(game) {
+  const expiresAt = game.expiresAt ?? game.expires_at;
+  return {
+    embeds: [makeEmbed(config.EMBED_COLORS.info, '🚗 Delivery Rush',
+      `${game.scenario}\n\nChoose a route below. This game expires <t:${Math.floor(new Date(expiresAt).getTime() / 1000)}:R>.`)],
+    components: makeDeliveryGameComponents(game.gameId ?? game.game_id),
+  };
 }
 
 function deliveryResult(game, route, resultType, reward, walletBalance, settings) {
@@ -1554,16 +1571,11 @@ async function startDeliveryRush(interaction, ctx) {
   }
   if (!game.started) {
     if (game.reason === 'active') {
-      return interaction.reply({ content: 'You already have an active Delivery Rush. Choose a route in your current game before starting another.', ephemeral: true });
+      return interaction.reply({ ...deliveryGamePayload(game), ephemeral: true });
     }
     return interaction.reply({ content: `Delivery Rush is cooling down. You can start again <t:${Math.floor(new Date(game.nextStartAt).getTime() / 1000)}:R>.`, ephemeral: true });
   }
-  return interaction.reply({
-    embeds: [makeEmbed(config.EMBED_COLORS.info, '🚗 Delivery Rush',
-      `${game.scenario}\n\nChoose a route below. You have five minutes to finish the delivery.`)],
-    components: makeDeliveryGameComponents(game.gameId),
-    ephemeral: true,
-  });
+  return interaction.reply({ ...deliveryGamePayload(game), ephemeral: true });
 }
 
 async function chooseDeliveryRoute(interaction, ctx, gameId, route) {
@@ -1575,6 +1587,13 @@ async function chooseDeliveryRoute(interaction, ctx, gameId, route) {
     return interaction.reply({ content: error.message, ephemeral: true });
   }
   if (!result.completed) {
+    if (result.reason === 'missing') {
+      const activeGame = ctx.db.prepare(`
+        SELECT game_id, scenario, expires_at FROM economy_delivery_games
+        WHERE user_id = ? AND status = 'active' AND expires_at > ?
+      `).get(interaction.user.id, new Date().toISOString());
+      if (activeGame) return interaction.update(deliveryGamePayload(activeGame));
+    }
     const messages = {
       missing: 'This Delivery Rush game could not be found.',
       owner: 'Only the player who started this Delivery Rush can choose its route.',
@@ -1820,21 +1839,27 @@ function economyTransactionsEmbed(db, userId, title = 'Your Transactions', page 
 }
 
 function economyGamesMenu() {
-  return [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-    .setCustomId('gv:economy:games:select')
-    .setPlaceholder('Choose a game')
-    .addOptions(
-      { label: 'Blackjack', value: 'blackjack', emoji: '🃏', description: 'Play your hand against the dealer.' },
-      { label: 'Coin Flip', value: 'coinflip', emoji: '🪙', description: 'Call heads or tails.' },
-      { label: 'Roulette', value: 'roulette', emoji: '🎡', description: 'Choose a wheel color.' },
-      { label: 'Chicken Road', value: 'chicken', emoji: '🐔', description: 'Risk another step or cash out.' },
-      { label: 'Dice Duel', value: 'dice', emoji: '🎲', description: 'Pick high or low.' },
-      { label: 'Scratch Card', value: 'scratch', emoji: '🎟️', description: 'Reveal a scratch-card prize.' },
-      { label: 'Lucky Slots', value: 'slots', emoji: '🎰', description: 'Try to match the reels.' },
-      { label: 'Mines', value: 'mines', emoji: '💎', description: 'Reveal safe tiles and cash out before a mine.' },
-      { label: 'Risk Roll', value: 'risk_roll', emoji: '🎯', description: 'A fictional, nonviolent risk-and-reward roll.' },
-      { label: 'Lucky Draw', value: 'lucky_draw', emoji: '🍀', description: 'Pick safe tokens and cash out before the hidden hazard.' },
-    ))];
+  const games = [
+    { label: 'Blackjack', value: 'blackjack', emoji: '🃏' },
+    { label: 'Coin Flip', value: 'coinflip', emoji: '🪙' },
+    { label: 'Roulette', value: 'roulette', emoji: '🎡' },
+    { label: 'Chicken Road', value: 'chicken', emoji: '🐔' },
+    { label: 'Dice Duel', value: 'dice', emoji: '🎲' },
+    { label: 'Scratch Card', value: 'scratch', emoji: '🎟️' },
+    { label: 'Lucky Slots', value: 'slots', emoji: '🎰' },
+    { label: 'Mines', value: 'mines', emoji: '💎' },
+    { label: 'Risk Roll', value: 'risk_roll', emoji: '🎯' },
+    { label: 'Lucky Draw', value: 'lucky_draw', emoji: '🍀' },
+  ];
+  return Array.from({ length: Math.ceil(games.length / 5) }, (_, row) => (
+    new ActionRowBuilder().addComponents(games.slice(row * 5, row * 5 + 5).map((game) => (
+      new ButtonBuilder()
+        .setCustomId(`gv:economy:${game.value}`)
+        .setLabel(game.label)
+        .setEmoji(game.emoji)
+        .setStyle(game.value === 'mines' ? ButtonStyle.Success : ButtonStyle.Secondary)
+    ))
+  )));
 }
 
 function gameBetModal(gameType) {
@@ -3051,6 +3076,9 @@ async function handleEconomyModal(interaction, ctx) {
 }
 
 async function handleEconomyButton(interaction, ctx, routedCustomId = interaction.customId) {
+  if (routedCustomId === 'gv:economy:delivery:start') return startDeliveryRush(interaction, ctx);
+  const deliveryChoice = routedCustomId.match(/^gv:economy:delivery:choose:([a-f0-9-]{36}):(fast|safe|shortcut)$/);
+  if (deliveryChoice) return chooseDeliveryRoute(interaction, ctx, deliveryChoice[1], deliveryChoice[2]);
   const managementResult = await handleEconomyManagementButton(interaction, ctx);
   if (managementResult) return managementResult;
   const purchaseAction = await handleShopPurchaseActionButton(interaction, ctx, routedCustomId);
@@ -3192,7 +3220,6 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
     }
     return interaction.reply(shopPurchaseConfirmationPayload(prepared));
   }
-  if (routedCustomId === 'gv:economy:delivery:start') return startDeliveryRush(interaction, ctx);
   const cashDropMatch = routedCustomId.match(/^gv:economy:drop:claim:([a-f0-9-]{36})$/);
   if (cashDropMatch) {
     const result = claimEconomyCashDrop(ctx.db, cashDropMatch[1], interaction.user.id);
@@ -3207,8 +3234,6 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
     await updateClaimedCashDropMessage(interaction.client, ctx.db, drop);
     return interaction.reply({ content: `Cash drop claimed: **${formatCurrency(result.amount)}** added to your wallet.`, ephemeral: true });
   }
-  const match = routedCustomId.match(/^gv:economy:delivery:choose:([a-f0-9-]{36}):(fast|safe|shortcut)$/);
-  if (match) return chooseDeliveryRoute(interaction, ctx, match[1], match[2]);
   return interaction.reply({ content: 'This Economy Panel action is not available yet.', ephemeral: true });
 }
 

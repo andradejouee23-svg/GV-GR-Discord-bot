@@ -1123,9 +1123,9 @@ async function handleCustomPanelModal(interaction, ctx) {
 async function handleCustomPanelChannelSelect(interaction, ctx) {
   const match = interaction.customId.match(/^gv:custom_panel:channel:([a-f0-9]{32})$/);
   if (!match) return null;
-  if (!await ensureManagement(interaction, ctx.db)) return;
   await interaction.deferUpdate();
   const finish = (payload) => interaction.editReply(payload);
+  if (!await ensureManagement(interaction, ctx.db)) return;
   const panel = panelById(ctx.db, match[1], interaction.guildId);
   if (!panel) return finish({ content: 'This custom panel is not available.', embeds: [], components: [] });
   const channelId = interaction.values[0];

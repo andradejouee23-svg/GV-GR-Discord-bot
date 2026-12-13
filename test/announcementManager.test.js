@@ -17,6 +17,7 @@ const {
   handleAnnouncementManagerInteraction,
   isHttpsUrl,
   parseColor,
+  saveAnnouncementTemplateDefaults,
   templateData,
   templateLabels,
   validateDraft,
@@ -86,6 +87,16 @@ test('session command and staff panel button open the same template selector', a
   assert.deepEqual(templateOptions(commandReply), ['session_started', 'upcoming_session', 'special_event', 'custom']);
   assert.deepEqual(templateOptions(buttonReply), templateOptions(commandReply));
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM announcement_drafts').get().count, 2);
+});
+
+test('stale Create Announcement buttons still open a fresh draft', async (t) => {
+  const db = createTestDatabase(t);
+  const reply = await handleAnnouncementManagerInteraction({
+    ...openInteraction(createGuild()),
+    customId: 'gv:ann:open:stale-draft-id',
+  }, { db });
+  assert.match(reply.content, /Choose a template/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM announcement_drafts WHERE status = 'draft'").get().count, 1);
 });
 
 test('all templates load and draft validation rejects unsafe URLs and invalid colors', async (t) => {
@@ -232,6 +243,53 @@ test('Session Started announcement editor saves its current content as future de
   const nextDraft = templateData('session_started', { hostId, sections: [] }, { db });
   assert.equal(nextDraft.title, 'Saved Community Session');
   assert.equal(nextDraft.description, 'A new default session announcement.');
+});
+
+test('announcement defaults can be saved per template and are shared with future drafts', async (t) => {
+  const db = createTestDatabase(t);
+  const emptyData = {
+    title: '', description: '', imageUrl: '', color: '#4388D1', sections: [], buttons: [],
+    destinationChannelId: null, mentionEveryone: false,
+  };
+  for (const template of ['upcoming_session', 'special_event']) {
+    const data = templateData(template, emptyData, { db });
+    data.title = `${template} shared default`;
+    data.description = `Shared ${template} announcement content.`;
+    data.buttons = [];
+    saveAnnouncementTemplateDefaults(db, data);
+    const nextDraft = templateData(template, emptyData, { db });
+    assert.equal(nextDraft.title, data.title);
+    assert.equal(nextDraft.description, data.description);
+  }
+
+  const draftId = createDraft(db, managerId);
+  const customData = {
+    ...templateData('custom', emptyData, { db }),
+    title: 'Shared custom default',
+    description: 'This default is shared with every manager.',
+  };
+  const editor = await handleAnnouncementManagerInteraction({
+    ...openInteraction(createGuild()),
+    customId: `gv:ann:template:${draftId}`,
+    values: ['custom'],
+    message: {},
+    isButton: () => false,
+    isModalSubmit: () => false,
+    update: async (payload) => payload,
+  }, { db });
+  assert.ok(editor.components[1].components.some((button) => button.data.label === 'Save as Default'));
+  db.prepare('UPDATE announcement_drafts SET data_json = ? WHERE id = ?').run(JSON.stringify(customData), draftId);
+  const saved = await handleAnnouncementManagerInteraction({
+    ...openInteraction(createGuild()),
+    customId: `gv:ann:save_defaults:${draftId}`,
+    message: {},
+    isButton: () => true,
+    update: async (payload) => payload,
+  }, { db });
+  assert.match(saved.content, /saved for all managers/i);
+  const nextDraft = templateData('custom', emptyData, { db });
+  assert.equal(nextDraft.title, 'Shared custom default');
+  assert.equal(nextDraft.description, 'This default is shared with every manager.');
 });
 
 test('publish requires confirmation, authorizes managers, and prevents duplicate sends', async (t) => {

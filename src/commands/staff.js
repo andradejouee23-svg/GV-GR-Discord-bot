@@ -22,9 +22,16 @@ async function ensureManagement(interaction, db, ownerOnly = false) {
     ? isOwner(member, interaction.guild, db)
     : isManagement(member, interaction.guild, db));
   if (allowed) return member;
-  await interaction.reply({ content: ownerOnly
+  const content = ownerOnly
     ? 'This configuration command is reserved for the configured Owner and Co-Owner roles.'
-    : 'This command is available to configured management roles only.', ephemeral: true });
+    : 'This command is available to configured management roles only.';
+  if (interaction.deferred) {
+    await interaction.editReply({ content });
+  } else if (interaction.replied) {
+    await interaction.followUp({ content, ephemeral: true });
+  } else {
+    await interaction.reply({ content, ephemeral: true });
+  }
   return null;
 }
 
