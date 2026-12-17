@@ -12,6 +12,10 @@ test('slash commands serialize within Discord limits and economy games remain di
   assert.deepEqual(games.options.map((option) => option.name), [
     'blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'lucky-draw',
   ]);
+  const gameBets = games.options.flatMap((subcommand) => subcommand.options ?? [])
+    .filter((option) => option.name === 'bet');
+  assert.equal(gameBets.length, games.options.length);
+  assert.ok(gameBets.every((option) => /configured currency.*before playing/i.test(option.description)));
   assert.ok(forms.options.some((option) => option.name === 'builder'));
 });
 

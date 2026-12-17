@@ -19,6 +19,7 @@ const {
 } = require('../src/commands/panelEditor');
 const { setConfigValue } = require('../src/utils/discord');
 const { issueTicket } = require('../src/commands/tickets');
+const { clockIn } = require('../src/services/clock');
 
 const managerId = '1666064708795306156';
 const managerRoleId = '1556064708795306157';
@@ -217,6 +218,50 @@ test('staff duty panel defaults to in-panel controls', async (t) => {
   const rows = payload.components[0].components.filter((component) => component.data?.type === 1);
   assert.ok(rows.some((row) => row.components.some((button) => button.data.custom_id === 'gv:ann:open')));
   assert.ok(rows.some((row) => row.components.some((button) => button.data.custom_id === 'gv:center:checkin')));
+});
+
+test('staff panel templates can display the live check-in count', async (t) => {
+  const env = setup(t);
+  const now = new Date().toISOString();
+  for (const [id, username] of [['staff-one', 'Staff One'], ['staff-two', 'Staff Two']]) {
+    clockIn(env.db, { id, username, roleName: 'Moderator' }, now);
+  }
+  env.db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, description, updated_by, updated_at)
+    VALUES ('staff', 'Currently checked in: {{checkin_count}}', ?, ?)
+  `).run(managerId, now);
+  const payload = await renderPanelPayload(env.db, 'staff', env.client);
+  assert.match(JSON.stringify(payload), /Currently checked in: 2/);
+});
+
+test('Panel Editor saves shared Quick Start Session defaults', async (t) => {
+  const env = setup(t);
+  const opened = await handlePanelEditorCommand(managerInteraction(env, { commandName: 'panel-editor' }), { db: env.db });
+  const defaultsButton = opened.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id === 'gv:panel_editor:session_defaults');
+  assert.ok(defaultsButton);
+
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: defaultsButton.data.custom_id,
+    showModal: async (value) => value,
+  }), { db: env.db });
+  assert.equal(modal.data.custom_id, 'gv:panel_editor:modal:session_defaults');
+  const saved = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      name: 'Community Session',
+      description: 'Join us for Greenville RP.',
+      footer: 'See you in town.',
+      'button-label': 'Check In',
+      'button-emoji': '✅',
+    }[key]) },
+  }), { db: env.db });
+  assert.match(saved.content, /Quick Start Session defaults saved/);
+  const defaults = require('../src/commands/operations').getSessionQuickStartDefaults(env.db);
+  assert.equal(defaults.name, 'Community Session');
+  assert.equal(defaults.description, 'Join us for Greenville RP.');
+  assert.equal(defaults.buttonLabel, 'Check In');
+  assert.equal(defaults.buttonEmoji, '✅');
 });
 
 test('panel editor button-position dropdown saves the selected layout', async (t) => {
@@ -473,7 +518,6 @@ test('panel editor refreshes the existing Vehicle Registration panel without cha
   assert.deepEqual(container.components.find((component) => component.type === 1).components.map((button) => button.custom_id), [
     'gv:vehicle:register',
     'gv:vehicle:mine',
-    'gv:application:driver_license',
   ]);
 });
 

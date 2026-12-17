@@ -6,6 +6,7 @@ const {
   EmbedBuilder,
   LabelBuilder,
   ModalBuilder,
+  PermissionFlagsBits,
   RadioGroupBuilder,
   StringSelectMenuBuilder,
   TextInputBuilder,
@@ -76,6 +77,8 @@ function createUniversalForm(db, guildId, actorId, {
   reviewRoleIds = [],
   confirmationMessage = '',
   workflowType = 'standard',
+  grantRoleId = null,
+  grantCertificationType = null,
   passingScore = 7,
 }) {
   const cleanName = String(name ?? '').trim();
@@ -89,17 +92,21 @@ function createUniversalForm(db, guildId, actorId, {
   }
   const confirmation = String(confirmationMessage ?? '').trim();
   if (confirmation.length > 1000) throw new Error('Confirmation messages cannot exceed 1,000 characters.');
-  if (!['standard', 'atsv', 'driver_license'].includes(workflowType)) throw new Error('Choose a supported form workflow.');
+  if (!['standard', 'atsv', 'driver_license', 'role_grant', 'ticket'].includes(workflowType)) throw new Error('Choose a supported form workflow.');
+  const cleanGrantRoleId = String(grantRoleId ?? '').trim() || null;
+  if (cleanGrantRoleId && !/^\d{17,20}$/.test(cleanGrantRoleId)) throw new Error('The role to grant must be a valid Discord role ID.');
+  if (grantCertificationType && !['atsv', 'driver_license'].includes(grantCertificationType)) throw new Error('Choose a supported driver certification type.');
+  if (grantCertificationType && !cleanGrantRoleId) throw new Error('Configure a role before linking a driver certification.');
   if (!Number.isSafeInteger(passingScore) || passingScore < 1 || passingScore > 10) throw new Error('Assessment passing scores must be from 1 to 10.');
   const formId = makeId();
   const now = new Date().toISOString();
   db.prepare(`
     INSERT INTO universal_forms
-      (form_id, guild_id, name, description, destination_channel_id, review_role_ids_json, confirmation_message,
+      (form_id, guild_id, name, description, destination_channel_id, review_role_ids_json, grant_role_id, grant_certification_type, confirmation_message,
        workflow_type, passing_score, created_by, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(formId, guildId, cleanName, cleanDescription, channelId, JSON.stringify([...new Set(reviewRoleIds)]),
-    confirmation, workflowType, passingScore, actorId, now, now);
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(formId, guildId, cleanName, cleanDescription, channelId, JSON.stringify([...new Set(reviewRoleIds)]), cleanGrantRoleId,
+    grantCertificationType, confirmation, workflowType, passingScore, actorId, now, now);
   return formId;
 }
 
@@ -121,7 +128,7 @@ function addOrUpdateQuestion(db, formId, questionId, payload) {
     && (validated.question.answerType !== 'short' || correctOption !== null)) {
     return { error: 'The first two Driver Application questions must be plain text identity fields.' };
   }
-  if (form.workflow_type !== 'standard' && !driverIdentityQuestion
+  if (['atsv', 'driver_license'].includes(form.workflow_type) && !driverIdentityQuestion
     && (validated.question.answerType !== 'choice'
       || !Number.isSafeInteger(correctOption)
       || correctOption < 0
@@ -187,11 +194,11 @@ function deleteQuestion(db, formId, questionId) {
 }
 
 function setFormEnabled(db, formId, enabled) {
-  const form = db.prepare('SELECT workflow_type, destination_channel_id FROM universal_forms WHERE form_id = ? AND deleted_at IS NULL').get(formId);
+  const form = db.prepare('SELECT workflow_type, destination_channel_id, grant_role_id FROM universal_forms WHERE form_id = ? AND deleted_at IS NULL').get(formId);
   if (!form) return { error: 'This form no longer exists.' };
   const questions = questionRows(db, formId);
   if (enabled && questions.length === 0) return { error: 'Add at least one question before enabling this form.' };
-  if (enabled && form.workflow_type !== 'standard') {
+  if (enabled && ['atsv', 'driver_license'].includes(form.workflow_type)) {
     const assessmentQuestions = questions.filter((question) => question.correct_option !== null);
     if (!form.destination_channel_id) return { error: 'Configure a private review channel before enabling this assessment.' };
     if (assessmentQuestions.length !== 10
@@ -210,6 +217,13 @@ function setFormEnabled(db, formId, enabled) {
         || questions[1].answer_type !== 'short' || !questions[1].required)) {
       return { error: 'The driver application must include required Roblox and Discord username questions before its 10 scored questions.' };
     }
+  }
+  if (enabled && form.workflow_type === 'role_grant'
+    && (!form.destination_channel_id || !form.grant_role_id)) {
+    return { error: 'Review & Grant Role forms need a review channel and a role to grant before enabling.' };
+  }
+  if (enabled && form.workflow_type === 'ticket' && !form.destination_channel_id) {
+    return { error: 'Ticket forms need a review channel before they can be enabled.' };
   }
   const changed = db.prepare(`
     UPDATE universal_forms SET enabled = ?, updated_at = ? WHERE form_id = ? AND deleted_at IS NULL
@@ -234,6 +248,21 @@ function configureForm(db, formId, { name, description, destinationChannelId, re
   return changed ? { ok: true } : { error: 'This form no longer exists.' };
 }
 
+function setFormGrantRole(db, formId, roleId, certificationType = null) {
+  const cleanRoleId = String(roleId ?? '').trim() || null;
+  if (cleanRoleId && !/^\d{17,20}$/.test(cleanRoleId)) return { error: 'Enter a valid Discord role ID, or leave it blank to clear.' };
+  const cleanCertificationType = String(certificationType ?? '').trim() || null;
+  if (cleanCertificationType && !['atsv', 'driver_license'].includes(cleanCertificationType)) {
+    return { error: 'Choose no certification, ATSV, or Driver Certification.' };
+  }
+  if (cleanCertificationType && !cleanRoleId) return { error: 'Configure a role before linking a driver certification.' };
+  const changed = db.prepare(`
+    UPDATE universal_forms SET grant_role_id = ?, grant_certification_type = ?, updated_at = ?
+    WHERE form_id = ? AND workflow_type = 'role_grant' AND deleted_at IS NULL
+  `).run(cleanRoleId, cleanCertificationType, new Date().toISOString(), formId).changes;
+  return changed ? { ok: true } : { error: 'This Review & Grant Role form no longer exists.' };
+}
+
 function duplicateForm(db, formId, actorId) {
   const form = db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND deleted_at IS NULL').get(formId);
   if (!form) return null;
@@ -244,6 +273,8 @@ function duplicateForm(db, formId, actorId) {
     reviewRoleIds: JSON.parse(form.review_role_ids_json),
     confirmationMessage: form.confirmation_message,
     workflowType: form.workflow_type,
+    grantRoleId: form.grant_role_id,
+    grantCertificationType: form.grant_certification_type,
     passingScore: form.passing_score,
   });
   const insertQuestion = db.prepare(`
@@ -294,21 +325,9 @@ function formDashboardPayload(db, guildId) {
   const description = forms.length
     ? forms.map((form) => `${form.enabled ? '🟢' : '⚪'} **${form.name}** • ${form.question_count} questions • ${form.submission_count} submissions`).join('\n')
     : 'No universal forms yet. Create a form to define reusable questions and connect it to a Discord button.';
-  const driverLicenseForm = db.prepare(`
-    SELECT form_id FROM universal_forms
-    WHERE guild_id = ? AND workflow_type = 'driver_license' AND deleted_at IS NULL
-    ORDER BY updated_at DESC LIMIT 1
-  `).get(guildId);
   const components = [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('mgmt:uf:create').setLabel('Create Form').setEmoji('➕').setStyle(ButtonStyle.Success),
   )];
-  if (driverLicenseForm) {
-    components[0].addComponents(new ButtonBuilder()
-      .setCustomId('mgmt:uf:official:driver_license')
-      .setLabel('Driver License Test Center')
-      .setEmoji('🪪')
-      .setStyle(ButtonStyle.Primary));
-  }
   if (forms.length) {
     components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId('mgmt:uf:select')
@@ -338,7 +357,11 @@ function formDetailsPayload(db, formId, notice = '') {
     ? 'Official ATSV assessment • requires a private review channel and exactly 10 required scored multiple-choice questions.'
     : form.workflow_type === 'driver_license'
       ? 'Official Driver License Test Center • requires a private review channel, 2 required short-answer identity questions, and exactly 10 required scored multiple-choice questions.'
-      : 'Standard form • add at least one question before enabling.';
+      : form.workflow_type === 'role_grant'
+        ? `Review & Grant Role • reviewers approve submissions and grant ${form.grant_role_id ? `<@&${form.grant_role_id}>` : 'a configured role'}${form.grant_certification_type ? `; also verifies ${form.grant_certification_type === 'atsv' ? 'ATSV' : 'Driver Certification'}` : ''}; requires a private review channel.`
+        : form.workflow_type === 'ticket'
+          ? 'Custom ticket form • submissions are tracked with review status and history; requires a private review channel.'
+          : 'Regular form • add at least one question before enabling.';
   const embed = makeEmbed(config.EMBED_COLORS.info, `📝 ${form.name}`,
     `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Workflow:** ${workflowGuidance}\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}`);
   const buttons = [
@@ -366,6 +389,11 @@ function formDetailsPayload(db, formId, notice = '') {
         value: question.question_id,
       })))));
   }
+  if (form.workflow_type === 'role_grant') {
+    components.splice(2, 0, new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`mgmt:uf:grant_role:${formId}`).setLabel('Set Role to Grant').setStyle(ButtonStyle.Secondary),
+    ));
+  }
   if (links.length) {
     components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId(`mgmt:uf:unlink:${formId}`)
@@ -380,8 +408,6 @@ function knownFormButtonOptions(db, guildId) {
   const builtInButtons = [
     ['gv:vehicle:register', 'Vehicle: Register Vehicle'],
     ['gv:vehicle:mine', 'Vehicle: My Registered Vehicles'],
-    ['gv:application:atsv', 'Applications: ATSV Traffic Test'],
-    ['gv:application:driver_license', 'Applications: Driver Application'],
   ];
   for (const [componentId, label] of builtInButtons) {
     options.set(componentId, label);
@@ -410,6 +436,7 @@ function knownFormButtonOptions(db, guildId) {
     ORDER BY created_at DESC LIMIT 25
   `).all(guildId);
   for (const link of existingLinks) {
+    if (['gv:application:atsv', 'gv:application:driver_license'].includes(link.component_id)) continue;
     if (!options.has(link.component_id)) options.set(link.component_id, link.component_id);
   }
   return [...options].slice(0, 25).map(([value, label]) => ({ value, label }));
@@ -461,8 +488,8 @@ function formPreviewPayload(db, formId) {
   };
 }
 
-function formCreateModal() {
-  return new ModalBuilder().setCustomId('mgmt:uf:modal:create').setTitle('Create Universal Form')
+function formCreateModal(workflowType = 'standard') {
+  return new ModalBuilder().setCustomId(`mgmt:uf:modal:create:${workflowType}`).setTitle('Create Universal Form')
     .addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('name').setLabel('Form name')
         .setStyle(TextInputStyle.Short).setMaxLength(100).setRequired(true)),
@@ -475,6 +502,33 @@ function formCreateModal() {
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('confirmation').setLabel('Private confirmation message (optional)')
         .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false)),
     );
+}
+
+function formTypePickerPayload() {
+  return {
+    content: 'Choose how form submissions should be handled.',
+    embeds: [],
+    components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId('mgmt:uf:workflow')
+      .setPlaceholder('Choose a form workflow')
+      .addOptions(
+        { label: 'Regular Form', value: 'standard', description: 'Collect responses for the configured team.' },
+        { label: 'Review & Grant Role', value: 'role_grant', description: 'Review submissions and grant a role when approved.' },
+        { label: 'Ticket Form', value: 'ticket', description: 'Create trackable, reviewable tickets with custom questions.' },
+      ))],
+  };
+}
+
+function grantRoleModal(form) {
+  const role = new TextInputBuilder().setCustomId('role').setLabel('Role ID to grant on approval')
+    .setStyle(TextInputStyle.Short).setMaxLength(20).setRequired(false);
+  if (form.grant_role_id) role.setValue(form.grant_role_id);
+  const certification = new TextInputBuilder().setCustomId('certification-type')
+    .setLabel('Certification: blank, atsv, or driver_license').setStyle(TextInputStyle.Short).setMaxLength(20).setRequired(false)
+    .setPlaceholder('Optional; updates Police Dashboard verification.');
+  if (form.grant_certification_type) certification.setValue(form.grant_certification_type);
+  return new ModalBuilder().setCustomId(`mgmt:uf:modal:grant_role:${form.form_id}`).setTitle('Configure Approval Role')
+    .addComponents(new ActionRowBuilder().addComponents(role), new ActionRowBuilder().addComponents(certification));
 }
 
 function formSettingsModal(form) {
@@ -813,9 +867,7 @@ async function submitFormPage(interaction, ctx) {
   saveSubmission();
 
   let delivered = false;
-  const needsReview = assessmentType === 'driver_license'
-    || assessmentType === 'atsv'
-    || assessmentType === 'standard';
+  const needsReview = ['driver_license', 'atsv', 'standard', 'role_grant', 'ticket'].includes(assessmentType);
   if (form.destination_channel_id && needsReview) {
     try {
       const channel = await interaction.client.channels.fetch(form.destination_channel_id);
@@ -872,7 +924,7 @@ async function handleFormReviewButton(interaction, ctx) {
   if (!match) return null;
   const [, submissionId, status] = match;
   const submission = ctx.db.prepare(`
-    SELECT s.*, f.review_role_ids_json, f.workflow_type, f.name AS form_name FROM universal_form_submissions s
+    SELECT s.*, f.review_role_ids_json, f.grant_role_id, f.grant_certification_type, f.workflow_type, f.name AS form_name FROM universal_form_submissions s
     JOIN universal_forms f ON f.form_id = s.form_id WHERE s.submission_id = ? AND s.guild_id = ?
   `).get(submissionId, interaction.guildId);
   if (!submission) return interaction.reply({ content: 'This form submission could not be found.', ephemeral: true });
@@ -890,6 +942,12 @@ async function handleFormReviewButton(interaction, ctx) {
         .setLabel('What information is needed?').setStyle(TextInputStyle.Paragraph).setMinLength(1)
         .setMaxLength(1000).setRequired(true))));
   }
+  let grantedRole = null;
+  if (status === 'accepted' && submission.workflow_type === 'role_grant') {
+    const result = await grantApprovedFormRole(interaction, submission);
+    if (result.error) return interaction.reply({ content: result.error, ephemeral: true });
+    grantedRole = result.role;
+  }
   const now = new Date().toISOString();
   const saveReview = ctx.db.transaction(() => {
     const updated = ctx.db.prepare(`
@@ -899,8 +957,19 @@ async function handleFormReviewButton(interaction, ctx) {
     if (!updated) return false;
     ctx.db.prepare(`
       INSERT INTO universal_form_submission_history (submission_id, actor_id, action, details_json, created_at)
-      VALUES (?, ?, ?, '{}', ?)
-    `).run(submissionId, interaction.user.id, status, now);
+      VALUES (?, ?, ?, ?, ?)
+    `).run(submissionId, interaction.user.id, status,
+      JSON.stringify(grantedRole ? { roleId: submission.grant_role_id } : {}), now);
+    if (status === 'accepted' && submission.workflow_type === 'role_grant' && submission.grant_certification_type) {
+      ctx.db.prepare(`
+        INSERT INTO driver_certifications
+          (guild_id, user_id, certification_type, submission_id, issued_by, issued_at, status)
+        VALUES (?, ?, ?, ?, ?, ?, 'active')
+        ON CONFLICT(guild_id, user_id, certification_type) DO UPDATE SET
+          submission_id = excluded.submission_id, issued_by = excluded.issued_by,
+          issued_at = excluded.issued_at, status = 'active', revoked_by = NULL, revoked_at = NULL
+      `).run(submission.guild_id, submission.user_id, submission.grant_certification_type, submissionId, interaction.user.id, now);
+    }
     if (status === 'accepted' && ['atsv', 'driver_license'].includes(submission.workflow_type)) {
       ctx.db.prepare(`
         INSERT INTO driver_certifications
@@ -919,12 +988,41 @@ async function handleFormReviewButton(interaction, ctx) {
   if (status === 'accepted' || status === 'declined') {
     try {
       const user = await interaction.client.users.fetch(submission.user_id);
-      await user.send(`Your **${submission.form_name}** form submission was ${status}.`);
+      await user.send(status === 'accepted' && grantedRole
+        ? `Your **${submission.form_name}** form submission was accepted. You were granted the **${grantedRole.name}** role.${submission.grant_certification_type ? ` Your ${submission.grant_certification_type === 'atsv' ? 'ATSV' : 'Driver'} certification is now verified.` : ''}`
+        : `Your **${submission.form_name}** form submission was ${status}.`);
     } catch (error) {
       console.error(`Could not notify the submitter of Universal Form submission ${submissionId}:`, error.message);
     }
   }
   return response;
+}
+
+async function grantApprovedFormRole(interaction, submission) {
+  if (!submission.grant_role_id) return { error: 'This form has no approval role configured. Update its settings before accepting submissions.' };
+  const guild = interaction.guild;
+  let role;
+  let applicant;
+  try {
+    role = await guild?.roles?.fetch(submission.grant_role_id);
+    applicant = await guild?.members?.fetch(submission.user_id);
+  } catch {}
+  const botMember = guild?.members?.me;
+  if (!role || role.managed || role.permissions?.has(PermissionFlagsBits.Administrator)
+    || !botMember?.permissions?.has(PermissionFlagsBits.ManageRoles)
+    || !botMember.roles?.highest || botMember.roles.highest.comparePositionTo(role) <= 0) {
+    return { error: 'The configured approval role cannot be granted. Check the role, bot Manage Roles permission, and role hierarchy.' };
+  }
+  if (!applicant?.roles?.add) return { error: 'The applicant is no longer a member of this server, so the role was not granted.' };
+  try {
+    if (!applicant.roles.cache?.has(submission.grant_role_id)) {
+      await applicant.roles.add(role, `Approved ${submission.form_name} submission ${submission.submission_id}`);
+    }
+    return { role };
+  } catch (error) {
+    console.error(`Could not grant approval role for form submission ${submission.submission_id}:`, error.message);
+    return { error: 'The approval role could not be granted. The submission was left awaiting review; check bot permissions and try again.' };
+  }
 }
 
 async function handleFormReviewModal(interaction, ctx) {
@@ -1044,7 +1142,7 @@ async function handleUniversalFormsButton(interaction, ctx) {
   if (!interaction.customId.startsWith('mgmt:uf:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (interaction.customId === 'mgmt:uf:dashboard') return interaction.update(formDashboardPayload(ctx.db, interaction.guildId));
-  if (interaction.customId === 'mgmt:uf:create') return interaction.showModal(formCreateModal());
+  if (interaction.customId === 'mgmt:uf:create') return interaction.reply({ ...formTypePickerPayload(), ephemeral: true });
   if (interaction.customId === 'mgmt:uf:official:driver_license') {
     const form = ctx.db.prepare(`
       SELECT form_id FROM universal_forms
@@ -1056,7 +1154,7 @@ async function handleUniversalFormsButton(interaction, ctx) {
     }
     return interaction.update(formDetailsPayload(ctx.db, form.form_id, 'Official Driver License Test Center workflow selected. Configure the private review channel, then enable and link this form.'));
   }
-  const match = interaction.customId.match(/^mgmt:uf:(add|configure|link|link_manual|toggle|duplicate|archive|submissions|open|preview):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^mgmt:uf:(add|configure|grant_role|link|link_manual|toggle|duplicate|archive|submissions|open|preview):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This form control is not recognized.', ephemeral: true });
   const [, action, formId] = match;
   const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND guild_id = ? AND deleted_at IS NULL')
@@ -1066,6 +1164,10 @@ async function handleUniversalFormsButton(interaction, ctx) {
     return interaction.showModal(questionModal(formId, null));
   }
   if (action === 'configure') return interaction.showModal(formSettingsModal(form));
+  if (action === 'grant_role') {
+    if (form.workflow_type !== 'role_grant') return interaction.reply({ content: 'Only Review & Grant Role forms can grant a role.', ephemeral: true });
+    return interaction.showModal(grantRoleModal(form));
+  }
   if (action === 'link') return interaction.update(formLinkPickerPayload(ctx.db, interaction.guildId, formId));
   if (action === 'link_manual') return interaction.showModal(linkButtonModal(formId));
   if (action === 'preview') return interaction.update(formPreviewPayload(ctx.db, formId));
@@ -1093,6 +1195,13 @@ async function handleUniversalFormsButton(interaction, ctx) {
 async function handleUniversalFormsSelect(interaction, ctx) {
   if (!interaction.customId.startsWith('mgmt:uf:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
+  if (interaction.customId === 'mgmt:uf:workflow') {
+    const workflowType = interaction.values[0];
+    if (!['standard', 'role_grant', 'ticket'].includes(workflowType)) {
+      return interaction.reply({ content: 'Choose Regular Form, Review & Grant Role, or Ticket Form.', ephemeral: true });
+    }
+    return interaction.showModal(formCreateModal(workflowType));
+  }
   const linkMatch = interaction.customId.match(/^mgmt:uf:link_select:([a-f0-9]{32})$/);
   if (linkMatch) {
     const formId = linkMatch[1];
@@ -1149,7 +1258,7 @@ async function handleUniversalFormsSelect(interaction, ctx) {
 async function handleUniversalFormsModal(interaction, ctx) {
   if (!interaction.customId.startsWith('mgmt:uf:modal:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
-  const createMatch = interaction.customId === 'mgmt:uf:modal:create';
+  const createMatch = interaction.customId.match(/^mgmt:uf:modal:create(?::(standard|role_grant|ticket))?$/);
   if (createMatch) {
     try {
       const formId = createUniversalForm(ctx.db, interaction.guildId, interaction.user.id, {
@@ -1158,11 +1267,24 @@ async function handleUniversalFormsModal(interaction, ctx) {
         destinationChannelId: interaction.fields.getTextInputValue('channel'),
         reviewRoleIds: interaction.fields.getTextInputValue('roles').split(/[\s,]+/).filter(Boolean),
         confirmationMessage: interaction.fields.getTextInputValue('confirmation'),
+        workflowType: createMatch[1] ?? 'standard',
       });
-      return interaction.reply({ ...formDetailsPayload(ctx.db, formId, 'Form created. Add questions before enabling or linking it.'), ephemeral: true });
+      return interaction.reply({ ...formDetailsPayload(ctx.db, formId,
+        createMatch[1] === 'role_grant'
+          ? 'Review & Grant Role form created. Set its approval role and review channel before enabling it.'
+          : createMatch[1] === 'ticket'
+            ? 'Ticket form created. Add questions and choose a review channel before enabling it.'
+            : 'Regular form created. Add questions before enabling or linking it.'), ephemeral: true });
     } catch (error) {
       return interaction.reply({ content: error.message, ephemeral: true });
     }
+  }
+
+  const grantRoleMatch = interaction.customId.match(/^mgmt:uf:modal:grant_role:([a-f0-9]{32})$/);
+  if (grantRoleMatch) {
+    const result = setFormGrantRole(ctx.db, grantRoleMatch[1], interaction.fields.getTextInputValue('role'), interaction.fields.getTextInputValue('certification-type'));
+    if (result.error) return interaction.reply({ content: result.error, ephemeral: true });
+    return interaction.reply({ ...formDetailsPayload(ctx.db, grantRoleMatch[1], 'Approval role saved.'), ephemeral: true });
   }
 
   const configureMatch = interaction.customId.match(/^mgmt:uf:modal:configure:([a-f0-9]{32})$/);
@@ -1261,6 +1383,7 @@ module.exports = {
   questionRows,
   reorderQuestion,
   setFormEnabled,
+  setFormGrantRole,
   startFormDraft,
   submitFormPage,
   submissionsPayload,

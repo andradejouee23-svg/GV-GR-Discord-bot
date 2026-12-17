@@ -8,6 +8,7 @@ const {
   PermissionFlagsBits,
   SeparatorBuilder,
   SeparatorSpacingSize,
+  StringSelectMenuBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -15,6 +16,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureEconomyAccount, recordEconomyTransaction } = require('./economy');
+const { ensureManagement } = require('./staff');
 const {
   getInteractionMember,
   hasRoleGroup,
@@ -395,6 +397,37 @@ async function listPoliceTickets(interaction, ctx) {
   });
 }
 
+async function listDeletablePoliceTickets(interaction, ctx) {
+  if (!await ensurePolice(interaction, ctx.db)) return;
+  if (getConfigValue(ctx.db, 'POLICE_TICKET_DELETION_ENABLED') === false) {
+    return interaction.reply({ content: 'Ticket deletion is disabled by management.', ephemeral: true });
+  }
+  const rows = ctx.db.prepare(`
+    SELECT ticket_id, user_id, issuer_id, reason, fine_amount, status, created_at, due_at
+    FROM tickets WHERE guild_id = ? AND status IN ('paid', 'void')
+    ORDER BY created_at DESC LIMIT 25
+  `).all(interaction.guildId);
+  const description = rows.length
+    ? rows.map((ticket) => `**#${ticket.ticket_id} • ${ticket.status.toUpperCase()} • ${formatFine(ticket.fine_amount)}**\n<@${ticket.user_id}> • ${ticket.reason}`).join('\n\n')
+    : 'No paid or void tickets are available to delete.';
+  const components = [];
+  for (let offset = 0; offset < rows.length; offset += 5) {
+    components.push(new ActionRowBuilder().addComponents(rows.slice(offset, offset + 5).map((ticket) =>
+      new ButtonBuilder().setCustomId(`gv:police:ticket_delete:${ticket.ticket_id}`)
+        .setLabel(`Delete #${ticket.ticket_id}`).setStyle(ButtonStyle.Danger))));
+  }
+  return interaction.reply({ embeds: [makeEmbed(config.EMBED_COLORS.warning, 'Delete Closed Tickets', description)], components, ephemeral: true });
+}
+
+function certificationRevocationModal(userId, certificationType) {
+  return new ModalBuilder()
+    .setCustomId(`gv:police:license-revoke-submit:${userId}:${certificationType}`)
+    .setTitle('Revoke Driver Certification')
+    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+      .setCustomId('reason').setLabel('Reason for revocation').setStyle(TextInputStyle.Paragraph)
+      .setRequired(true).setMaxLength(500).setPlaceholder('Explain why this certification is being revoked.')));
+}
+
 async function getPublicTicketChannel(interaction, ctx) {
   const channelId = getConfigValue(ctx.db, 'TICKET_CHANNEL_ID') ?? ctx.config?.TICKET_CHANNEL_ID ?? config.TICKET_CHANNEL_ID;
   if (!validId(channelId)) {
@@ -511,6 +544,9 @@ async function handleTicketCommand(interaction, ctx) {
   if (action === 'list') return listPoliceTickets(interaction, ctx);
   if (action === 'delete') {
     if (!await ensurePolice(interaction, ctx.db)) return;
+    if (getConfigValue(ctx.db, 'POLICE_TICKET_DELETION_ENABLED') === false) {
+      return interaction.reply({ content: 'Ticket deletion is disabled by management.', ephemeral: true });
+    }
     const ticketId = interaction.options.getInteger('ticket-id', true);
     const ticket = ctx.db.prepare('SELECT guild_id FROM tickets WHERE ticket_id = ?').get(ticketId);
     if (!ticket || ticket.guild_id !== interaction.guildId) {
@@ -556,6 +592,18 @@ async function handlePoliceDashboardCommand(interaction, ctx) {
   if (!permissions?.has(PermissionFlagsBits.ViewChannel) || !permissions.has(PermissionFlagsBits.SendMessages)) {
     return interaction.reply({ content: 'The bot needs View Channel and Send Messages in the Police Dashboard channel.', ephemeral: true });
   }
+  const featureOptions = [
+    ['ticket-deletion', 'POLICE_TICKET_DELETION_ENABLED'],
+    ['vehicle-revocation', 'POLICE_VEHICLE_REVOCATION_ENABLED'],
+    ['certification-revocation', 'POLICE_CERTIFICATION_REVOCATION_ENABLED'],
+  ];
+  const requestedFeatures = featureOptions.filter(([optionName]) =>
+    typeof interaction.options.getBoolean?.(optionName) === 'boolean');
+  if (requestedFeatures.length && !await ensureManagement(interaction, ctx.db)) return;
+  for (const [optionName, key] of featureOptions) {
+    const enabled = interaction.options.getBoolean?.(optionName);
+    if (typeof enabled === 'boolean') setConfigValue(ctx.db, key, enabled);
+  }
   const payload = policeDashboardPayload(ctx.db);
   const savedChannelId = getConfigValue(ctx.db, 'POLICE_DASHBOARD_PANEL_CHANNEL_ID');
   const savedMessageId = getConfigValue(ctx.db, 'POLICE_DASHBOARD_PANEL_MESSAGE_ID');
@@ -580,7 +628,9 @@ async function handlePoliceDashboardCommand(interaction, ctx) {
   }
   setConfigValue(ctx.db, 'POLICE_DASHBOARD_PANEL_CHANNEL_ID', channel.id);
   setConfigValue(ctx.db, 'POLICE_DASHBOARD_PANEL_MESSAGE_ID', message.id);
-  return interaction.reply({ content: `The public Police Dashboard is ready in <#${channel.id}>. Ticket results and lookups stay private.`, ephemeral: true });
+  const featureSummary = featureOptions.map(([optionName, key]) =>
+    `${optionName.replaceAll('-', ' ')}: ${getConfigValue(ctx.db, key) === false ? 'off' : 'on'}`).join(' • ');
+  return interaction.reply({ content: `The public Police Dashboard is ready in <#${channel.id}>. Ticket results and lookups stay private. Features: ${featureSummary}.`, ephemeral: true });
 }
 
 function policeDashboardPayload(db) {
@@ -599,9 +649,18 @@ function policeDashboardPayload(db) {
     new ButtonBuilder().setCustomId('gv:police:vehicle').setLabel('Vehicle Lookup').setEmoji('🚘').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('gv:police:license').setLabel('Verify Driver Certification').setEmoji('🪪').setStyle(ButtonStyle.Secondary),
   ];
+  if (getConfigValue(db, 'POLICE_TICKET_DELETION_ENABLED') !== false) {
+    buttons.push(new ButtonBuilder().setCustomId('gv:police:ticket_delete_list').setLabel('Delete Tickets').setEmoji('🗑️').setStyle(ButtonStyle.Danger));
+  }
+  if (getConfigValue(db, 'POLICE_CERTIFICATION_REVOCATION_ENABLED') !== false) {
+    buttons.push(new ButtonBuilder().setCustomId('gv:police:license_revoke').setLabel('Revoke Certification').setEmoji('⛔').setStyle(ButtonStyle.Danger));
+  }
+  const rows = [];
+  for (let offset = 0; offset < buttons.length; offset += 5) {
+    rows.push(new ActionRowBuilder().addComponents(buttons.slice(offset, offset + 5)));
+  }
   const customized = applyPanelCustomization(db, 'police_dashboard', embed, [
-    new ActionRowBuilder().addComponents(buttons.slice(0, 3)),
-    new ActionRowBuilder().addComponents(buttons[3]),
+    ...rows,
   ], variables);
   const container = new ContainerBuilder().setAccentColor(customized.embed.data.color);
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
@@ -760,9 +819,47 @@ function findVehicleLookupMatches(db, normalized) {
 async function handlePoliceButton(interaction, ctx, routedCustomId = interaction.customId) {
   if (routedCustomId === 'gv:economy:tickets') return listPlayerTickets(interaction, ctx);
   if (routedCustomId === 'gv:police:tickets') return listPoliceTickets(interaction, ctx);
+  if (routedCustomId === 'gv:police:ticket_delete_list') return listDeletablePoliceTickets(interaction, ctx);
+  const ticketDeleteMatch = routedCustomId.match(/^gv:police:ticket_delete:(confirm:)?(\d+)$/);
+  if (ticketDeleteMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    if (getConfigValue(ctx.db, 'POLICE_TICKET_DELETION_ENABLED') === false) {
+      return interaction.reply({ content: 'Ticket deletion is disabled by management.', ephemeral: true });
+    }
+    const ticketId = Number(ticketDeleteMatch[2]);
+    const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ? AND guild_id = ?').get(ticketId, interaction.guildId);
+    if (!ticket || !['paid', 'void'].includes(ticket.status)) {
+      return interaction.reply({ content: 'Only existing paid or void tickets can be deleted.', ephemeral: true });
+    }
+    if (!ticketDeleteMatch[1]) {
+      return interaction.reply({
+        content: `Permanently delete ticket #${ticketId} and its public citation? Economy transactions will remain in the ledger.`,
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`gv:police:ticket_delete:confirm:${ticketId}`).setLabel('Confirm Delete').setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId(`gv:police:ticket_delete:cancel:${ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+        )],
+        ephemeral: true,
+      });
+    }
+    try {
+      const result = await deleteTicket(interaction.client, ctx.db, ticketId);
+      return interaction.update({ content: result.deleted ? `Ticket #${ticketId} and its public citation were deleted.` : 'That ticket was already deleted.', embeds: [], components: [] });
+    } catch (error) {
+      console.error(`Could not delete citation #${ticketId}:`, error.message);
+      return interaction.update({ content: 'I could not delete the public citation message, so the ticket record was kept. Check the bot’s channel permissions and try again.', embeds: [], components: [] });
+    }
+  }
+  const ticketDeleteCancelMatch = routedCustomId.match(/^gv:police:ticket_delete:cancel:(\d+)$/);
+  if (ticketDeleteCancelMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    return interaction.update({ content: 'Ticket deletion cancelled.', embeds: [], components: [] });
+  }
   const revokeMatch = routedCustomId.match(/^gv:police:vehicle-revoke:(\d+)$/);
   if (revokeMatch) {
     if (!await ensurePolice(interaction, ctx.db)) return;
+    if (getConfigValue(ctx.db, 'POLICE_VEHICLE_REVOCATION_ENABLED') === false) {
+      return interaction.reply({ content: 'Vehicle registration revocation is disabled by management.', ephemeral: true });
+    }
     const applicationId = Number(revokeMatch[1]);
     const application = ctx.db.prepare("SELECT id FROM vehicle_applications WHERE id = ? AND status = 'approved'")
       .get(applicationId);
@@ -795,6 +892,18 @@ async function handlePoliceButton(interaction, ctx, routedCustomId = interaction
         new UserSelectMenuBuilder().setCustomId('gv:police:license:select')
           .setPlaceholder('Select a member').setMinValues(1).setMaxValues(1),
       )],
+      ephemeral: true,
+    });
+  }
+  if (routedCustomId === 'gv:police:license_revoke') {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    if (getConfigValue(ctx.db, 'POLICE_CERTIFICATION_REVOCATION_ENABLED') === false) {
+      return interaction.reply({ content: 'Driver certification revocation is disabled by management.', ephemeral: true });
+    }
+    return interaction.reply({
+      content: 'Select the member whose active driver certification should be revoked.',
+      components: [new ActionRowBuilder().addComponents(new UserSelectMenuBuilder()
+        .setCustomId('gv:police:license_revoke:select').setPlaceholder('Select a member').setMinValues(1).setMaxValues(1))],
       ephemeral: true,
     });
   }
@@ -846,10 +955,31 @@ async function handlePoliceButton(interaction, ctx, routedCustomId = interaction
 }
 
 async function handlePoliceUserSelect(interaction, ctx) {
-  if (!['gv:police:license:select', 'gv:police:create_ticket:select'].includes(interaction.customId)) return null;
+  if (!['gv:police:license:select', 'gv:police:create_ticket:select', 'gv:police:license_revoke:select'].includes(interaction.customId)) return null;
   if (!await ensurePolice(interaction, ctx.db)) return;
   const member = interaction.users.first();
   if (!member) return interaction.reply({ content: 'Select a member to continue.', ephemeral: true });
+  if (interaction.customId === 'gv:police:license_revoke:select') {
+    if (getConfigValue(ctx.db, 'POLICE_CERTIFICATION_REVOCATION_ENABLED') === false) {
+      return interaction.reply({ content: 'Driver certification revocation is disabled by management.', ephemeral: true });
+    }
+    const certifications = ctx.db.prepare(`
+      SELECT certification_type FROM driver_certifications
+      WHERE guild_id = ? AND user_id = ? AND status = 'active' ORDER BY certification_type
+    `).all(interaction.guildId, member.id);
+    if (!certifications.length) return interaction.reply({ content: 'That member has no active driver certifications.', ephemeral: true });
+    return interaction.reply({
+      content: `Choose the active certification to revoke for <@${member.id}>.`,
+      components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:police:license_revoke:type:${member.id}`)
+        .setPlaceholder('Choose a certification')
+        .addOptions(certifications.map(({ certification_type }) => ({
+          label: certification_type === 'atsv' ? 'ATSV' : 'Driver Certification',
+          value: certification_type,
+        }))))],
+      ephemeral: true,
+    });
+  }
   if (interaction.customId === 'gv:police:create_ticket:select') {
     return interaction.showModal(citationModal(member.id));
   }
@@ -859,6 +989,22 @@ async function handlePoliceUserSelect(interaction, ctx) {
     embeds: [certificationEmbed(ctx.db, interaction.guildId, member.id)],
     ephemeral: true,
   });
+}
+
+async function handlePoliceSelect(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:police:license_revoke:type:(\d{17,20})$/);
+  if (!match) return null;
+  if (!await ensurePolice(interaction, ctx.db)) return;
+  if (getConfigValue(ctx.db, 'POLICE_CERTIFICATION_REVOCATION_ENABLED') === false) {
+    return interaction.reply({ content: 'Driver certification revocation is disabled by management.', ephemeral: true });
+  }
+  const certificationType = interaction.values[0];
+  if (!['atsv', 'driver_license'].includes(certificationType)
+    || !ctx.db.prepare("SELECT 1 FROM driver_certifications WHERE guild_id = ? AND user_id = ? AND certification_type = ? AND status = 'active'")
+      .get(interaction.guildId, match[1], certificationType)) {
+    return interaction.reply({ content: 'That certification is no longer active.', ephemeral: true });
+  }
+  return interaction.showModal(certificationRevocationModal(match[1], certificationType));
 }
 
 async function handlePoliceModal(interaction, ctx) {
@@ -882,9 +1028,44 @@ async function handlePoliceModal(interaction, ctx) {
     });
   }
   const revocationMatch = interaction.customId.match(/^gv:police:vehicle-revoke-submit:(\d+)$/);
-  if (interaction.customId !== 'gv:police:vehicle-lookup' && !revocationMatch) return null;
+  const certificationRevocationMatch = interaction.customId.match(/^gv:police:license-revoke-submit:(\d{17,20}):(atsv|driver_license)$/);
+  if (interaction.customId !== 'gv:police:vehicle-lookup' && !revocationMatch && !certificationRevocationMatch) return null;
   if (!await ensurePolice(interaction, ctx.db)) return;
+  if (certificationRevocationMatch) {
+    if (getConfigValue(ctx.db, 'POLICE_CERTIFICATION_REVOCATION_ENABLED') === false) {
+      return interaction.reply({ content: 'Driver certification revocation is disabled by management.', ephemeral: true });
+    }
+    const [, userId, certificationType] = certificationRevocationMatch;
+    const reason = interaction.fields.getTextInputValue('reason').trim();
+    if (!reason) return interaction.reply({ content: 'A revocation reason is required.', ephemeral: true });
+    const now = new Date().toISOString();
+    const revoked = ctx.db.prepare(`
+      UPDATE driver_certifications SET status = 'revoked', revoked_by = ?, revoked_at = ?
+      WHERE guild_id = ? AND user_id = ? AND certification_type = ? AND status = 'active'
+    `).run(interaction.user.id, now, interaction.guildId, userId, certificationType);
+    if (!revoked.changes) return interaction.reply({ content: 'That certification is no longer active.', ephemeral: true });
+    ctx.db.prepare(`
+      INSERT INTO staff_audit_logs (action, target_id, actor_id, reason, details_json, created_at)
+      VALUES ('driver_certification_revoked', ?, ?, ?, ?, ?)
+    `).run(userId, interaction.user.id, reason, JSON.stringify({ certificationType }), now);
+    await interaction.deferReply({ ephemeral: true });
+    let notified = false;
+    try {
+      const recipient = await interaction.client.users.fetch(userId);
+      await recipient.send({
+        content: `Your ${certificationType === 'atsv' ? 'ATSV' : 'driver'} certification was revoked by staff. Reason: ${reason}`,
+        allowedMentions: { parse: [] },
+      });
+      notified = true;
+    } catch (error) {
+      console.error(`Could not notify member ${userId} about certification revocation:`, error.message);
+    }
+    return interaction.editReply({ content: `${certificationType === 'atsv' ? 'ATSV' : 'Driver'} certification revoked for <@${userId}>. ${notified ? 'The member was notified by DM.' : 'The member could not be notified by DM.'}` });
+  }
   if (revocationMatch) {
+    if (getConfigValue(ctx.db, 'POLICE_VEHICLE_REVOCATION_ENABLED') === false) {
+      return interaction.reply({ content: 'Vehicle registration revocation is disabled by management.', ephemeral: true });
+    }
     const reason = interaction.fields.getTextInputValue('reason').trim();
     if (!reason) return interaction.reply({ content: 'A revocation reason is required.', ephemeral: true });
     const { notifyApplicant, registrationCode, revokeApprovedVehicle, updateReviewMessage, decisionEmbed } = require('./vehicles');
@@ -921,12 +1102,14 @@ async function handlePoliceModal(interaction, ctx) {
       row.expires_at ? `**Expires:** <t:${Math.floor(new Date(row.expires_at).getTime() / 1000)}:D>` : '**Expires:** Never',
     ].join('\n')).join('\n\n')
     : `No active registration matched **${plate}**. Check the plate and try again.`;
-  const components = rows.map((row) => new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`gv:police:vehicle-revoke:${row.id}`)
-      .setLabel(`Revoke ${row.registration_code || registrationCode(row.id)}`)
-      .setStyle(ButtonStyle.Danger),
-  ));
+  const components = getConfigValue(ctx.db, 'POLICE_VEHICLE_REVOCATION_ENABLED') === false
+    ? []
+    : rows.map((row) => new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`gv:police:vehicle-revoke:${row.id}`)
+        .setLabel(`Revoke ${row.registration_code || registrationCode(row.id)}`)
+        .setStyle(ButtonStyle.Danger),
+    ));
   return interaction.reply({
     embeds: [makeEmbed(config.EMBED_COLORS.info, `🔎 Vehicle Check • ${plate}`, description.slice(0, 4000))],
     ...(components.length ? { components } : {}),
@@ -947,6 +1130,7 @@ module.exports = {
   openPoliceDashboard: handlePoliceDashboardCommand,
   handlePoliceButton,
   handlePoliceModal,
+  handlePoliceSelect,
   handlePoliceUserSelect,
   handleTicketModal,
   handleTicketCommandRouter,

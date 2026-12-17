@@ -175,28 +175,12 @@ async function handleApplicationsCommand(interaction, ctx) {
 
 async function openApplicationsManagementDashboard(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
-  const retryCooldown = Number(getConfigValue(ctx.db, 'ATSV_RETRY_COOLDOWN_MINUTES'));
-  const retryPolicy = Number.isSafeInteger(retryCooldown) && retryCooldown >= 0 && retryCooldown <= 10080
-    ? retryCooldown === 0 ? 'Immediate' : `${retryCooldown} minutes`
-    : 'Misconfigured';
-  const statuses = ['atsv', 'driver_license'].map((kind) => {
-    const form = ctx.db.prepare(`
-      SELECT form_id, enabled FROM universal_forms
-      WHERE guild_id = ? AND workflow_type = ? AND deleted_at IS NULL
-    `).get(interaction.guildId, kind);
-    const submissions = form
-      ? ctx.db.prepare('SELECT COUNT(*) AS count FROM universal_form_submissions WHERE form_id = ?').get(form.form_id).count
-      : 0;
-    return `**${kind === 'atsv' ? 'ATSV Traffic Test' : 'Driver Application'}:** ${form?.enabled ? 'Enabled' : 'Needs setup'} • ${submissions} submissions`;
-  });
   return interaction.reply({
     embeds: [makeEmbed(config.EMBED_COLORS.management, '🪪 Applications & Certifications',
-      `${statuses.join('\n')}\n**ATSV retake cooldown:** ${retryPolicy}\n\nConfigure the seeded forms and private review destinations in Universal Forms. ATSV passing results issue certification automatically; management decides every Driver Application. Set retake cooldown with \`/applications retry-policy\`. Panel publishing keeps one saved message per application type.`)],
+      'Create custom application forms in Universal Forms. Police and Management can privately verify existing driver certification records here or through the Police Dashboard.')],
     components: [
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('mgmt:applications:forms').setLabel('Open Universal Forms').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('mgmt:applications:publish:atsv').setLabel('Publish ATSV Panel').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId('mgmt:applications:publish:driver_license').setLabel('Publish Driver Panel').setStyle(ButtonStyle.Primary),
       ),
     ],
     ephemeral: true,
@@ -239,15 +223,8 @@ async function handleApplicationsDashboardChannelSelect(interaction, ctx) {
 
 const applicationCommands = new SlashCommandBuilder()
   .setName('applications')
-  .setDescription('Publish application panels and check driver certifications.')
-  .addSubcommand((subcommand) => subcommand.setName('panel').setDescription('Post or refresh an ATSV or Driver Application panel (management).')
-    .addStringOption((option) => option.setName('kind').setDescription('Application panel').setRequired(true)
-      .addChoices({ name: 'ATSV Traffic Test', value: 'atsv' }, { name: 'Driver Application', value: 'driver_license' }))
-    .addChannelOption((option) => option.setName('channel').setDescription('Panel channel; saves this as the configured destination')
-      .addChannelTypes(ChannelType.GuildText)))
+  .setDescription('Check driver certification records.')
   .addSubcommand((subcommand) => subcommand.setName('status').setDescription('View your private driver certification status.'))
-  .addSubcommand((subcommand) => subcommand.setName('retry-policy').setDescription('Set the cooldown before a failed ATSV assessment can be retaken (management).')
-    .addIntegerOption((option) => option.setName('cooldown-minutes').setDescription('0 allows an immediate retake; maximum 10,080 minutes').setRequired(true).setMinValue(0).setMaxValue(10080)))
   .addSubcommand((subcommand) => subcommand.setName('verify').setDescription('Privately verify a member’s driver certification (Police/Management).')
     .addUserOption((option) => option.setName('member').setDescription('Member to verify').setRequired(true)))
   .toJSON();

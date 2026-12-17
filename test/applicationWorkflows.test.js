@@ -181,16 +181,9 @@ test('driver application requires staff approval before certification and police
   assert.equal(db.prepare('SELECT certification_type, issued_by FROM driver_certifications WHERE user_id = ?')
     .get(memberId).issued_by, managerId);
 
-  const atsvPanel = applicationPanelPayload('atsv');
-  assert.equal(atsvPanel.components[0].components[0].data.custom_id, 'gv:application:atsv');
-  assert.match(atsvPanel.embed.data.description, /8\/10/);
-  assert.match(atsvPanel.embed.data.fields.find((field) => field.name.includes('Vehicle Restrictions')).name, /not State Law/i);
-  assert.match(atsvPanel.embed.data.fields.find((field) => field.name.includes('Vehicle Restrictions')).value, /RVs are not globally restricted/i);
-  const driverPanel = applicationPanelPayload('driver_license');
-  assert.equal(driverPanel.components[0].components[0].data.custom_id, 'gv:application:driver_license');
 });
 
-test('management dashboard links application setup and publishes the selected panel', async (t) => {
+test('management dashboard opens custom forms without prebuilt ATSV or driver panels', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [managerId]);
   const guild = {
@@ -224,22 +217,8 @@ test('management dashboard links application setup and publishes the selected pa
   const dashboard = await openApplicationsManagementDashboard(baseInteraction, { db });
   const buttonIds = dashboard.components.flatMap((row) => row.components).map((button) => button.toJSON().custom_id);
   assert.ok(buttonIds.includes('mgmt:applications:forms'));
-  assert.ok(buttonIds.includes('mgmt:applications:publish:atsv'));
-
-  const chooseChannel = await handleApplicationsDashboardButton({
-    ...baseInteraction,
-    customId: 'mgmt:applications:publish:atsv',
-  }, { db });
-  assert.equal(chooseChannel.components[0].components[0].toJSON().custom_id, 'mgmt:applications:channel:atsv');
-
-  const published = await handleApplicationsDashboardChannelSelect({
-    ...baseInteraction,
-    customId: 'mgmt:applications:channel:atsv',
-    values: [reviewChannelId],
-    options: { getChannel: () => null },
-  }, { db, config: require('../config') });
-  assert.match(published.content, /ATSV panel posted or refreshed/);
-  assert.equal(require('../src/utils/discord').getConfigValue(db, 'ATSV_PANEL_CHANNEL_ID'), reviewChannelId);
+  assert.equal(buttonIds.some((id) => id.startsWith('mgmt:applications:publish:')), false);
+  assert.doesNotMatch(dashboard.embeds[0].data.description, /ATSV panel|Driver Panel/);
 });
 
 test('management configures the ATSV retry cooldown', async (t) => {

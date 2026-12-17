@@ -146,7 +146,6 @@ function vehiclePanelComponents() {
   return [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('gv:vehicle:register').setLabel('Register Vehicle').setEmoji('📝').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('gv:vehicle:mine').setLabel('My Registered Vehicles').setEmoji('🚘').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('gv:application:driver_license').setLabel('Apply for Driver License').setEmoji('🪪').setStyle(ButtonStyle.Primary),
   )];
 }
 

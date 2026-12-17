@@ -99,9 +99,10 @@ test('management can create and edit a custom panel and save validated buttons',
     .some((button) => button.data.custom_id === `gv:custom_panel:guide:${panel.panel_id}`));
   const guide = await handleCustomPanelButton(managerInteraction(`gv:custom_panel:guide:${panel.panel_id}`, db, client), { db });
   const guideText = JSON.stringify(guide.embeds[0].toJSON());
-  for (const action of ['wallet', 'work', 'vehicle_register', 'vehicle_mine', 'atsv', 'driver_license', 'panel:economy', 'form:<form-id>']) {
+  for (const action of ['wallet', 'work', 'vehicle_register', 'vehicle_mine', 'panel:economy', 'form:<form-id>', 'replypanel:<panel-id>']) {
     assert.ok(guideText.includes(action), `Action guide is missing ${action}`);
   }
+  assert.doesNotMatch(guideText, /atsv|driver_license/i);
 
   const edit = managerInteraction(`gv:custom_panel:edit:${panel.panel_id}`, db, client);
   edit.showModal = async (modal) => modal;
@@ -197,6 +198,7 @@ test('custom panel actions accept only supported features, enabled forms, and pa
   ].join('\n'));
   assert.equal(parsed.buttons.length, 3);
   assert.equal(parsed.buttons[1].type, 'form');
+  assert.equal(parsePanelButtons(db, guildId, 'Give money||success|give_money').buttons[0].value, 'give_money');
   assert.match(parsePanelButtons(db, guildId, 'Run code||danger|shell').error, /supported feature/i);
   assert.match(parsePanelButtons(db, guildId, 'Apply||success|form:missing').error, /enabled Universal Form/i);
   assert.match(parsePanelButtons(db, guildId, 'Wallet||invalid|wallet').error, /supported style/i);
@@ -206,15 +208,18 @@ test('custom panel dropdowns publish supported actions and return custom replies
   const db = openStore(t);
   setConfigValue(db, 'role_management', [managerRoleId]);
   const panelId = 'c'.repeat(32);
+  const privatePanelId = 'f'.repeat(32);
   insertPanel(db, { panelId });
+  insertPanel(db, { panelId: privatePanelId });
   const parsed = parsePanelDropdown(db, guildId, 'Choose a tool', [
     'Private reply|Only you can see this||reply:Your application is ready.',
+    `Private panel|Show the custom panel||replypanel:${privatePanelId}`,
     'Website|Open the community website|🌐|link:https://example.com',
     `Role|Request a configured role||role:${newChannelId}`,
     `Channel|Open a server channel||channel:${newChannelId}`,
     'DM|Send yourself a private note||dm:Your request was received.',
   ].join('\n'));
-  assert.equal(parsed.options.length, 5);
+  assert.equal(parsed.options.length, 6);
   assert.match(parsePanelDropdown(db, guildId, '', 'Run code|||shell').error, /supported feature/i);
 
   const open = managerInteraction(`gv:custom_panel:dropdown:${panelId}`, db, {});
@@ -226,7 +231,7 @@ test('custom panel dropdowns publish supported actions and return custom replies
     ...managerInteraction(`gv:custom_panel:modal:dropdown:${panelId}`, db, {}),
     fields: { getTextInputValue: (key) => key === 'placeholder'
       ? 'Choose a tool'
-      : 'Private reply|Only you can see this||reply:Your application is ready.\nWallet|View your balance||wallet' },
+      : `Private reply|Only you can see this||reply:Your application is ready.\nPrivate panel|Show the custom panel||replypanel:${privatePanelId}\nWallet|View your balance||wallet` },
   }, { db });
 
   const saved = db.prepare('SELECT * FROM custom_panel_dropdowns WHERE panel_id = ?').get(panelId);
@@ -237,7 +242,40 @@ test('custom panel dropdowns publish supported actions and return custom replies
   assert.ok(menu);
   assert.doesNotThrow(() => menu.toJSON());
   assert.equal(menu.components[0].options[0].data.label, 'Private reply');
-  assert.equal(menu.components[0].options[1].data.label, 'Wallet');
+  assert.equal(menu.components[0].options[1].data.label, 'Private panel');
+  assert.equal(menu.components[0].options[2].data.label, 'Wallet');
+
+  const dropdownEdit = managerInteraction(`gv:custom_panel:dropdown:${panelId}`, db, {});
+  dropdownEdit.showModal = async (value) => value;
+  const dropdownModal = await handleCustomPanelButton(dropdownEdit, { db });
+  assert.match(dropdownModal.components[1].components[0].data.value, /reply:Your application is ready/);
+  assert.match(dropdownModal.components[1].components[0].data.value, new RegExp(`replypanel:${privatePanelId}`));
+  assert.doesNotMatch(dropdownModal.components[1].components[0].data.value, /panel:reply:/);
+
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panelId}`, db, {}),
+    fields: { getTextInputValue: () => `Private reply||primary|reply:Your application is ready.\nPrivate panel||secondary|replypanel:${privatePanelId}` },
+  }, { db });
+  const buttonsEdit = managerInteraction(`gv:custom_panel:buttons:${panelId}`, db, {});
+  buttonsEdit.showModal = async (value) => value;
+  const reopenedButtons = await handleCustomPanelButton(buttonsEdit, { db });
+  assert.match(reopenedButtons.components[0].components[0].data.value, /reply:Your application is ready/);
+  assert.match(reopenedButtons.components[0].components[0].data.value, new RegExp(`replypanel:${privatePanelId}`));
+
+  setConfigValue(db, 'ECONOMY_MANAGEMENT_ROLE_ID', managerRoleId);
+  const moneyPanelId = 'e'.repeat(32);
+  insertPanel(db, { panelId: moneyPanelId });
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+    VALUES (?, ?, 0, 'Give Money', '', 'success', 'feature', 'give_money')
+  `).run('d'.repeat(32), moneyPanelId);
+  let moneyModal;
+  await handleCustomPanelButton({
+    ...managerInteraction(`gv:custom_panel:button:${'d'.repeat(32)}`, db, {}),
+    showModal: async (value) => { moneyModal = value; return value; },
+  }, { db });
+  assert.equal(moneyModal.data.custom_id, 'gv:economy:modal:staff-balance');
 
   let response;
   await handleCustomPanelSelect({
@@ -251,6 +289,14 @@ test('custom panel dropdowns publish supported actions and return custom replies
   await handleCustomPanelSelect({
     ...managerInteraction(`gv:custom_panel:menu:${panelId}`, db, {}),
     values: [menu.components[0].options[1].data.value],
+    reply: async (payload) => { response = payload; return payload; },
+  }, { db });
+  assert.equal(response.ephemeral, true);
+  assert.equal(response.embeds[0].data.title, 'Panel title');
+
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:menu:${panelId}`, db, {}),
+    values: [menu.components[0].options[2].data.value],
     reply: async (payload) => { response = payload; return payload; },
   }, { db });
   assert.equal(response.ephemeral, true);

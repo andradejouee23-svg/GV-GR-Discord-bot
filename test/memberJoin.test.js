@@ -30,9 +30,9 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
     ['SERVER_RULES_CHANNEL_ID', rulesId],
   ]) setConfigValue(db, key, value);
   db.prepare(`
-    INSERT INTO panel_editor_configs (panel_key, button_labels_json, updated_by, updated_at)
-    VALUES ('welcome', ?, 'manager-id', ?)
-  `).run(JSON.stringify([
+    INSERT INTO panel_editor_configs (panel_key, description, button_labels_json, updated_by, updated_at)
+    VALUES ('welcome', ?, ?, 'manager-id', ?)
+  `).run('Welcome <@{{player_id}}>! {{member}} • Members {{member_count}} • {{current_time}}', JSON.stringify([
     { label: 'Start Here', emoji: '🚀' },
     { label: 'Community Rules', emoji: '🛡️' },
   ]), new Date().toISOString());
@@ -81,5 +81,6 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].allowedMentions, { users: [member.id] });
   assert.equal(sent[0].embeds[0].data.thumbnail.url, avatarUrl);
+  assert.match(sent[0].embeds[0].data.description, /^Welcome <@player-id>! <@player-id> • Members 123 • <t:\d+:F>$/);
   assert.deepEqual(sent[0].components[0].components.map((button) => button.data.label), ['Start Here', 'Community Rules']);
 });

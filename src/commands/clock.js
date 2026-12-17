@@ -110,7 +110,13 @@ async function publishPanel(interaction, ctx) {
     return interaction.reply({ content: 'I could not access the configured staff activity channel. Check the channel ID and my View Channel, Send Messages, and Embed Links permissions.', ephemeral: true });
   }
 
-  const customized = applyPanelCustomization(ctx.db, 'staff', await buildPanelEmbed(ctx.db, interaction.guild), createPanelComponents());
+  const customized = applyPanelCustomization(
+    ctx.db,
+    'staff',
+    await buildPanelEmbed(ctx.db, interaction.guild),
+    createPanelComponents(),
+    { checkin_count: getOnDuty(ctx.db).length },
+  );
   const panelConfig = getPanelEditorConfig(ctx.db, 'staff');
   const payload = applyPanelButtonPosition(
     { embeds: [customized.embed], components: customized.components },

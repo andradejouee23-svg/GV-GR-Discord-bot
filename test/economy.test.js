@@ -179,6 +179,7 @@ function createPanelEnvironment(db) {
   const client = { channels: { fetch: async () => channel } };
   const interaction = (subcommand, options, userId = managerId) => {
     let lastReply;
+    let deferredReply;
     return {
       commandName: 'economy',
       id: `test-interaction-${++interactionCounter}`,
@@ -187,8 +188,11 @@ function createPanelEnvironment(db) {
       user: { id: userId, username: userId === managerId ? 'Manager' : 'Player' },
       options: { getSubcommand: () => subcommand, ...options },
       reply: async (payload) => { lastReply = payload; return payload; },
+      deferReply: async (payload) => { deferredReply = payload; },
+      editReply: async (payload) => { lastReply = payload; return payload; },
       followUp: async (payload) => { lastReply = payload; return payload; },
       get lastReply() { return lastReply; },
+      get deferredReply() { return deferredReply; },
     };
   };
   return { db, guild, client, channel, posts, edits, interaction };
@@ -869,6 +873,8 @@ test('economy game slash commands and decision buttons connect to persistent gam
     showModal: async (modal) => { minesWagerModal = modal; return modal; },
   }, { db: store.db });
   assert.equal(minesWagerModal.data.custom_id, 'gv:economy:modal:game:mines');
+  assert.match(minesWagerModal.data.title, /Enter .* Before Playing/);
+  assert.equal(minesWagerModal.toJSON().components[0].components[0].label, 'Amount to wager before playing');
   let wagerModal;
   await handleEconomyGameSelect({
     customId: 'gv:economy:games:select',
@@ -876,6 +882,7 @@ test('economy game slash commands and decision buttons connect to persistent gam
     showModal: async (modal) => { wagerModal = modal; return modal; },
   }, { db: store.db });
   assert.equal(wagerModal.data.custom_id, 'gv:economy:modal:game:dice');
+  assert.match(wagerModal.data.title, /Enter .* Before Playing/);
 
   let modal;
   await handleButton({ customId: 'gv:economy:chicken', showModal: async (value) => { modal = value; } }, { db: store.db });
@@ -1452,7 +1459,9 @@ test('management configures and updates one panel; Wallet and Work stay private'
   assert.equal(getEconomySettings(store.db).maximumBet, 7000);
 
   const panel = await handleEconomyCommand(env.interaction('panel', {}), { db: store.db });
-  const refreshed = await handleEconomyCommand(env.interaction('panel', {}), { db: store.db });
+  const publishInteraction = env.interaction('panel', {});
+  const refreshed = await handleEconomyCommand(publishInteraction, { db: store.db });
+  assert.deepEqual(publishInteraction.deferredReply, { ephemeral: true });
   assert.match(panel.content, /posted/);
   assert.match(refreshed.content, /refreshed/);
   assert.equal(env.posts.length, 1);

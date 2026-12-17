@@ -40,6 +40,7 @@ const featureActionGuide = [
       ['games', 'Open the economy games menu.'],
       ['leaderboard', 'Show the server economy leaderboard.'],
       ['transactions', 'Show your transaction history.'],
+      ['give_money', 'Manager-only wallet credit or debit with a required audit reason.'],
       ['daily', 'Claim your daily reward.'],
       ['inventory', 'Show your purchased products.'],
       ['transfer', 'Start a private player-to-player transfer.'],
@@ -48,25 +49,21 @@ const featureActionGuide = [
     ],
   },
   {
-    name: 'Vehicles and applications',
+    name: 'Vehicles',
     actions: [
       ['vehicle_register', 'Open the vehicle registration form.'],
       ['vehicle_mine', 'Show your registered vehicles privately.'],
-      ['atsv', 'Open the ATSV traffic test.'],
-      ['driver_license', 'Open the driver application form.'],
     ],
   },
 ];
 const featureActions = new Set(featureActionGuide.flatMap(({ actions }) => actions.map(([value]) => value)));
-const navigablePanels = new Set(['economy', 'economy_daily', 'shop', 'townjobs', 'vehicle', 'atsv', 'driver_license']);
+const navigablePanels = new Set(['economy', 'economy_daily', 'shop', 'townjobs', 'vehicle']);
 const panelActionGuide = [
   ['panel:economy', 'Open the Economy Panel.'],
   ['panel:economy_daily', 'Open the daily Economy Panel.'],
   ['panel:shop', 'Open the Economy Shop panel.'],
   ['panel:townjobs', 'Open the Town Jobs panel.'],
   ['panel:vehicle', 'Open the Vehicle Registration panel.'],
-  ['panel:atsv', 'Open the ATSV panel.'],
-  ['panel:driver_license', 'Open the Driver Application panel.'],
 ];
 
 function makeId() {
@@ -261,7 +258,13 @@ function panelPreviewPayload(db, panel, { disabled = false, includeActionDetails
         ? 'Universal Form'
         : button.action_value.startsWith('url:')
           ? 'External link'
-          : `Panel ${button.action_value}`;
+          : button.action_value.startsWith('replypanel:')
+            ? 'Private custom panel'
+            : button.action_value.startsWith('reply:')
+              ? 'Private reply'
+              : button.action_value.startsWith('dm:')
+                ? 'Direct message'
+                : `Panel ${button.action_value}`;
     return `${button.position + 1}. **${button.label}** → ${action}`;
   });
   const embed = panelEmbed(panel);
@@ -329,6 +332,8 @@ function buttonGuidePayload() {
         '`channel:<channel-id>` — Show a link to a server channel.',
         '`dm:<message>` — Send the user a private message.',
         '`reply:<message>` — Show a private reply.',
+        '`replypanel:<panel-id>` — Show an editable custom panel privately.',
+        '`give_money` — Open the manager-only, audited wallet adjustment form.',
       ].join('\n'),
     },
   );
@@ -402,10 +407,18 @@ function panelImageModal(panel) {
     );
 }
 
+function panelActionToken(actionType, actionValue) {
+  if (actionType === 'feature') return actionValue;
+  if (actionType === 'form') return `form:${actionValue}`;
+  if (actionValue.startsWith('url:')) return `link:${actionValue.slice(4)}`;
+  if (/^(?:dm|reply|replypanel):/.test(actionValue)) return actionValue;
+  return `panel:${actionValue}`;
+}
+
 function buttonListModal(db, panel) {
   const rows = panelButtons(db, panel.panel_id);
   const value = rows.map((button) =>
-    `${button.label}|${button.emoji}|${button.style}|${button.action_type === 'feature' ? button.action_value : button.action_type === 'form' ? `form:${button.action_value}` : button.action_value.startsWith('url:') ? `link:${button.action_value.slice(4)}` : `panel:${button.action_value}`}`)
+    `${button.label}|${button.emoji}|${button.style}|${panelActionToken(button.action_type, button.action_value)}`)
     .join('\n');
   return new ModalBuilder().setCustomId(`gv:custom_panel:modal:buttons:${panel.panel_id}`).setTitle('Configure Panel Buttons')
     .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons')
@@ -418,7 +431,7 @@ function dropdownModal(db, panel) {
   const dropdown = panelDropdown(db, panel.panel_id);
   const options = dropdown?.options ?? [];
   const value = options.map((option) =>
-    `${option.label}|${option.description}|${option.emoji}|${option.action_type === 'feature' ? option.action_value : option.action_type === 'form' ? `form:${option.action_value}` : `panel:${option.action_value}`}`)
+    `${option.label}|${option.description}|${option.emoji}|${panelActionToken(option.action_type, option.action_value)}`)
     .join('\n');
   return new ModalBuilder().setCustomId(`gv:custom_panel:modal:dropdown:${panel.panel_id}`).setTitle('Configure Panel Dropdown')
     .addComponents(
@@ -449,6 +462,13 @@ function validateButtonAction(db, guildId, rawAction) {
     `).get(formId, guildId);
     if (form) return { type: 'form', value: formId };
     return { error: 'Choose an enabled Universal Form from this server.' };
+  }
+  if (action.startsWith('replypanel:')) {
+    const panelId = action.slice('replypanel:'.length);
+    const panel = db.prepare('SELECT panel_id FROM custom_panels WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL')
+      .get(panelId, guildId);
+    if (panel) return { type: 'panel', value: `replypanel:${panelId}` };
+    return { error: 'Choose an active custom panel from this server to show privately.' };
   }
   if (action.startsWith('panel:')) {
     const panelKey = action.slice(6);
@@ -775,6 +795,11 @@ async function executePanelAction(interaction, ctx, actionType, actionValue) {
     return require('./universalForms').openUniversalFormById(interaction, ctx, actionValue);
   }
   if (actionType === 'panel') {
+    if (actionValue.startsWith('replypanel:')) {
+      const panel = panelById(ctx.db, actionValue.slice('replypanel:'.length), interaction.guildId);
+      if (!panel) return interaction.reply({ content: 'That private panel is no longer available.', ephemeral: true });
+      return interaction.reply({ ...panelPreviewPayload(ctx.db, panel), ephemeral: true });
+    }
     if (actionValue.startsWith('reply:')) {
       return interaction.reply({ content: actionValue.slice(6), ephemeral: true, allowedMentions: { parse: [] } });
     }
@@ -831,6 +856,7 @@ async function executePanelAction(interaction, ctx, actionType, actionValue) {
     shop: ['economy', 'gv:economy:shop'],
     games: ['economy', 'gv:economy:games'],
     leaderboard: ['economy', 'gv:economy:leaderboard'],
+    give_money: ['economy_management', 'give_money'],
     transactions: ['economy', 'gv:economy:transactions'],
     daily: ['economy', 'gv:economy:daily'],
     inventory: ['economy', 'gv:economy:inventory'],
@@ -847,6 +873,7 @@ async function executePanelAction(interaction, ctx, actionType, actionValue) {
   if (route[0] === 'economy') return require('./economy').handleEconomyButton(interaction, ctx, route[1]);
   if (route[0] === 'police') return require('./tickets').handlePoliceButton(interaction, ctx, route[1]);
   if (route[0] === 'vehicle') return require('./vehicles').handleVehicleButton(interaction, ctx, route[1]);
+  if (route[0] === 'economy_management') return require('./economy').openEconomyBalanceAdjustment(interaction, ctx);
   const form = ctx.db.prepare('SELECT form_id FROM universal_forms WHERE guild_id = ? AND workflow_type = ? AND enabled = 1 AND deleted_at IS NULL')
     .get(interaction.guildId, route[1]);
   if (!form) return interaction.reply({ content: 'That application is not enabled yet.', ephemeral: true });

@@ -68,7 +68,19 @@ async function welcomeNewMember(member, db, client) {
     return null;
   }
 
-  const customized = applyPanelCustomization(db, 'welcome', buildWelcomeEmbed(member), buildWelcomeComponents(member.guild.id, howToJoinChannelId, rulesChannelId));
+  const sentAt = new Date();
+  const customized = applyPanelCustomization(
+    db,
+    'welcome',
+    buildWelcomeEmbed(member),
+    buildWelcomeComponents(member.guild.id, howToJoinChannelId, rulesChannelId),
+    {
+      player_id: member.id,
+      member: `<@${member.id}>`,
+      member_count: member.guild.memberCount,
+      current_time: `<t:${Math.floor(sentAt.getTime() / 1000)}:F>`,
+    },
+  );
   const panel = getPanelEditorConfig(db, 'welcome');
   if (panel.headerImageUrl && panel.headerImagePosition === 'top') {
     await welcomeChannel.send({ embeds: [new EmbedBuilder().setImage(panel.headerImageUrl)], allowedMentions: { parse: [] } });

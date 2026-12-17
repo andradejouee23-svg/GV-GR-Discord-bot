@@ -322,6 +322,7 @@ test('management and Owner dashboard buttons work; Owner toggles user-only delet
   assert.equal(sent.length, 1);
   assert.equal(sent[0].embeds[0].data.title, '🗑️ Deleted Message');
   assert.equal(sent[0].embeds[0].data.description, 'message contents appear here');
-  assert.deepEqual(sent[0].embeds[0].data.fields ?? [], []);
+  assert.deepEqual(sent[0].embeds[0].data.fields.map((field) => field.name), ['Author', 'Channel', 'Message ID']);
+  assert.equal(sent[0].embeds[0].data.fields[2].value, 'unknown');
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_audit_logs WHERE action = 'message_delete_logging_toggle'").get().count, 2);
 });

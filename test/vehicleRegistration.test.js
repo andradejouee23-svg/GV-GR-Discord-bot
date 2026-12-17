@@ -138,7 +138,7 @@ test('panel posts and refreshes; applicants submit a validated application with 
   assert.equal(env.panelPosts[0].flags, MessageFlags.IsComponentsV2);
   const vehiclePanel = env.panelPosts[0].components[0].toJSON();
   assert.deepEqual(vehiclePanel.components.find((component) => component.type === 1).components.map((button) => button.label), [
-    'Register Vehicle', 'My Registered Vehicles', 'Apply for Driver License',
+    'Register Vehicle', 'My Registered Vehicles',
   ]);
   const publicPanelText = JSON.stringify(vehiclePanel);
   assert.match(publicPanelText, /CIVILIAN VEHICLES ONLY/);

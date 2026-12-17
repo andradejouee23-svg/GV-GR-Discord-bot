@@ -270,6 +270,9 @@ if (requireSetup()) {
       if (interaction.isStringSelectMenu() && interaction.customId === 'gv:economy:games:select') {
         return handleEconomyGameSelect(interaction, context);
       }
+      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:police:license_revoke:type:')) {
+        return require('./commands/tickets').handlePoliceSelect(interaction, context);
+      }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:vehicle:')) {
         return require('./commands/vehicles').handleVehicleManagementSelect(interaction, context);
       }
@@ -281,7 +284,7 @@ if (requireSetup()) {
       }
       if (interaction.isUserSelectMenu()) {
         if (interaction.customId === 'gv:economy:transfer:recipient') return handleTransferUserSelect(interaction);
-        if (['gv:police:license:select', 'gv:police:create_ticket:select'].includes(interaction.customId)) {
+        if (['gv:police:license:select', 'gv:police:create_ticket:select', 'gv:police:license_revoke:select'].includes(interaction.customId)) {
           return handlePoliceUserSelect(interaction, context);
         }
         if (interaction.customId === 'mgmt:staff_history') return handleManagementSelect(interaction, context);

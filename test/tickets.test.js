@@ -10,6 +10,7 @@ const { handleButton } = require('../src/buttons');
 const {
   handlePoliceButton,
   handlePoliceModal,
+  handlePoliceSelect,
   handlePoliceUserSelect,
   handleTicketCommandRouter,
   handleTicketModal,
@@ -512,9 +513,104 @@ test('Police can manually delete paid or void tickets but must void open tickets
   const refused = await runDelete(open.ticket_id);
   assert.match(refused.content, /void the citation .* first/i);
   assert.equal(db.prepare('SELECT status FROM tickets WHERE ticket_id = ?').get(open.ticket_id).status, 'open');
+  setConfigValue(db, 'POLICE_TICKET_DELETION_ENABLED', false);
+  const disabled = await runDelete(paid.ticket_id);
+  assert.match(disabled.content, /disabled by management/i);
+  assert.ok(db.prepare('SELECT ticket_id FROM tickets WHERE ticket_id = ?').get(paid.ticket_id));
+  setConfigValue(db, 'POLICE_TICKET_DELETION_ENABLED', true);
   const deleted = await runDelete(paid.ticket_id);
   assert.match(deleted.content, /deleted/);
   assert.equal(publicMessageDeletes, 1);
   assert.equal(db.prepare('SELECT ticket_id FROM tickets WHERE ticket_id = ?').get(paid.ticket_id), undefined);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'ticket_payment'").get().count, 1);
+});
+
+test('Police Dashboard can privately revoke a driver certification with an audited reason and notice', async (t) => {
+  const db = createStore(t);
+  setConfigValue(db, 'role_police', [policeRoleId]);
+  const formId = 'a'.repeat(32);
+  const submissionId = 'b'.repeat(32);
+  db.prepare(`
+    INSERT INTO universal_forms (form_id, guild_id, name, created_by, created_at, updated_at)
+    VALUES (?, ?, 'Driver Form', ?, ?, ?)
+  `).run(formId, config.SERVER_ID, officerId, new Date().toISOString(), new Date().toISOString());
+  db.prepare(`
+    INSERT INTO universal_form_submissions
+      (submission_id, draft_id, form_id, guild_id, user_id, answers_json, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, '[]', 'accepted', ?, ?)
+  `).run(submissionId, 'c'.repeat(32), formId, config.SERVER_ID, playerId, new Date().toISOString(), new Date().toISOString());
+  db.prepare(`
+    INSERT INTO driver_certifications (guild_id, user_id, certification_type, submission_id, issued_by, issued_at)
+    VALUES (?, ?, 'driver_license', ?, ?, ?)
+  `).run(config.SERVER_ID, playerId, submissionId, officerId, new Date().toISOString());
+
+  let typeMenu;
+  await handlePoliceUserSelect({
+    customId: 'gv:police:license_revoke:select',
+    guildId: config.SERVER_ID,
+    guild: { id: config.SERVER_ID, ownerId: 'server-owner' },
+    member: officerMember(),
+    user: { id: officerId },
+    users: { first: () => ({ id: playerId }) },
+    reply: async (payload) => { typeMenu = payload; return payload; },
+  }, { db });
+  const typeSelectId = typeMenu.components[0].components[0].data.custom_id;
+  let revokeModal;
+  await handlePoliceSelect({
+    customId: typeSelectId,
+    guildId: config.SERVER_ID,
+    guild: { id: config.SERVER_ID, ownerId: 'server-owner' },
+    member: officerMember(),
+    user: { id: officerId },
+    values: ['driver_license'],
+    showModal: async (modal) => { revokeModal = modal; return modal; },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.equal(revokeModal.data.custom_id, `gv:police:license-revoke-submit:${playerId}:driver_license`);
+
+  let notification;
+  let result;
+  await handlePoliceModal({
+    customId: revokeModal.data.custom_id,
+    guildId: config.SERVER_ID,
+    guild: { id: config.SERVER_ID, ownerId: 'server-owner' },
+    member: officerMember(),
+    user: { id: officerId },
+    client: { users: { fetch: async () => ({ send: async (payload) => { notification = payload; } }) } },
+    fields: { getTextInputValue: () => 'Unsafe driving review.' },
+    deferReply: async () => {},
+    editReply: async (payload) => { result = payload; return payload; },
+    reply: async (payload) => { result = payload; return payload; },
+  }, { db });
+  assert.match(result.content, /certification revoked/i);
+  assert.match(notification.content, /Unsafe driving review/);
+  assert.deepEqual(db.prepare('SELECT status, revoked_by FROM driver_certifications WHERE guild_id = ? AND user_id = ? AND certification_type = ?')
+    .get(config.SERVER_ID, playerId, 'driver_license'), { status: 'revoked', revoked_by: officerId });
+  assert.equal(db.prepare("SELECT reason FROM staff_audit_logs WHERE action = 'driver_certification_revoked'").get().reason, 'Unsafe driving review.');
+});
+
+test('Police can publish the dashboard but only management can change feature switches', async (t) => {
+  const db = createStore(t);
+  setConfigValue(db, 'role_police', [policeRoleId]);
+  const channel = {
+    id: ticketChannelId,
+    guildId: config.SERVER_ID,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    send: async () => { throw new Error('dashboard should not publish when settings are denied'); },
+  };
+  let response;
+  await handleTicketCommandRouter({
+    commandName: 'police-dashboard',
+    guild: { id: config.SERVER_ID, ownerId: 'server-owner', members: { me: {} } },
+    guildId: config.SERVER_ID,
+    channel,
+    client: { user: { id: 'bot-user' }, channels: { fetch: async () => channel } },
+    member: officerMember(),
+    user: { id: officerId },
+    options: { getChannel: () => null, getBoolean: (name) => name === 'ticket-deletion' ? false : null },
+    reply: async (payload) => { response = payload; return payload; },
+  }, { db });
+  assert.match(response.content, /configured management roles only/i);
+  assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'POLICE_TICKET_DELETION_ENABLED'").get(), undefined);
 });

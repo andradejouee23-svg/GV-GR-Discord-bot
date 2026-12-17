@@ -1375,6 +1375,7 @@ async function publishEconomyPanel(interaction, ctx) {
   if (!validId(settings.channelId)) {
     return interaction.reply({ content: 'Configure the Economy Panel channel with `/economy configure channel:<channel>` first.', ephemeral: true });
   }
+  await interaction.deferReply({ ephemeral: true });
   let channel;
   try {
     channel = await interaction.client.channels.fetch(settings.channelId);
@@ -1382,11 +1383,11 @@ async function publishEconomyPanel(interaction, ctx) {
     console.error('Could not fetch the Economy Panel channel:', error.message);
   }
   if (!channel?.isTextBased() || !channel.send) {
-    return interaction.reply({ content: 'The configured Economy Panel channel is unavailable.', ephemeral: true });
+    return interaction.editReply({ content: 'The configured Economy Panel channel is unavailable.' });
   }
   const guildId = interaction.guildId ?? interaction.guild?.id;
   if (channel.guildId !== guildId) {
-    return interaction.reply({ content: 'The configured Economy Panel channel must be in this server. Configure it again with `/economy configure channel:<channel>`.', ephemeral: true });
+    return interaction.editReply({ content: 'The configured Economy Panel channel must be in this server. Configure it again with `/economy configure channel:<channel>`.' });
   }
   let guild = interaction.guild ?? interaction.client.guilds?.cache?.get(guildId);
   if (!guild && interaction.client.guilds?.fetch) {
@@ -1405,13 +1406,13 @@ async function publishEconomyPanel(interaction, ctx) {
     }
   }
   if (!botMember) {
-    return interaction.reply({ content: 'I could not verify my permissions in the Economy Panel channel. Check the bot’s access to this server and try again.', ephemeral: true });
+    return interaction.editReply({ content: 'I could not verify my permissions in the Economy Panel channel. Check the bot’s access to this server and try again.' });
   }
   const permissions = channel.permissionsFor(botMember);
   if (!permissions?.has(PermissionFlagsBits.ViewChannel)
     || !permissions.has(PermissionFlagsBits.SendMessages)
     || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
-    return interaction.reply({ content: 'The bot needs View Channel, Send Messages, and Embed Links permissions in the Economy Panel channel.', ephemeral: true });
+    return interaction.editReply({ content: 'The bot needs View Channel, Send Messages, and Embed Links permissions in the Economy Panel channel.' });
   }
   const payload = economyPanelPayload(settings, ctx.db);
   let message;
@@ -1436,7 +1437,7 @@ async function publishEconomyPanel(interaction, ctx) {
       message = await channel.send(payload);
     } catch (error) {
       console.error('Could not publish the Economy Panel:', error.message);
-      return interaction.reply({ content: 'I could not publish the Economy Panel. Check the channel permissions and try again.', ephemeral: true });
+      return interaction.editReply({ content: 'I could not publish the Economy Panel. Check the channel permissions and try again.' });
     }
   }
   if (!refreshed && validId(settings.messageChannelId) && settings.messageChannelId !== channel.id && validId(savedMessageId)) {
@@ -1450,7 +1451,7 @@ async function publishEconomyPanel(interaction, ctx) {
   }
   setConfigValue(ctx.db, 'ECONOMY_PANEL_MESSAGE_ID', message.id);
   setConfigValue(ctx.db, 'ECONOMY_PANEL_MESSAGE_CHANNEL_ID', channel.id);
-  return interaction.reply({ content: `Economy Panel ${refreshed ? 'refreshed' : 'posted'} in <#${channel.id}>.`, ephemeral: true });
+  return interaction.editReply({ content: `Economy Panel ${refreshed ? 'refreshed' : 'posted'} in <#${channel.id}>.` });
 }
 
 function easternClock(date) {
@@ -1738,13 +1739,13 @@ async function handleDailyRewardCommand(interaction, ctx) {
   return interaction.reply({ embeds: [makeEmbed(config.EMBED_COLORS.active, '🎁 Daily Reward Claimed', `You claimed **${formatCurrency(result.amount, settings.currencyName)}**.\n**Wallet:** ${formatCurrency(result.walletAfter, settings.currencyName)}`)], ephemeral: true });
 }
 
-async function handleEconomyGameSelect(interaction) {
+async function handleEconomyGameSelect(interaction, ctx) {
   if (interaction.customId !== 'gv:economy:games:select') return null;
   const gameType = interaction.values[0];
   if (!['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw'].includes(gameType)) {
     return interaction.reply({ content: 'Choose a game from the available list.', ephemeral: true });
   }
-  return interaction.showModal(gameBetModal(gameType));
+  return interaction.showModal(gameBetModal(gameType, getEconomySettings(ctx.db).currencyName));
 }
 
 function shopPagePayload(db, page = 0) {
@@ -1862,12 +1863,12 @@ function economyGamesMenu() {
   )));
 }
 
-function gameBetModal(gameType) {
+function gameBetModal(gameType, currencyName = 'Dollars') {
   const gameNames = { blackjack: 'Blackjack', coinflip: 'Coin Flip', roulette: 'Roulette', chicken: 'Chicken Road', dice: 'Dice Duel', scratch: 'Scratch Card', slots: 'Lucky Slots', mines: 'Mines', risk_roll: 'Risk Roll', lucky_draw: 'Lucky Draw' };
-  const modal = new ModalBuilder().setCustomId(`gv:economy:modal:game:${gameType}`).setTitle(`${gameNames[gameType] ?? 'Economy Game'} Wager`);
+  const modal = new ModalBuilder().setCustomId(`gv:economy:modal:game:${gameType}`).setTitle(`Enter ${currencyName} Before Playing: ${gameNames[gameType] ?? 'Economy Game'}`.slice(0, 45));
   modal.addComponents(new ActionRowBuilder().addComponents(
-    new TextInputBuilder().setCustomId('bet').setLabel('Wager from your wallet').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(12)
-      .setPlaceholder('Whole dollars available in your wallet, e.g. 50.'),
+    new TextInputBuilder().setCustomId('bet').setLabel('Amount to wager before playing').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(12)
+      .setPlaceholder(`Enter configured currency before the game starts, e.g. 50 ${currencyName}.`.slice(0, 100)),
   ));
   if (['coinflip', 'roulette', 'dice', 'risk_roll'].includes(gameType)) {
     modal.addComponents(new ActionRowBuilder().addComponents(
@@ -2644,6 +2645,11 @@ function economyBalanceModal() {
   return modal;
 }
 
+async function openEconomyBalanceAdjustment(interaction, ctx) {
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  return interaction.showModal(economyBalanceModal());
+}
+
 async function handleEconomyManagementButton(interaction, ctx) {
   if (interaction.customId !== 'mgmt:economy' && !interaction.customId.startsWith('gv:economy:staff:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
@@ -2751,9 +2757,17 @@ async function handleEconomyLeaderboard(interaction, ctx, ranking = 'wealth') {
   const labels = { wealth: 'Total', wallet: 'Wallet balance', bank: 'Bank balance', earnings: 'Lifetime earnings' };
   const metric = { wealth: (row) => row.wallet_balance + row.bank_balance, wallet: (row) => row.wallet_balance, bank: (row) => row.bank_balance, earnings: (row) => row.lifetime_earnings }[ranking];
   const description = rows.length
-    ? rows.map((row, index) => `${index + 1}. <@${row.user_id}> • ${labels[ranking]} ${formatCurrency(metric(row), currency)}${ranking === 'wealth' ? ` (wallet ${formatCurrency(row.wallet_balance, currency)} • bank ${formatCurrency(row.bank_balance, currency)})` : ''}`).join('\n')
+    ? rows.map((row, index) => {
+      const rank = ['🥇', '🥈', '🥉'][index] ?? `**#${index + 1}**`;
+      const breakdown = ranking === 'wealth'
+        ? ` • Wallet ${formatCurrency(row.wallet_balance, currency)} • Bank ${formatCurrency(row.bank_balance, currency)}`
+        : '';
+      return `${rank} <@${row.user_id}> • **${labels[ranking]} ${formatCurrency(metric(row), currency)}**${breakdown}`;
+    }).join('\n')
     : 'No economy accounts have been created yet.';
-  return interaction.reply({ embeds: [makeEmbed(getEconomySettings(ctx.db).panelColor, `🏆 Economy Leaderboard • ${labels[ranking]}`, description.slice(0, 4000))], ephemeral: true });
+  const embed = makeEmbed(getEconomySettings(ctx.db).panelColor, `🏆 Economy Leaderboard • ${labels[ranking]}`, description.slice(0, 4000));
+  if (rows.length) embed.setFooter({ text: `Top ${rows.length} players • Ranked by ${labels[ranking]}` });
+  return interaction.reply({ embeds: [embed], ephemeral: true });
 }
 
 async function handleEconomyAdmin(interaction, ctx) {
@@ -3143,7 +3157,7 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
   }
   if (['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw'].some((game) => routedCustomId === `gv:economy:${game}`)) {
     const game = routedCustomId.split(':').at(-1);
-    return interaction.showModal(gameBetModal(game));
+    return interaction.showModal(gameBetModal(game, getEconomySettings(ctx.db).currencyName));
   }
   const shopPage = routedCustomId.match(/^gv:economy:shop:page:(\d+)$/);
   if (shopPage) {
@@ -3269,6 +3283,7 @@ module.exports = {
   handleEconomyCommand,
   handleEconomyModal,
   handleEconomyManagementButton,
+  openEconomyBalanceAdjustment,
   handleEconomyManagementSelect,
   handleShopPurchaseRoleSelect,
   handleTransferUserSelect,

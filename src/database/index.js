@@ -698,6 +698,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       description TEXT NOT NULL DEFAULT '',
       destination_channel_id TEXT,
       review_role_ids_json TEXT NOT NULL DEFAULT '[]',
+      grant_role_id TEXT,
+      grant_certification_type TEXT CHECK(grant_certification_type IN ('atsv', 'driver_license')),
       confirmation_message TEXT NOT NULL DEFAULT '',
       workflow_type TEXT NOT NULL DEFAULT 'standard',
       passing_score INTEGER NOT NULL DEFAULT 7,
@@ -1003,6 +1005,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   }
   const universalFormColumns = new Set(db.pragma('table_info(universal_forms)').map((column) => column.name));
   if (!universalFormColumns.has('workflow_type')) db.exec("ALTER TABLE universal_forms ADD COLUMN workflow_type TEXT NOT NULL DEFAULT 'standard'");
+  if (!universalFormColumns.has('grant_role_id')) db.exec('ALTER TABLE universal_forms ADD COLUMN grant_role_id TEXT');
+  if (!universalFormColumns.has('grant_certification_type')) db.exec("ALTER TABLE universal_forms ADD COLUMN grant_certification_type TEXT CHECK(grant_certification_type IN ('atsv', 'driver_license'))");
   if (!universalFormColumns.has('passing_score')) db.exec('ALTER TABLE universal_forms ADD COLUMN passing_score INTEGER NOT NULL DEFAULT 7');
   const universalQuestionColumns = new Set(db.pragma('table_info(universal_form_questions)').map((column) => column.name));
   if (!universalQuestionColumns.has('correct_option')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN correct_option INTEGER');

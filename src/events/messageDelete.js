@@ -20,13 +20,24 @@ async function logMessageDeletion(message, client, db) {
     INSERT INTO moderation_logs (action, staff_id, staff_name, target_id, target_name, reason, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run('message_delete', 'unknown', 'Not recorded', message.author?.id ?? null,
-    authorName, `Deleted in <#${message.channelId}>${content ? `: ${content.slice(0, 1000)}` : ''}`, createdAt);
+    authorName, `Message ${message.id} deleted in <#${message.channelId}>${content ? `: ${content.slice(0, 1000)}` : ''}`, createdAt);
 
+  const embeds = [...(message.embeds ?? [])].map((embed, index) => {
+    const text = [embed.title, embed.description, ...(embed.fields ?? []).flatMap((field) => [field.name, field.value])]
+      .filter(Boolean).join('\n');
+    return text ? `**Embed ${index + 1}**\n${text}` : '';
+  });
   const deletedMessage = [
     content,
     ...attachments.map((attachment) => `[${attachment.name || 'Attachment'}](${attachment.url})`),
+    ...embeds,
   ].filter(Boolean).join('\n') || '(No text content was captured.)';
   const embed = makeEmbed(config.EMBED_COLORS.warning, '🗑️ Deleted Message', deletedMessage.slice(0, 4096));
+  embed.addFields(
+    { name: 'Author', value: `${authorName} (${message.author?.id ?? 'unknown'})`.slice(0, 256), inline: true },
+    { name: 'Channel', value: `<#${message.channelId}>`, inline: true },
+    { name: 'Message ID', value: String(message.id ?? 'unknown'), inline: true },
+  );
   await logStaffAction(client, db, { embeds: [embed], allowedMentions: { parse: [] } });
 }
 
