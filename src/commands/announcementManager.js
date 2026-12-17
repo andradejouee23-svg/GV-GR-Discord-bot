@@ -112,6 +112,7 @@ function templateData(template, data, ctx) {
     return {
       ...result,
       title: defaults.name,
+      titleTemplate: defaults.titleTemplate,
       description: defaults.description,
       imageUrl: defaults.imageUrl ?? '',
       color: defaults.colorHex,
@@ -545,6 +546,7 @@ function saveSessionStartedDefaults(db, data) {
 
   for (const [key, value] of [
     ['SESSION_QUICK_START_NAME', data.title.trim()],
+    ['SESSION_QUICK_START_TITLE', data.titleTemplate ?? '🎙️ GV GR • {{name}}'],
     ['SESSION_QUICK_START_DESCRIPTION', data.description],
     ['SESSION_QUICK_START_IMAGE_URL', data.imageUrl || null],
     ['SESSION_QUICK_START_COLOR', data.color.startsWith('#') ? data.color.toUpperCase() : `#${data.color.toUpperCase()}`],

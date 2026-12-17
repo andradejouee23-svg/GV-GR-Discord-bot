@@ -84,3 +84,36 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
   assert.match(sent[0].embeds[0].data.description, /^Welcome <@player-id>! <@player-id> • Members 123 • <t:\d+:F>$/);
   assert.deepEqual(sent[0].components[0].components.map((button) => button.data.label), ['Start Here', 'Community Rules']);
 });
+
+test('welcome message sends with only the welcome channel configured', async (t) => {
+  const db = makeTempDatabase(t);
+  setConfigValue(db, 'WELCOME_CHANNEL_ID', welcomeId);
+  setConfigValue(db, 'HOW_TO_JOIN_CHANNEL_ID', null);
+  setConfigValue(db, 'SERVER_RULES_CHANNEL_ID', null);
+  const guild = {
+    id: config.SERVER_ID,
+    name: 'Greenville Roleplay',
+    memberCount: 124,
+    members: { me: {} },
+  };
+  const member = {
+    id: 'new-player',
+    guild,
+    displayName: 'New Player',
+    user: { username: 'New Player', displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/new-player/avatar.png' },
+  };
+  const sent = [];
+  const welcomeChannel = {
+    id: welcomeId,
+    guildId: guild.id,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    send: async (payload) => { sent.push(payload); return payload; },
+  };
+  const client = { channels: { fetch: async () => welcomeChannel } };
+  const result = await welcomeNewMember(member, db, client);
+  assert.ok(result);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].embeds[0].data.description, /<@new-player>/);
+  assert.equal(sent[0].components.length, 0);
+});

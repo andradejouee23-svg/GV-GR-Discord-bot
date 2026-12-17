@@ -41,6 +41,7 @@ const {
   withdrawFromBank,
 } = require('../src/commands/economy');
 const { setConfigValue } = require('../src/utils/discord');
+const { createChallenge } = require('../src/services/connectFour');
 
 test('economy panel places all action buttons inside its Components V2 container', (t) => {
   const store = makeTempDatabase(t);
@@ -122,6 +123,11 @@ function makeTempDatabase(t) {
       return db;
     },
   };
+}
+
+function setWallet(db, userId, balance) {
+  getWallet(db, userId);
+  db.prepare('UPDATE economy_accounts SET wallet_balance = ? WHERE user_id = ?').run(balance, userId);
 }
 
 function savePanelTemplate(db, panelKey, title, description) {
@@ -634,7 +640,7 @@ test('player transfers require a private confirmation and notify the recipient o
   }, { db: store.db });
   assert.match(completed.content, /Transferred \*\*\$50\*\*/);
   assert.equal(getWallet(store.db, senderId).wallet_balance, 150);
-  assert.equal(getWallet(store.db, recipientId).wallet_balance, 50);
+  assert.equal(getWallet(store.db, recipientId).wallet_balance, 1050);
   assert.equal(notifications.length, 1);
   assert.match(notifications[0].content, /received \*\*\$50\*\*/);
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type IN ('player_transfer', 'player_transfer_received')").get().count, 2);
@@ -864,7 +870,7 @@ test('economy game slash commands and decision buttons connect to persistent gam
   const gameButtons = panelButtons(gameMenu);
   assert.deepEqual(gameButtons.map((button) => button.data.label), [
     'Blackjack', 'Coin Flip', 'Roulette', 'Chicken Road', 'Dice Duel',
-    'Scratch Card', 'Lucky Slots', 'Mines', 'Risk Roll', 'Lucky Draw',
+    'Scratch Card', 'Lucky Slots', 'Mines', 'Risk Roll', 'Lucky Draw', 'Connect Four',
   ]);
   assert.ok(gameButtons.every((button) => button.data.custom_id.startsWith('gv:economy:')));
   let minesWagerModal;
@@ -996,6 +1002,48 @@ test('economy game slash commands and decision buttons connect to persistent gam
     update: async (payload) => { luckyCashout = payload; return payload; },
   }, { db: store.db });
   assert.ok(panelButtons(luckyCashout).some((button) => button.data.label === 'Share Result'));
+});
+
+test('economy defaults new accounts to 1000 and starting balance remains configurable', (t) => {
+  const store = makeTempDatabase(t);
+  assert.equal(getWallet(store.db, 'new-economy-player').wallet_balance, 1000);
+});
+
+test('Connect Four second player joins and edits the original challenge into an active board', async (t) => {
+  const store = makeTempDatabase(t);
+  const hostId = 'connect-host';
+  const opponentId = 'connect-opponent';
+  setWallet(store.db, hostId, 1000);
+  setWallet(store.db, opponentId, 1000);
+  const match = createChallenge(store.db, '1551269087492047058', hostId, 100, 60);
+  let editedPayload = null;
+  const message = {
+    id: 'challenge-message',
+    edit: async (payload) => { editedPayload = payload; return payload; },
+  };
+  const channel = {
+    id: 'challenge-channel',
+    isTextBased: () => true,
+    messages: { fetch: async () => message },
+  };
+  const interaction = {
+    customId: `gv:economy:c4_join:${match.match_id}`,
+    guildId: '1551269087492047058',
+    user: { id: opponentId },
+    client: { channels: { fetch: async () => channel } },
+    reply: async (payload) => payload,
+  };
+  const result = await handleEconomyButton(interaction, { db: store.db });
+  assert.match(result.content, /Challenge accepted/);
+  assert.ok(editedPayload);
+  assert.equal(editedPayload.flags, 32768);
+  assert.equal(editedPayload.components.length, 1);
+  const active = store.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(match.match_id);
+  assert.equal(active.status, 'active');
+  assert.equal(active.opponent_id, opponentId);
+  assert.equal(active.prize_pool, 200);
+  assert.equal(getWallet(store.db, hostId).wallet_balance, 900);
+  assert.equal(getWallet(store.db, opponentId).wallet_balance, 900);
 });
 
 test('management dashboard exposes economy controls and persists settings, adjustments, and audit history', async (t) => {
@@ -1173,14 +1221,14 @@ test('management dashboard exposes economy controls and persists settings, adjus
     reply: async (payload) => { adjustment = payload; return payload; },
   }, { db: store.db });
   assert.match(adjustment.content, /Adjusted/);
-  assert.equal(getWallet(store.db, targetId).wallet_balance, 75);
+  assert.equal(getWallet(store.db, targetId).wallet_balance, 1075);
   const commandAdjustment = await handleEconomyCommand(env.interaction('admin', {
     getUser: () => ({ id: targetId }),
     getInteger: () => 25,
     getString: () => 'Command adjustment test',
   }), { db: store.db });
   assert.match(commandAdjustment.content, /Updated <@1666064708795306158>/);
-  assert.equal(getWallet(store.db, targetId).wallet_balance, 100);
+  assert.equal(getWallet(store.db, targetId).wallet_balance, 1100);
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM staff_audit_logs WHERE action LIKE 'economy_%'").get().count, 10);
   const reopened = store.reopen();
   assert.equal(getEconomySettings(reopened).cashDropAmount, 400);
@@ -1285,7 +1333,7 @@ test('wallet accounts are created lazily, use Discord IDs, and persist after reo
   const userId = 'discord-user-123';
   const account = getWallet(store.db, userId, '2026-10-31T12:00:00.000Z');
   assert.equal(account.user_id, userId);
-  assert.equal(account.wallet_balance, 0);
+  assert.equal(account.wallet_balance, 1000);
   assert.equal(account.bank_balance, 0);
   assert.equal(account.lifetime_earnings, 0);
   assert.equal(account.total_spent, 0);
@@ -1295,7 +1343,7 @@ test('wallet accounts are created lazily, use Discord IDs, and persist after reo
   assert.throws(() => store.db.prepare('UPDATE economy_accounts SET wallet_balance = -1 WHERE user_id = ?').run(userId), /CHECK constraint failed/);
 
   const reopened = store.reopen();
-  assert.equal(getWallet(reopened, userId).wallet_balance, 0);
+  assert.equal(getWallet(reopened, userId).wallet_balance, 1000);
   assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM economy_accounts').get().count, 1);
 });
 
@@ -1338,7 +1386,7 @@ test('Work rewards are bounded, cooldown-safe, atomic, and survive restarts', (t
   const first = claimWorkReward(store.db, 'worker-1', settings, start);
   assert.equal(first.claimed, true);
   assert.ok(first.reward >= settings.minimumReward && first.reward <= settings.maximumReward);
-  assert.equal(first.account.wallet_balance, first.reward);
+  assert.equal(first.account.wallet_balance, 1000 + first.reward);
   assert.equal(first.account.lifetime_earnings, first.reward);
   assert.equal(first.nextClaimAt, '2026-10-31T12:30:00.000Z');
 
@@ -1551,18 +1599,18 @@ test('Delivery Rush respects cooldown, resolves once, and pays only through the 
   assert.equal(result.completed, true);
   assert.equal(result.resultType, 'successful');
   assert.equal(result.reward, settings.deliveryMinimumReward);
-  assert.equal(result.walletBalance, settings.deliveryMinimumReward);
+  assert.equal(result.walletBalance, 1000 + settings.deliveryMinimumReward);
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'delivery_rush'").get().count, 1);
 
   const duplicate = resolveDeliveryGame(store.db, 'delivery-player', game.gameId, 'safe', settings,
     new Date(start.getTime() + 2 * 60_000), () => 95, (minimum) => minimum);
   assert.deepEqual(duplicate, { completed: false, reason: 'resolved' });
-  assert.equal(store.db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('delivery-player').wallet_balance, 100);
+  assert.equal(store.db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('delivery-player').wallet_balance, 1100);
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'delivery_rush'").get().count, 1);
   assert.equal(startDeliveryGame(store.db, 'delivery-player', settings, new Date(start.getTime() + 4 * 60_000)).reason, 'cooldown');
 
   const reopened = store.reopen();
-  assert.equal(getWallet(reopened, 'delivery-player').wallet_balance, 100);
+  assert.equal(getWallet(reopened, 'delivery-player').wallet_balance, 1100);
   assert.equal(startDeliveryGame(reopened, 'delivery-player', settings, new Date(start.getTime() + 10 * 60_000)).reason, 'cooldown');
   assert.equal(startDeliveryGame(reopened, 'delivery-player', settings, new Date(start.getTime() + 30 * 60_000)).started, true);
 });

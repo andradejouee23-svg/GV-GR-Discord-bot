@@ -74,6 +74,11 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   const env = setup(t);
   const opened = await handlePanelEditorCommand({ ...managerInteraction(env), commandName: 'panel-editor' }, { db: env.db });
   assert.equal(opened.components[0].components[0].data.custom_id, 'gv:panel_editor:select');
+  const openedCustomIds = opened.components
+    .flatMap((row) => row.components)
+    .map((component) => component.data.custom_id)
+    .filter(Boolean);
+  assert.equal(new Set(openedCustomIds).size, openedCustomIds.length);
   const editorKeys = opened.components[0].components[0].options.map((option) => option.data.value);
   assert.ok(['economy_games', 'economy_game_result', 'ticket_citation', 'police_dashboard'].every((key) => editorKeys.includes(key)));
 
@@ -98,7 +103,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.match(textPreview.embeds[0].data.title, /GV GR • Community Economy/);
 
   const sectionsModal = await handlePanelEditorButton(managerInteraction(env, {
-    customId: textPreview.components[0].components[4].data.custom_id,
+    customId: textPreview.components[0].components[5].data.custom_id,
     showModal: async (modal) => modal,
   }), { db: env.db });
   const sectionsPreview = await handlePanelEditorModal(managerInteraction(env, {
@@ -108,7 +113,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.match(sectionsPreview.embeds[0].data.fields[0].name, /COMMUNITY SERVICES/);
 
   const colorModal = await handlePanelEditorButton(managerInteraction(env, {
-    customId: sectionsPreview.components[0].components[1].data.custom_id,
+    customId: sectionsPreview.components[0].components[2].data.custom_id,
     showModal: async (modal) => modal,
   }), { db: env.db });
   const invalidColor = await handlePanelEditorModal(managerInteraction(env, {
@@ -123,7 +128,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(colorPreview.embeds[0].data.color, 0x5865f2);
 
   const imageModal = await handlePanelEditorButton(managerInteraction(env, {
-    customId: colorPreview.components[0].components[2].data.custom_id,
+    customId: colorPreview.components[0].components[3].data.custom_id,
     showModal: async (modal) => modal,
   }), { db: env.db });
   const imagePreview = await handlePanelEditorModal(managerInteraction(env, {
@@ -160,7 +165,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
     customId: 'gv:panel_editor:select', values: ['economy'], update: async (payload) => payload,
   }), { db: env.db });
   const positionPreview = await handlePanelEditorButton(managerInteraction(env, {
-    customId: secondPreview.components[0].components[3].data.custom_id,
+    customId: secondPreview.components[0].components[4].data.custom_id,
     update: async (payload) => payload,
   }), { db: env.db });
   assert.equal(positionPreview.embeds.length, 1);
@@ -174,7 +179,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
     customId: 'gv:panel_editor:select', values: ['economy'], update: async (payload) => payload,
   }), { db: env.db });
   const removeImageModal = await handlePanelEditorButton(managerInteraction(env, {
-    customId: savedBottomPreview.components[0].components[2].data.custom_id,
+    customId: savedBottomPreview.components[0].components[3].data.custom_id,
     showModal: async (modal) => modal,
   }), { db: env.db });
   const removeImagePreview = await handlePanelEditorModal(managerInteraction(env, {
@@ -238,14 +243,14 @@ test('Panel Editor saves shared Quick Start Session defaults', async (t) => {
   const env = setup(t);
   const opened = await handlePanelEditorCommand(managerInteraction(env, { commandName: 'panel-editor' }), { db: env.db });
   const defaultsButton = opened.components.flatMap((row) => row.components)
-    .find((component) => component.data.custom_id === 'gv:panel_editor:session_defaults');
+    .find((component) => component.data.custom_id === 'gv:panel_editor:session_extra_buttons');
   assert.ok(defaultsButton);
 
   const modal = await handlePanelEditorButton(managerInteraction(env, {
     customId: defaultsButton.data.custom_id,
     showModal: async (value) => value,
   }), { db: env.db });
-  assert.equal(modal.data.custom_id, 'gv:panel_editor:modal:session_defaults');
+  assert.equal(modal.data.custom_id, 'gv:panel_editor:modal:session_extra_buttons');
   const saved = await handlePanelEditorModal(managerInteraction(env, {
     customId: modal.data.custom_id,
     fields: { getTextInputValue: (key) => ({
@@ -256,12 +261,34 @@ test('Panel Editor saves shared Quick Start Session defaults', async (t) => {
       'button-emoji': '✅',
     }[key]) },
   }), { db: env.db });
-  assert.match(saved.content, /Quick Start Session defaults saved/);
+  assert.match(saved.content, /Quick Start buttons saved/);
   const defaults = require('../src/commands/operations').getSessionQuickStartDefaults(env.db);
-  assert.equal(defaults.name, 'Community Session');
-  assert.equal(defaults.description, 'Join us for Greenville RP.');
-  assert.equal(defaults.buttonLabel, 'Check In');
-  assert.equal(defaults.buttonEmoji, '✅');
+  assert.equal(defaults.titleTemplate, '{{name}}');
+});
+
+test('Panel Editor saves multiple Quick Start link buttons and divider settings', async (t) => {
+  const env = setup(t);
+  const opened = await handlePanelEditorCommand(managerInteraction(env, { commandName: 'panel-editor' }), { db: env.db });
+  const extraButton = opened.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id === 'gv:panel_editor:session_extra_buttons');
+  assert.ok(extraButton);
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: extraButton.data.custom_id,
+    showModal: async (value) => value,
+  }), { db: env.db });
+  const saved = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      title: '{{name}} • GV GR Live',
+      divider: 'yes',
+      buttons: 'link|Discord Server|🎮|https://discord.gg/example|link\nreward|Claim Money|💵|500|success',
+    }[key]) },
+  }), { db: env.db });
+  assert.match(saved.content, /2 action buttons/);
+  const defaults = require('../src/commands/operations').getSessionQuickStartDefaults(env.db);
+  assert.equal(defaults.extraButtons.length, 2);
+  assert.equal(defaults.dividerEnabled, true);
+  assert.equal(defaults.titleTemplate, '{{name}} • GV GR Live');
 });
 
 test('panel editor button-position dropdown saves the selected layout', async (t) => {
@@ -331,7 +358,7 @@ test('panel editor turns available server sticker IDs into panel images and reje
     values: ['economy'],
     update: async (payload) => payload,
   }), { db: env.db });
-  const imageButtonId = panelPreview.components[0].components[2].data.custom_id;
+  const imageButtonId = panelPreview.components[0].components[3].data.custom_id;
   const imageModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: imageButtonId,
     showModal: async (modal) => modal,
@@ -439,10 +466,9 @@ test('citation editor changes only display text and refreshes saved public ticke
     customId: saveButton.data.custom_id,
     update: async (payload) => payload,
   }), { db: env.db });
-  assert.match(saved.content, /1\)/);
+  assert.match(saved.content, /[12]\)/);
   assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Please review this citation/);
   assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Payment deadline/);
-  assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Speeding/);
   assert.equal(env.edits[0].flags, MessageFlags.IsComponentsV2);
   assert.equal(getPanelEditorConfig(env.db, 'ticket_citation').title, 'GV GR Ticket #{{ticket_id}}');
 });

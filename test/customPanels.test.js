@@ -10,6 +10,7 @@ const {
   handleCustomPanelChannelSelect,
   handleCustomPanelModal,
   handleCustomPanelSelect,
+  executePanelAction,
   panelPreviewPayload,
   parsePanelButtons,
   parsePanelDropdown,
@@ -179,6 +180,38 @@ test('management can create and edit a custom panel and save validated buttons',
   const blankTitleModal = await handleCustomPanelButton(blankTitleEdit, { db });
   assert.equal(blankTitleModal.components[1].components[0].value, undefined);
   assert.equal(panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panel.panel_id)).embeds[0].toJSON().title, undefined);
+});
+
+test('custom panel selection shows details and private reply panels stay private', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'b'.repeat(32);
+  const privatePanelId = 'c'.repeat(32);
+  insertPanel(db, { panelId, title: null, description: null });
+  insertPanel(db, { panelId: privatePanelId, title: 'Private Tools', description: 'Only for you.' });
+  db.prepare("UPDATE custom_panels SET title = 'Private Tools', description = 'Only for you.' WHERE panel_id = ?")
+    .run(privatePanelId);
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+    VALUES (?, ?, 0, 'Private Panel', '', 'primary', 'panel', ?)
+  `).run('d'.repeat(32), panelId, `replypanel:${privatePanelId}`);
+
+  const selected = await handleCustomPanelSelect({
+    ...managerInteraction('gv:custom_panel:select', db, {}),
+    values: [panelId],
+    update: async (payload) => payload,
+  }, { db });
+  assert.match(selected.embeds[0].data.description, new RegExp(panelId));
+  assert.equal(selected.components.length, 2);
+
+  const privateResult = await executePanelAction({
+    ...managerInteraction('gv:custom_panel:button:test', db, {}),
+    reply: async (payload) => payload,
+  }, { db }, 'panel', `replypanel:${privatePanelId}`);
+  assert.equal(privateResult.ephemeral, true);
+  assert.equal(privateResult.ephemeral, true);
+  assert.match(JSON.stringify(privateResult.embeds), /Private Tools|Only for you/);
 });
 
 test('custom panel actions accept only supported features, enabled forms, and panel keys', (t) => {

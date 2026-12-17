@@ -29,7 +29,7 @@ const {
   handleTownJobsManagementModal,
   handleTownJobsManagementSelect,
 } = require('./commands/townJobs');
-const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleShopPurchaseRoleSelect, handleTransferUserSelect, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
+const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleShopPurchaseRoleSelect, handleTransferUserSelect, processEconomyCashDrops, processEconomyDailyPanel, processConnectFourTimers } = require('./commands/economy');
 const { handlePanelEditorButton, handlePanelEditorChannelSelect, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
 const {
   handleCustomPanelButton,
@@ -46,6 +46,8 @@ const {
   handleUniversalFormsButtonAction,
   handleUniversalFormsModal,
   handleUniversalFormsSelect,
+  handleTestingAnswer,
+  handleButtonChoiceAnswer,
   submitFormPage,
 } = require('./commands/universalForms');
 const { handleSalaryCommand } = require('./commands/salaries');
@@ -97,11 +99,17 @@ function requireSetup() {
 
 if (requireSetup()) {
   const db = createDatabase(config.DATABASE_PATH);
+  const storageVerification = db._gvStorageVerification;
+  console.log(`SQLite storage: ${storageVerification.databasePath}`);
+  console.log(`SQLite verification: ${storageVerification.quickCheck}; ${storageVerification.tableCount} tables; migrated=${storageVerification.migrated}; persistentVolume=${storageVerification.persistentVolume}`);
+  if (storageVerification.startupBackup) console.log(`SQLite startup backup: ${storageVerification.startupBackup}`);
+  if (storageVerification.preMigrationBackup) console.log(`SQLite pre-migration backup: ${storageVerification.preMigrationBackup}`);
   const completePastEvents = () => {
     db.prepare("UPDATE events SET status = 'completed' WHERE status = 'scheduled' AND starts_at <= ?")
       .run(new Date().toISOString());
   };
   const runStaffTasks = async () => {
+    try { await processConnectFourTimers(client, db); } catch (error) { console.error('Connect Four timer processing failed:', error); }
     try {
       await processTicketDeadlines(client, db);
     } catch (error) {
@@ -199,6 +207,14 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
+        if (interaction.customId.startsWith('gv:form:testing:')) {
+          const testingResult = await handleTestingAnswer(interaction, context);
+          if (testingResult !== null && testingResult !== undefined) return testingResult;
+        }
+        if (interaction.customId.startsWith('gv:form:abcd')) {
+          const abcdResult = await handleButtonChoiceAnswer(interaction, context);
+          if (abcdResult !== null && abcdResult !== undefined) return abcdResult;
+        }
         const linkedFormResult = await handleLinkedFormButton(interaction, context);
         if (linkedFormResult !== null) return linkedFormResult;
         if (interaction.customId.startsWith('gv:custom_panel:')) return handleCustomPanelButton(interaction, context);
@@ -268,6 +284,9 @@ if (requireSetup()) {
         return handleClearBotMessagesSelect(interaction, context);
       }
       if (interaction.isStringSelectMenu() && interaction.customId === 'gv:economy:games:select') {
+        return handleEconomyGameSelect(interaction, context);
+      }
+      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:economy:c4_menu:')) {
         return handleEconomyGameSelect(interaction, context);
       }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:police:license_revoke:type:')) {

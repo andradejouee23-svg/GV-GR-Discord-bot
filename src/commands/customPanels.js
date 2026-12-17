@@ -646,7 +646,7 @@ function panelVersionsPayload(db, panel) {
       })))));
   }
   components.push(new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`gv:custom_panel:edit:${panel.panel_id}`).setLabel('Back to Panel').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`gv:custom_panel:layout_back:${panel.panel_id}`).setLabel('Back to Panel').setStyle(ButtonStyle.Secondary),
   ));
   return {
     embeds: [makeEmbed(config.EMBED_COLORS.management, `🕘 ${panel.name} • Saved Versions`,
@@ -668,7 +668,7 @@ function panelVersionPreviewPayload(db, panel, version) {
   const description = typeof snapshot?.panel?.description === 'string' ? snapshot.panel.description : '';
   return {
     embeds: [makeEmbed(config.EMBED_COLORS.warning, 'Rollback Preview',
-      `Restore **${title}** from <t:${Math.floor(Date.parse(version.created_at) / 1000)}:f>?\n\n${description.slice(0, 900) || 'No description'}\n\n${version.reason}\n\nThis restores the editable draft, including button order and actions. It will not change the live message until you publish.`)],
+      `**Panel ID:** \`${panel.panel_id}\`\nRestore **${title}** from <t:${Math.floor(Date.parse(version.created_at) / 1000)}:f>?\n\n${description.slice(0, 900) || 'No description'}\n\n${version.reason}\n\nThis restores the editable draft, including button order and actions. It will not change the live message until you publish.`)],
     components: [new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:custom_panel:restore:${panel.panel_id}:${version.version_id}`).setLabel('Restore Draft').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId(`gv:custom_panel:versions:${panel.panel_id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
@@ -704,7 +704,9 @@ function restorePanelVersion(db, panel, version, actorId) {
   const savedPanel = snapshot?.panel;
   const buttons = snapshot?.buttons;
   if (!savedPanel || !Array.isArray(buttons) || buttons.length > 25
-    || !['name', 'title', 'description', 'color_hex', 'footer_text'].every((key) => typeof savedPanel[key] === 'string')
+    || typeof savedPanel.name !== 'string'
+    || !['title', 'description', 'footer_text'].every((key) => savedPanel[key] === null || typeof savedPanel[key] === 'string')
+    || typeof savedPanel.color_hex !== 'string'
     || !(savedPanel.image_url === null || typeof savedPanel.image_url === 'string')
     || (savedPanel.image_mode !== undefined && !['standard', 'alt_text'].includes(savedPanel.image_mode))
     || (savedPanel.image_alt_text !== undefined
@@ -746,8 +748,8 @@ function restorePanelVersion(db, panel, version, actorId) {
       UPDATE custom_panels SET name = ?, title = ?, description = ?, color_hex = ?, footer_text = ?,
         image_url = ?, image_mode = ?, image_alt_text = ?, button_position = ?, divider_enabled = ?,
         updated_at = ? WHERE panel_id = ? AND guild_id = ?
-    `).run(savedPanel.name, savedPanel.title, savedPanel.description, savedPanel.color_hex,
-      savedPanel.footer_text, savedPanel.image_url, savedPanel.image_mode ?? 'standard', savedPanel.image_alt_text ?? '',
+    `).run(savedPanel.name, savedPanel.title ?? '', savedPanel.description ?? '', savedPanel.color_hex,
+      savedPanel.footer_text ?? '', savedPanel.image_url, savedPanel.image_mode ?? 'standard', savedPanel.image_alt_text ?? '',
       savedPanel.button_position ?? 'outside', Number(Boolean(savedPanel.divider_enabled)),
       new Date().toISOString(), panel.panel_id, panel.guild_id);
     db.prepare('DELETE FROM custom_panel_buttons WHERE panel_id = ?').run(panel.panel_id);
@@ -798,7 +800,10 @@ async function executePanelAction(interaction, ctx, actionType, actionValue) {
     if (actionValue.startsWith('replypanel:')) {
       const panel = panelById(ctx.db, actionValue.slice('replypanel:'.length), interaction.guildId);
       if (!panel) return interaction.reply({ content: 'That private panel is no longer available.', ephemeral: true });
-      return interaction.reply({ ...panelPreviewPayload(ctx.db, panel), ephemeral: true });
+      return interaction.reply({
+        ...panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: false }),
+        ephemeral: true,
+      });
     }
     if (actionValue.startsWith('reply:')) {
       return interaction.reply({ content: actionValue.slice(6), ephemeral: true, allowedMentions: { parse: [] } });
@@ -1038,7 +1043,7 @@ async function handleCustomPanelSelect(interaction, ctx) {
   if (interaction.customId === 'gv:custom_panel:select') {
     const panel = panelById(ctx.db, interaction.values[0], interaction.guildId);
     return panel
-      ? interaction.update({ ...panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true }), components: panelControls(panel.panel_id) })
+      ? interaction.update(customPanelDetailsPayload(ctx.db, panel, 'Custom panel selected.'))
       : interaction.reply({ content: 'This custom panel is no longer available.', ephemeral: true });
   }
   const match = interaction.customId.match(/^gv:custom_panel:version_select:([a-f0-9]{32})$/);
@@ -1238,6 +1243,7 @@ async function openCustomPanels(interaction, ctx) {
 }
 
 module.exports = {
+  executePanelAction,
   handleCustomPanelButton,
   handleCustomPanelChannelSelect,
   handleCustomPanelModal,
@@ -1248,6 +1254,7 @@ module.exports = {
   panelPreviewPayload,
   parsePanelButtons,
   parsePanelDropdown,
+  validateButtonAction,
   panelVersionsPayload,
   restorePanelVersion,
 };

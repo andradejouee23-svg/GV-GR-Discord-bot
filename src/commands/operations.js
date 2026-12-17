@@ -57,22 +57,78 @@ function makeSessionPanelModal(hostId, db) {
 }
 
 function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFromConfig()) {
-  const buttons = [
-    new ButtonBuilder().setCustomId(`gv:session_join:${sessionId}`).setLabel(defaults.buttonLabel).setEmoji(defaults.buttonEmoji).setStyle(ButtonStyle.Primary),
-  ];
+  const buttons = [];
+  if (defaults.joinEnabled !== false) {
+    buttons.push(new ButtonBuilder().setCustomId(`gv:session_join:${sessionId}`).setLabel(defaults.buttonLabel).setEmoji(defaults.buttonEmoji).setStyle(ButtonStyle.Primary));
+  }
   if (defaults.buttonUrl) {
     const linkButton = new ButtonBuilder().setLabel(defaults.buttonUrlLabel).setStyle(ButtonStyle.Link).setURL(defaults.buttonUrl);
     if (defaults.buttonUrlEmoji) linkButton.setEmoji(defaults.buttonUrlEmoji);
     buttons.push(linkButton);
-    if (Number.isSafeInteger(defaults.rewardAmount) && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000) {
-      buttons.push(new ButtonBuilder()
-        .setCustomId(`gv:session_reward:${sessionId}`)
-        .setLabel(`Claim $${new Intl.NumberFormat('en-US').format(defaults.rewardAmount)}`)
-        .setEmoji('💵')
-        .setStyle(ButtonStyle.Success));
-    }
   }
-  return [new ActionRowBuilder().addComponents(...buttons)];
+  if (Number.isSafeInteger(defaults.rewardAmount) && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000) {
+    buttons.push(new ButtonBuilder()
+      .setCustomId(`gv:session_reward:${sessionId}`)
+      .setLabel(`Claim $${new Intl.NumberFormat('en-US').format(defaults.rewardAmount)}`)
+      .setEmoji('💵')
+      .setStyle(ButtonStyle.Success));
+  }
+  const extraButtons = Array.isArray(defaults.extraButtons) ? defaults.extraButtons.slice(0, 20) : [];
+  for (const [index, button] of extraButtons.entries()) {
+    const type = String(button.type || (button.url ? 'link' : 'reply')).toLowerCase();
+    const label = String(button.label || 'Open').slice(0, 80);
+    let extra;
+    if (type === 'link' && /^https:\/\/[^ ]+$/i.test(String(button.url || button.target || ''))) {
+      extra = new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(button.url || button.target);
+    } else if (type === 'reward') {
+      const amount = Number(button.amount ?? button.target);
+      if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) continue;
+      extra = new ButtonBuilder()
+        .setCustomId(`gv:session_extra_reward:${sessionId}:${amount}:${index}`)
+        .setLabel(label || `Claim $${new Intl.NumberFormat('en-US').format(amount)}`)
+        .setStyle(ButtonStyle.Success);
+    } else if (type === 'economy') {
+      const action = String(button.target || '').toLowerCase();
+      const economyIds = {
+        wallet: 'gv:economy:wallet',
+        work: 'gv:economy:work',
+        bank: 'gv:economy:bank',
+        shop: 'gv:economy:shop',
+        games: 'gv:economy:games',
+        leaderboard: 'gv:economy:leaderboard',
+        transactions: 'gv:economy:transactions',
+      };
+      if (!economyIds[action]) continue;
+      extra = new ButtonBuilder().setCustomId(economyIds[action]).setLabel(label).setStyle(ButtonStyle.Primary);
+    } else if (type === 'custom' && String(button.target || '').length <= 100) {
+      extra = new ButtonBuilder()
+        .setCustomId(button.target)
+        .setLabel(label)
+        .setStyle(['secondary', 'success', 'danger'].includes(button.style) ? ({
+          secondary: ButtonStyle.Secondary,
+          success: ButtonStyle.Success,
+          danger: ButtonStyle.Danger,
+        }[button.style]) : ButtonStyle.Primary);
+    } else {
+      extra = new ButtonBuilder()
+        .setCustomId(`gv:session_action:${sessionId}:${index}`)
+        .setLabel(label)
+        .setStyle(['secondary', 'success', 'danger'].includes(button.style) ? ({
+          secondary: ButtonStyle.Secondary,
+          success: ButtonStyle.Success,
+          danger: ButtonStyle.Danger,
+        }[button.style]) : ButtonStyle.Primary);
+    }
+    if (extra && button.emoji) {
+      try { extra.setEmoji(button.emoji); } catch {}
+    }
+    if (extra) buttons.push(extra);
+  }
+  const rows = [];
+  for (let offset = 0; offset < buttons.length; offset += 5) {
+    rows.push(new ActionRowBuilder().addComponents(buttons.slice(offset, offset + 5)));
+  }
+  return rows;
 }
 
 function validHttpsUrl(value) {
@@ -87,6 +143,7 @@ function validHttpsUrl(value) {
 function getSessionQuickStartDefaultsFromConfig() {
   return {
     name: config.SESSION_QUICK_START_NAME ?? 'Greenville RP Session',
+    titleTemplate: config.SESSION_QUICK_START_TITLE ?? '🎙️ GV GR • {{name}}',
     description: config.SESSION_QUICK_START_DESCRIPTION ?? 'A new Greenville RP session is now live. Staff can join using the button below.',
     imageUrl: null,
     color: config.EMBED_COLORS.info,
@@ -97,13 +154,21 @@ function getSessionQuickStartDefaultsFromConfig() {
     buttonUrlLabel: 'Open Greenville RP',
     buttonUrlEmoji: '🎮',
     rewardAmount: 50,
+    joinEnabled: true,
   };
 }
 
 function getSessionQuickStartDefaults(db) {
   const defaults = getSessionQuickStartDefaultsFromConfig();
+  const rawExtraButtons = getConfigValue(db, 'SESSION_QUICK_START_EXTRA_BUTTONS');
+  let extraButtons = [];
+  if (Array.isArray(rawExtraButtons)) extraButtons = rawExtraButtons;
+  else if (typeof rawExtraButtons === 'string') {
+    try { extraButtons = JSON.parse(rawExtraButtons); } catch { extraButtons = []; }
+  }
   const saved = {
     name: getConfigValue(db, 'SESSION_QUICK_START_NAME'),
+    titleTemplate: getConfigValue(db, 'SESSION_QUICK_START_TITLE'),
     description: getConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION'),
     imageUrl: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_URL'),
     colorHex: getConfigValue(db, 'SESSION_QUICK_START_COLOR'),
@@ -114,12 +179,15 @@ function getSessionQuickStartDefaults(db) {
     buttonUrlLabel: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_LABEL'),
     buttonUrlEmoji: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_EMOJI'),
     rewardAmount: getConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT'),
+    dividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_DIVIDER_ENABLED'),
+    joinEnabled: getConfigValue(db, 'SESSION_QUICK_START_JOIN_ENABLED'),
   };
   const colorHex = saved.colorHex ?? `#${defaults.color.toString(16).padStart(6, '0')}`;
   const color = /^#?[0-9a-f]{6}$/i.test(colorHex) ? Number.parseInt(colorHex.replace(/^#/, ''), 16) : defaults.color;
   const rewardAmount = saved.rewardAmount === null ? defaults.rewardAmount : Number(saved.rewardAmount);
   return {
     name: saved.name ?? defaults.name,
+    titleTemplate: typeof saved.titleTemplate === 'string' ? saved.titleTemplate : defaults.titleTemplate,
     description: saved.description ?? defaults.description,
     imageUrl: saved.imageUrl ?? defaults.imageUrl,
     color,
@@ -131,6 +199,9 @@ function getSessionQuickStartDefaults(db) {
     buttonUrlLabel: saved.buttonUrlLabel ?? defaults.buttonUrlLabel,
     buttonUrlEmoji: saved.buttonUrlEmoji ?? defaults.buttonUrlEmoji,
     rewardAmount: Number.isSafeInteger(rewardAmount) && rewardAmount >= 0 ? rewardAmount : defaults.rewardAmount,
+    extraButtons: extraButtons.filter((button) => button && (button.type || button.url)).slice(0, 20),
+    dividerEnabled: saved.dividerEnabled === true,
+    joinEnabled: saved.joinEnabled !== false,
   };
 }
 
@@ -142,6 +213,7 @@ async function configureSessionQuickStart(interaction, ctx) {
   const buttonUrl = options.getString('button-url');
   const removeButtonUrl = options.getBoolean('remove-button-url') === true;
   const rewardAmount = options.getInteger('reward-amount');
+  const joinEnabled = options.getBoolean('join-enabled');
   if (imageUrl && removeImage) return interaction.reply({ content: 'Choose a new image URL or remove the saved image, not both.', ephemeral: true });
   if (imageUrl && !/^https:\/\//i.test(imageUrl)) return interaction.reply({ content: 'The session image must use an HTTPS URL.', ephemeral: true });
   if (buttonUrl && removeButtonUrl) return interaction.reply({ content: 'Choose a new button URL or remove the saved link button, not both.', ephemeral: true });
@@ -168,6 +240,7 @@ async function configureSessionQuickStart(interaction, ctx) {
   const changes = [];
   for (const [option, key] of [
     ['name', 'SESSION_QUICK_START_NAME'],
+    ['title', 'SESSION_QUICK_START_TITLE'],
     ['description', 'SESSION_QUICK_START_DESCRIPTION'],
     ['footer', 'SESSION_QUICK_START_FOOTER'],
     ['button-label', 'SESSION_QUICK_START_BUTTON_LABEL'],
@@ -184,6 +257,7 @@ async function configureSessionQuickStart(interaction, ctx) {
   if (buttonUrl) changes.push(['SESSION_QUICK_START_BUTTON_URL', buttonUrl.trim()]);
   if (removeButtonUrl) changes.push(['SESSION_QUICK_START_BUTTON_URL', null]);
   if (rewardAmount !== null) changes.push(['SESSION_QUICK_START_REWARD_AMOUNT', rewardAmount]);
+  if (typeof joinEnabled === 'boolean') changes.push(['SESSION_QUICK_START_JOIN_ENABLED', joinEnabled]);
   if (!changes.length) return interaction.reply({ content: 'Provide at least one Quick Start default to change.', ephemeral: true });
   for (const [key, value] of changes) setConfigValue(ctx.db, key, value);
   return interaction.reply({ content: `Saved Quick Start Session defaults: ${changes.map(([key]) => `**${key.replace('SESSION_QUICK_START_', '').replaceAll('_', ' ').toLowerCase()}**`).join(', ')}.`, ephemeral: true });
@@ -220,7 +294,7 @@ async function submitSessionModal(interaction, ctx) {
 
 async function publishSessionAnnouncement(interaction, ctx, host, name, description, defaults = getSessionQuickStartDefaults(ctx.db), quickStart = false) {
   const now = new Date().toISOString();
-  const rewardAmount = defaults.buttonUrl && Number.isSafeInteger(defaults.rewardAmount)
+  const rewardAmount = Number.isSafeInteger(defaults.rewardAmount)
     && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000
     ? defaults.rewardAmount
     : 0;
@@ -238,8 +312,15 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   if (!sessionId) return interaction.reply({ content: 'Another RP session is already active. End it before starting a new one.', ephemeral: true });
 
   const liveDetails = `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? `\n\n💵 Use **Claim $${new Intl.NumberFormat('en-US').format(rewardAmount)}** for a one-time session reward.` : ''}`;
-  const embed = makeEmbed(defaults.color, `🎙️ GV GR • ${name}`, quickStart ? description || ' ' : liveDetails)
-    .setFooter({ text: defaults.footer || 'GV GR • RP Session' })
+  const quickDescription = defaults.dividerEnabled
+    ? `${description || ' '}\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━`
+    : (description || ' ');
+  const titleTemplate = String(defaults.titleTemplate ?? '🎙️ GV GR • {{name}}');
+  const title = titleTemplate.replace(/\{\{\s*name\s*\}\}/gi, name).trim() || name;
+  const checkedIn = ctx.db.prepare('SELECT COUNT(*) AS count FROM session_participants WHERE session_id = ?').get(sessionId).count;
+  const footer = `${defaults.footer || 'GV GR • RP Session'} • ${checkedIn} checked in`;
+  const embed = makeEmbed(defaults.color, title, quickStart ? quickDescription : liveDetails)
+    .setFooter({ text: footer })
     .setTimestamp(new Date(now));
   if (defaults.imageUrl) embed.setImage(defaults.imageUrl);
   if (interaction.guild?.iconURL()) embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: interaction.guild.iconURL() });
@@ -268,6 +349,83 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
 }
 
 async function handleSessionPanelButton(interaction, ctx) {
+  const extraRewardMatch = interaction.customId.match(/^gv:session_extra_reward:(\d{1,12}):(\d{1,10}):(\d{1,2})$/);
+  if (extraRewardMatch) {
+    const sessionId = Number(extraRewardMatch[1]);
+    const amount = Number(extraRewardMatch[2]);
+    const buttonIndex = Number(extraRewardMatch[3]);
+    const session = ctx.db.prepare("SELECT id, name FROM sessions WHERE id = ? AND status = 'active'").get(sessionId);
+    if (!session) return interaction.reply({ content: 'This reward is no longer available because the session ended.', ephemeral: true });
+    const existing = ctx.db.prepare(`
+      SELECT 1 FROM session_extra_reward_claims
+      WHERE session_id = ? AND button_index = ? AND user_id = ?
+    `).get(sessionId, buttonIndex, interaction.user.id);
+    if (existing) return interaction.reply({ content: 'You have already claimed this session reward button.', ephemeral: true });
+    const now = new Date().toISOString();
+    const result = ctx.db.transaction(() => {
+      const economy = require('./economy');
+      const account = economy.getWallet(ctx.db, interaction.user.id, now);
+      const walletAfter = account.wallet_balance + amount;
+      if (!Number.isSafeInteger(walletAfter)) return { ok: false };
+      ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+        .run(walletAfter, account.lifetime_earnings + amount, interaction.user.id);
+      economy.recordEconomyTransaction(ctx.db, {
+        userId: interaction.user.id,
+        type: 'session_extra_reward',
+        amount,
+        walletAfter,
+        bankAfter: account.bank_balance,
+        description: `Extra RP session reward: ${session.name}`,
+        metadata: { sessionId, buttonIndex },
+        idempotencyKey: `session_extra_reward:${sessionId}:${buttonIndex}:${interaction.user.id}`,
+        now,
+      });
+      ctx.db.prepare(`
+        INSERT INTO session_extra_reward_claims
+          (session_id, button_index, user_id, amount, claimed_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(sessionId, buttonIndex, interaction.user.id, amount, now);
+      return { ok: true, walletAfter };
+    })();
+    if (!result.ok) return interaction.reply({ content: 'Your wallet is at its safe balance limit.', ephemeral: true });
+    const currencyName = require('./economy').getEconomySettings(ctx.db).currencyName;
+    return interaction.reply({
+      content: `You received **$${new Intl.NumberFormat('en-US').format(amount)} ${currencyName}**.`,
+      ephemeral: true,
+    });
+  }
+  const actionMatch = interaction.customId.match(/^gv:session_action:(\d{1,12}):(\d{1,2})$/);
+  if (actionMatch) {
+    const sessionId = Number(actionMatch[1]);
+    const buttonIndex = Number(actionMatch[2]);
+    const session = ctx.db.prepare("SELECT id FROM sessions WHERE id = ? AND status = 'active'").get(sessionId);
+    if (!session) return interaction.reply({ content: 'This session action is no longer available.', ephemeral: true });
+    const defaults = getSessionQuickStartDefaults(ctx.db);
+    const button = defaults.extraButtons[buttonIndex];
+    if (!button) return interaction.reply({ content: 'This button is no longer configured.', ephemeral: true });
+    const type = String(button.type || 'reply');
+    if (type === 'panel') {
+      const payload = await require('./panelEditor').renderPanelPayload(ctx.db, button.target, interaction.client);
+      return payload
+        ? interaction.reply({ ...payload, ephemeral: true })
+        : interaction.reply({ content: 'That panel is no longer available.', ephemeral: true });
+    }
+    if (type === 'form') {
+      return require('./universalForms').openUniversalFormById(interaction, ctx, button.target);
+    }
+    if (type === 'dm') {
+      try {
+        await interaction.user.send({ content: button.target, allowedMentions: { parse: [] } });
+        return interaction.reply({ content: 'I sent you a private message.', ephemeral: true });
+      } catch {
+        return interaction.reply({ content: 'I could not send you a DM. Check your server privacy settings.', ephemeral: true });
+      }
+    }
+    if (type === 'custom') {
+      return require('../buttons').handleButton(interaction, ctx);
+    }
+    return interaction.reply({ content: button.target || 'No action is configured for this button.', ephemeral: true, allowedMentions: { parse: [] } });
+  }
   if (interaction.customId === 'gv:session_panel:quick-start') {
     const host = await fetchGuildMember(interaction.guild, interaction.user.id);
     if (!host || !getStaffRoleName(host, ctx.db)) {
@@ -474,6 +632,22 @@ async function handleSessionJoin(interaction, ctx, sessionId) {
     INSERT OR IGNORE INTO session_participants (session_id, user_id, username, joined_at)
     VALUES (?, ?, ?, ?)
   `).run(sessionId, interaction.user.id, interaction.user.username, new Date().toISOString());
+  if (result.changes) {
+    const fullSession = ctx.db.prepare('SELECT channel_id, message_id FROM sessions WHERE id = ?').get(sessionId);
+    if (fullSession?.channel_id && fullSession.message_id) {
+      try {
+        const channel = await interaction.client.channels.fetch(fullSession.channel_id);
+        const message = channel?.isTextBased() ? await channel.messages.fetch(fullSession.message_id) : null;
+        if (message?.embeds?.[0]) {
+          const count = ctx.db.prepare('SELECT COUNT(*) AS count FROM session_participants WHERE session_id = ?').get(sessionId).count;
+          const defaults = getSessionQuickStartDefaults(ctx.db);
+          const updatedEmbed = EmbedBuilder.from(message.embeds[0])
+            .setFooter({ text: `${defaults.footer || 'GV GR • RP Session'} • ${count} checked in` });
+          await message.edit({ embeds: [updatedEmbed], components: message.components });
+        }
+      } catch {}
+    }
+  }
   return interaction.reply({ content: result.changes ? 'You joined the RP session.' : 'You are already marked as participating in this session.', ephemeral: true });
 }
 

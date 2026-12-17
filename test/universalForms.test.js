@@ -20,6 +20,7 @@ const {
   handleUniversalFormsButton,
   handleUniversalFormsModal,
   handleUniversalFormsSelect,
+  handleTestingAnswer,
   knownFormButtonOptions,
   linkFormToButton,
   questionRows,
@@ -28,6 +29,7 @@ const {
   setFormGrantRole,
   startFormDraft,
   submitFormPage,
+  validateQuestion,
 } = require('../src/commands/universalForms');
 const { setConfigValue } = require('../src/utils/discord');
 
@@ -36,6 +38,128 @@ const managerId = '1666064708795306156';
 const memberId = '1666064708795306157';
 const reviewerRoleId = '1666064708795306158';
 const channelId = '1666064708795306159';
+
+test('A/B/C/D choice parser preserves four custom buttons and settings', () => {
+  const result = validateQuestion('Choose a response', 'choice',
+    'settings:change=yes,multiple=no\nA|Option A|✅|success\nB|Option B|❌|danger\nC|Option C||secondary\nD|Option D||primary');
+  assert.equal(result.error, undefined);
+  assert.equal(result.question.options.length, 4);
+  assert.equal(result.question.options[0].label, 'Option A');
+  assert.equal(result.question.options[0].emoji, '✅');
+  assert.equal(result.question.options[0].style, 'success');
+  assert.equal(result.question.options[0].buttonChoice, true);
+  assert.equal(result.question.options[0].allowChange, true);
+  assert.equal(result.question.options[0].allowMultiple, false);
+});
+
+test('Testing answer clicks advance and submit once', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Submit Test',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'testing',
+    passingScore: 1,
+  });
+  addOrUpdateQuestion(db, formId, null, {
+    label: 'Which answer is correct?',
+    answerType: 'choice',
+    required: true,
+    options: 'settings:change=no,multiple=no\nA|Wrong||primary\nB|Correct||success\nC|Wrong||danger\nD|Wrong||secondary',
+    correctOption: 1,
+  });
+  setFormEnabled(db, formId, true);
+  const form = db.prepare('SELECT * FROM universal_forms WHERE form_id = ?').get(formId);
+  const draft = startFormDraft(db, form, memberId);
+  let updated;
+  const first = await handleTestingAnswer({
+    customId: `gv:form:testing:${draft.draft_id}:${draft.questions[0].question_id}:1`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: memberId },
+    client: { channels: { fetch: async () => ({ id: channelId, isTextBased: () => true, send: async () => ({ id: 'result-copy' }) }) } },
+    update: async (payload) => { updated = payload; return payload; },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.ok(first);
+  assert.match(updated?.content ?? first.content, /PASSED|Testing complete/);
+  const submissions = db.prepare('SELECT * FROM universal_form_submissions WHERE form_id = ? AND user_id = ?').all(formId, memberId);
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].result_status, 'passed');
+});
+
+test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and enables', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const testingId = createUniversalForm(db, guildId, managerId, {
+    name: 'Staff Testing',
+    description: 'A guided test.',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'testing',
+    passingScore: 2,
+  });
+  const guild = managerGuild();
+  const setup = await handleUniversalFormsButton({
+    customId: `mgmt:uf:testing:${testingId}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(setup.data.custom_id, `mgmt:uf:modal:testing:${testingId}`);
+  await handleUniversalFormsModal({
+    customId: setup.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    fields: { getTextInputValue: (key) => ({
+      passing: '2',
+      channel: channelId,
+      roles: reviewerRoleId,
+      'pass-role': reviewerRoleId,
+      confirmation: 'Testing complete.',
+    }[key] ?? '') },
+    reply: async (payload) => payload,
+  }, { db });
+  for (const [title, description, answers, correct] of [
+    ['What is 2+2?', 'Choose the correct answer.', 'A|3||secondary\nB|4||success\nC|5||primary\nD|6||danger', '2'],
+    ['Which is a color?', 'Choose the correct answer.', 'A|Table||secondary\nB|Blue||success\nC|Car||primary\nD|Phone||danger', '2'],
+  ]) {
+    const add = await handleUniversalFormsButton({
+      customId: `mgmt:uf:testing_add:${testingId}`,
+      guildId,
+      guild,
+      user: { id: managerId },
+      showModal: async (modal) => modal,
+    }, { db });
+    await handleUniversalFormsModal({
+      customId: add.data.custom_id,
+      guildId,
+      guild,
+      user: { id: managerId },
+      fields: { getTextInputValue: (key) => ({
+        title,
+        description,
+        answers,
+        correct,
+        dividers: 'yes,yes',
+      }[key] ?? '') },
+      reply: async (payload) => payload,
+    }, { db });
+  }
+  assert.deepEqual(setFormEnabled(db, testingId, true), { enabled: true });
+
+  const roleGrantId = createUniversalForm(db, guildId, managerId, {
+    name: 'Role Grant',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'role_grant',
+  });
+  const roleDetails = formDetailsPayload(db, roleGrantId);
+  assert.equal(JSON.stringify(roleDetails.components).includes('Easy A/B/C/D Panel'), false);
+});
 
 function openStore(t) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-universal-forms-'));
@@ -492,6 +616,7 @@ test('form manager creates and enables a form, adds a typed question, and links 
     reply: async (payload) => payload,
   }, { db });
   const toggleButton = withQuestion.components[0].components[3].data.custom_id;
+  assert.match(toggleButton, /^mgmt:uf:enable:[a-f0-9]{32}$/);
   const enabled = await handleUniversalFormsButton({
     customId: toggleButton,
     guildId,
@@ -500,6 +625,23 @@ test('form manager creates and enables a form, adds a typed question, and links 
     update: async (payload) => payload,
   }, { db });
   assert.match(enabled.embeds[0].data.description, /Status:\*\* Enabled/);
+  const disableButton = enabled.components[0].components[3].data.custom_id;
+  assert.match(disableButton, /^mgmt:uf:disable:[a-f0-9]{32}$/);
+  const disabled = await handleUniversalFormsButton({
+    customId: disableButton,
+    guildId,
+    guild,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  assert.match(disabled.embeds[0].data.description, /Status:\*\* Disabled/);
+  await handleUniversalFormsButton({
+    customId: `mgmt:uf:enable:${formId}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
 
   const panelId = 'c'.repeat(32);
   const customButtonId = 'a'.repeat(32);

@@ -20,6 +20,13 @@ function displayParts(content) {
   return parts;
 }
 
+function discordHeadingLine(content, defaultLevel = 2) {
+  const text = String(content ?? '').trim();
+  if (!text) return text;
+  if (/^#{1,3}\s/.test(text)) return text;
+  return `${'#'.repeat(defaultLevel)} ${text}`;
+}
+
 function applyPanelButtonPosition(payload, position, data = {}) {
   if (position === 'auto' || !payload?.components?.length) return payload;
   const isV2 = Boolean(payload.flags & MessageFlags.IsComponentsV2);
@@ -54,9 +61,14 @@ function applyPanelButtonPosition(payload, position, data = {}) {
     const embedData = embed.data ?? {};
     const text = [
       embedData.author?.name ? `-# ${embedData.author.name}` : '',
-      embedData.title ? `## ${embedData.title}` : '',
+      embedData.title ? discordHeadingLine(embedData.title) : '',
       embedData.description ?? '',
-      ...(embedData.fields ?? []).map((field) => `**${field.name}**\n${field.value}`),
+      ...(embedData.fields ?? []).map((field) => {
+        const name = /^#{1,3}\s/.test(String(field.name ?? '').trim())
+          ? String(field.name).trim()
+          : `**${field.name}**`;
+        return `${name}\n${field.value}`;
+      }),
       embedData.footer?.text ? `-# ${embedData.footer.text}` : '',
     ].filter(Boolean).join('\n\n');
     texts.push(...displayParts(text));

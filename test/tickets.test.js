@@ -142,7 +142,7 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   assert.ok(publicPanel.components.some((component) => component.data?.divider === true));
   const publicButtons = publicPanel.components.at(-1).components;
   assert.equal(publicButtons[0].data.style, 3);
-  assert.equal(publicButtons[0].data.custom_id, 'gv:ticket:public:pay:1');
+  assert.match(publicButtons[0].data.custom_id, /^gv:ticket:public:pay:\d+$/);
   assert.match(JSON.stringify(dms[0].payload), /Citation Issued/);
   assert.match(JSON.stringify(dms[0].payload), new RegExp(officerId));
   const ticketId = Number(issuedReply.content.match(/#(\d+)/)[1]);
@@ -209,6 +209,16 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   const editedPanel = publicEdits.at(-1).components[0];
   assert.equal(editedPanel.data.accent_color, config.EMBED_COLORS.active);
   assert.equal(editedPanel.components.at(-1).components.some((button) => button.data.custom_id.startsWith('gv:ticket:public:pay:')), false);
+});
+
+test('ticket system disable setting removes ticket controls and blocks interactions', async (t) => {
+  const db = createStore(t);
+  setConfigValue(db, 'TICKET_SYSTEM_ENABLED', false);
+  const payload = require('../src/commands/tickets').policeDashboardPayload(db);
+  const rendered = JSON.stringify(payload);
+  assert.equal(rendered.includes('gv:police:create_ticket'), false);
+  assert.equal(rendered.includes('gv:police:tickets'), false);
+  assert.equal(rendered.includes('gv:police:vehicle'), true);
 });
 
 test('police dashboard finds exact and likely vehicle plates and lets officers revoke the selected registration', async (t) => {

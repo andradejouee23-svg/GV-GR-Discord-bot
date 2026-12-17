@@ -30,7 +30,11 @@ const panelDefinitions = {
   economy_daily: { label: 'Daily Economy Panel', title: '💰 GV GR | DAILY ECONOMY', description: 'Wallet, games, and shop.', color: '#1F7AE0' },
   economy_games: { label: 'Games Arcade', title: '🎮 GV GR Games Arcade', description: 'Choose a game below. Wagers are limited to {{max_bet}}. Completed results are private unless you choose to share them.', color: '#1F7AE0' },
   economy_game_result: { label: 'Economy Game Results', title: '🎮 {{game_name}} Result', description: '<@{{player_id}}> {{result}}\n\n**Wager:** {{wager}}\n**Payout:** {{payout}}', color: '#1F7AE0' },
-  ticket_citation: { label: 'Public Citation Ticket', title: '🚔 Citation • Ticket #{{ticket_id}}', description: 'A citation was issued to {{member}}. Review the details below and pay using your GV GR wallet.', color: '#E6B83F' },
+  connect_four_challenge: { label: 'Connect Four Challenge', title: '🟡 CONNECT FOUR CHALLENGE', description: 'A player is looking for an opponent!', color: '#F1C40F' },
+  connect_four_active: { label: 'Connect Four Active Match', title: '🔴 CONNECT FOUR', description: 'Match in progress.', color: '#E74C3C' },
+  connect_four_completed: { label: 'Connect Four Completed Match', title: '🏆 CONNECT FOUR COMPLETE', description: 'The match has finished.', color: '#36A765' },
+  connect_four_victory: { label: 'Connect Four Victory Post', title: '🏆 {{winner}} WINS!', description: 'Connect Four\n\nWinner: {{winner}}\nOpponent: {{opponent}}', color: '#F1C40F' },
+  ticket_citation: { label: 'Public Citation Ticket', title: '🚔 Citation • Ticket #{{ticket_id}}', description: 'A citation was issued to {{member}}. Review the details below and pay using your GV GR wallet.', color: '#E6B83F', buttonPosition: 'inside' },
   police_dashboard: { label: 'Police Dashboard', title: '🚓 GV GR Police Dashboard', description: 'Public dashboard • Police and Management controls are role-restricted. Ticket results and lookups are private.', color: '#8B63C7' },
   shop: { label: 'Economy Shop', title: '🛍️ GV GR Shop', description: 'Browse available GV GR products.', color: '#9B5DE5', buttonPosition: 'inside' },
   townjobs: {
@@ -106,6 +110,8 @@ function getPanelEditorConfig(db, panelKey) {
     fields: row ? JSON.parse(row.fields_json ?? '[]') : [],
     fieldsReplace: Boolean(row?.fields_replace),
     buttonLabels: row ? JSON.parse(row.button_labels_json) : [],
+    buttonConfig: row?.button_config_json ? JSON.parse(row.button_config_json) : [],
+    keepDefaultButtons: row?.keep_default_buttons !== 0,
     headerChannelId: row?.header_channel_id ?? null,
     headerMessageId: row?.header_message_id ?? null,
   };
@@ -113,6 +119,16 @@ function getPanelEditorConfig(db, panelKey) {
 
 function applyPanelCustomization(db, panelKey, embed, components = [], variables = {}) {
   const row = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
+  variables = {
+    member: variables.member ?? (variables.member_id ? `<@${variables.member_id}>` : '@Example Member'),
+    member_id: variables.member_id ?? variables.player_id ?? '',
+    member_name: variables.member_name ?? '',
+    member_count: variables.member_count ?? '',
+    server_name: variables.server_name ?? '',
+    server_id: variables.server_id ?? config.SERVER_ID,
+    current_time: variables.current_time ?? `<t:${Math.floor(Date.now() / 1000)}:F>`,
+    ...variables,
+  };
   if (!row) return { embed, components };
   const color = parseHex(row.color_hex);
   if (row.title) embed.setTitle(interpolatePanelText(row.title, variables));
@@ -155,6 +171,32 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
       if (override.emoji) component.setEmoji(interpolatePanelText(override.emoji, variables));
     }
   }
+  let buttonConfig = [];
+  try { buttonConfig = JSON.parse(row.button_config_json || '[]'); } catch {}
+  if (buttonConfig.length || row.keep_default_buttons === 0) {
+    if (row.keep_default_buttons === 0) components = [];
+    const styleMap = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger };
+    const rows = [];
+    for (let offset = 0; offset < buttonConfig.length; offset += 5) {
+      const rowBuilder = new ActionRowBuilder();
+      for (const [index, button] of buttonConfig.slice(offset, offset + 5).entries()) {
+        const actualIndex = offset + index;
+        if (String(button.action || '').startsWith('link:')) {
+          const url = button.action.slice(5);
+          try {
+            rowBuilder.addComponents(new ButtonBuilder().setLabel(interpolatePanelText(button.label, variables)).setEmoji(button.emoji).setStyle(ButtonStyle.Link).setURL(url));
+          } catch {}
+        } else {
+          rowBuilder.addComponents(new ButtonBuilder()
+            .setCustomId(`gv:premade_action:${panelKey}:${actualIndex}`)
+            .setLabel(interpolatePanelText(button.label, variables))
+            .setStyle(styleMap[button.style] ?? ButtonStyle.Primary));
+        }
+      }
+      if (rowBuilder.components.length) rows.push(rowBuilder);
+    }
+    components = [...components, ...rows];
+  }
   return { embed, components };
 }
 
@@ -190,10 +232,41 @@ function panelMenu() {
       .setPlaceholder('Choose a panel to customize')
       .addOptions(Object.entries(panelDefinitions).map(([value, panel]) => ({ label: panel.label, value, description: panel.title.slice(0, 100) })))),
     new ActionRowBuilder().addComponents(new ButtonBuilder()
-      .setCustomId('gv:panel_editor:session_defaults')
-      .setLabel('Quick Start Defaults')
+      .setCustomId('gv:panel_editor:session_extra_buttons')
+      .setLabel('Quick Start Defaults, Buttons & Divider')
       .setStyle(ButtonStyle.Secondary)),
   ];
+}
+
+function sessionExtraButtonsModal(db) {
+  const defaults = require('./operations').getSessionQuickStartDefaults(db);
+  const lines = defaults.extraButtons.map((button) => [
+    button.type || (button.url ? 'link' : 'reply'),
+    button.label,
+    button.emoji || '',
+    button.url || button.target || button.amount || '',
+    button.style || 'primary',
+  ].join('|')).join('\n');
+  return new ModalBuilder().setCustomId('gv:panel_editor:modal:session_extra_buttons').setTitle('Quick Start Buttons')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title')
+        .setLabel('Session title (use {{name}} for session name)')
+        .setStyle(TextInputStyle.Short).setMaxLength(256).setRequired(false)
+        .setPlaceholder('🎙️ GV GR • {{name}}').setValue(defaults.titleTemplate || '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons')
+        .setLabel('Button format: type | label | emoji | target')
+        .setStyle(TextInputStyle.Paragraph).setMaxLength(4000).setRequired(false)
+        .setPlaceholder('link|Discord|🎮|https://discord.gg/example\nreward|Claim Money|💵|500\neconomy|Wallet|💰|wallet')
+        .setValue(lines)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('divider')
+        .setLabel('Divider enabled? (yes or no)')
+        .setStyle(TextInputStyle.Short).setMaxLength(3).setRequired(true)
+        .setPlaceholder('yes').setValue(defaults.dividerEnabled ? 'yes' : 'no')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('join_enabled')
+        .setLabel('Check-in button enabled? (yes or no)')
+        .setStyle(TextInputStyle.Short).setMaxLength(3).setRequired(true)
+        .setPlaceholder('yes').setValue(defaults.joinEnabled ? 'yes' : 'no')),
+    );
 }
 
 function sessionDefaultsModal(db) {
@@ -252,6 +325,7 @@ function editorButtons(draft) {
   return [
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Text & Buttons').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`gv:panel_editor:actions:${draft.draft_id}`).setLabel('Edit Button Actions').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:panel_editor:color:${draft.draft_id}`).setLabel('Edit HEX Color').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`).setLabel(draft.data.headerImageUrl ? 'Replace / Remove Image' : 'Add Header Image').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`).setLabel(`Image: ${draft.data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`).setStyle(ButtonStyle.Secondary),
@@ -262,6 +336,29 @@ function editorButtons(draft) {
       new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
     ),
   ];
+}
+
+function panelEditorGuides(panelKey) {
+  const variableGuide = [
+    '{{member}}', '{{member_id}}', '{{member_name}}', '{{member_count}}',
+    '{{server_name}}', '{{server_id}}', '{{current_time}}',
+  ].join(' • ');
+  const actionIds = {
+    welcome: [
+      'Welcome uses Discord link buttons; no custom form action ID is available for link buttons.',
+    ],
+    staff: ['gv:clock_in', 'gv:clock_out', 'gv:status', 'gv:activity', 'gv:center:checkin', 'gv:ann:open'],
+    economy: ['gv:economy:wallet', 'gv:economy:work', 'gv:economy:bank', 'gv:economy:shop', 'gv:economy:games', 'gv:economy:leaderboard', 'gv:economy:transactions'],
+    economy_daily: ['gv:economy:wallet', 'gv:economy:games', 'gv:economy:shop'],
+    vehicle: ['gv:vehicle:register', 'gv:vehicle:mine'],
+    townjobs: ['gv:townjobs:role:<job-id>'],
+    police_dashboard: ['gv:police:create_ticket', 'gv:police:tickets', 'gv:police:vehicle', 'gv:police:license'],
+  };
+  return {
+    variableGuide,
+    actionGuide: (actionIds[panelKey] ?? ['No custom action overrides are available for this preview template.'])
+      .join('\n'),
+  };
 }
 
 function editorPreview(draft) {
@@ -284,6 +381,13 @@ function editorPreview(draft) {
     payout: '$100 Dollars',
     max_bet: '$500 Dollars',
     currency: 'Dollars',
+    member: '@Example Member',
+    member_id: '123456789012345678',
+    member_name: 'Example Member',
+    server_name: 'GV GR',
+    server_id: config.SERVER_ID,
+    member_count: '150',
+    current_time: '<t:1766000000:F>',
   };
   let description = interpolatePanelText(data.description, previewVariables);
   if (draft.panel_key === 'ticket_citation') {
@@ -307,6 +411,11 @@ function editorPreview(draft) {
     value: interpolatePanelText(field.value, previewVariables),
     inline: Boolean(field.inline),
   })));
+  const guides = panelEditorGuides(draft.panel_key);
+  embed.addFields(
+    { name: 'Available variables', value: guides.variableGuide, inline: false },
+    { name: 'Action / button IDs', value: guides.actionGuide.slice(0, 1024), inline: false },
+  );
   if (data.buttonLabels?.length) embed.addFields({ name: 'Button labels', value: data.buttonLabels.map((button, index) => `${index + 1}. ${button.label || '(unchanged)'}`).join('\n').slice(0, 1000) });
   const embeds = data.headerImageUrl && isHttpsUrl(data.headerImageUrl)
     ? [embed.setImage(data.headerImageUrl)]
@@ -371,6 +480,24 @@ function textModal(draft) {
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('footer').setLabel('Footer text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(2048).setValue(data.footerText)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('author').setLabel('Author text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(data.authorText)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons').setLabel('Button label|emoji per line, in order').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000).setValue(data.buttonLabels.map((item) => `${item.label ?? ''}|${item.emoji ?? ''}`).join('\n')).setPlaceholder('Example: Register|📝. Leave blank for defaults.')),
+    );
+}
+
+function actionModal(draft) {
+  const value = (draft.data.buttonConfig ?? []).map((button) =>
+    `${button.label}|${button.emoji || ''}|${button.style || 'primary'}|${button.action || ''}`)
+    .join('\n');
+  return new ModalBuilder()
+    .setCustomId(`gv:panel_editor:modal:actions:${draft.draft_id}`)
+    .setTitle('Premade Panel Button Actions')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('keep')
+        .setLabel('Keep default buttons? yes or no').setStyle(TextInputStyle.Short)
+        .setMaxLength(3).setRequired(true).setValue(draft.data.keepDefaultButtons === false ? 'no' : 'yes')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons')
+        .setLabel('Format: label|emoji|style|action').setStyle(TextInputStyle.Paragraph)
+        .setMaxLength(4000).setRequired(false).setValue(value)
+        .setPlaceholder('Wallet||primary|wallet\nApply||success|form:FORM_ID\nWebsite||link|link:https://example.com')),
     );
 }
 
@@ -484,9 +611,17 @@ async function renderPanelPayload(db, key, client) {
   } else {
     return null;
   }
-  const variables = key === 'staff'
-    ? { checkin_count: require('../services/clock').getOnDuty(db).length }
-    : {};
+  let guild = client.guilds.cache.get(config.SERVER_ID);
+  if (!guild) {
+    try { guild = await client.guilds.fetch(config.SERVER_ID); } catch {}
+  }
+  const variables = {
+    member_count: guild?.memberCount ?? '',
+    server_name: guild?.name ?? '',
+    server_id: guild?.id ?? config.SERVER_ID,
+    current_time: `<t:${Math.floor(Date.now() / 1000)}:F>`,
+    ...(key === 'staff' ? { checkin_count: require('../services/clock').getOnDuty(db).length } : {}),
+  };
   const customized = applyPanelCustomization(db, key, embed, components, variables);
   return applyPanelButtonPosition({ embeds: [customized.embed], components: customized.components }, settings.buttonPosition, settings);
 }
@@ -580,19 +715,21 @@ async function saveConfiguration(interaction, ctx, draft) {
   ctx.db.prepare(`
     INSERT INTO panel_editor_configs (panel_key, title, description, footer_text, author_text, color_hex,
       header_image_url, header_image_alt_text, header_image_position, button_position,
-      fields_json, fields_replace, button_labels_json, updated_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      fields_json, fields_replace, button_labels_json, button_config_json, keep_default_buttons, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(panel_key) DO UPDATE SET title = excluded.title, description = excluded.description,
       footer_text = excluded.footer_text, author_text = excluded.author_text, color_hex = excluded.color_hex,
       header_image_url = excluded.header_image_url, header_image_alt_text = excluded.header_image_alt_text,
       header_image_position = excluded.header_image_position, button_position = excluded.button_position,
       fields_json = excluded.fields_json, fields_replace = excluded.fields_replace,
       button_labels_json = excluded.button_labels_json,
+      button_config_json = excluded.button_config_json, keep_default_buttons = excluded.keep_default_buttons,
       updated_by = excluded.updated_by, updated_at = excluded.updated_at
   `).run(draft.panel_key, data.title, data.description, data.footerText, data.authorText, data.colorHex,
     data.headerImageUrl, data.headerImageAltText ?? '', data.headerImagePosition === 'bottom' ? 'bottom' : 'top',
     data.buttonPosition ?? 'auto', JSON.stringify(data.fields ?? []), data.fieldsReplace ? 1 : 0,
-    JSON.stringify(data.buttonLabels), interaction.user.id, now);
+    JSON.stringify(data.buttonLabels), JSON.stringify(data.buttonConfig ?? []),
+    data.keepDefaultButtons === false ? 0 : 1, interaction.user.id, now);
   ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
   const target = panelTarget(ctx.db, draft.panel_key);
   if (target && validId(data.publishChannelId)) setConfigValue(ctx.db, target.channelKey, data.publishChannelId);
@@ -615,13 +752,9 @@ async function openPanelEditor(interaction, ctx) {
       'Customize an existing panel or create a new custom panel. Custom panels support safe feature actions, Universal Form links, preview, and message updates.')],
     components: [
       ...panelMenu(),
-      new ActionRowBuilder().addComponents(new ButtonBuilder()
-        .setCustomId('gv:panel_editor:session_defaults')
-        .setLabel('Quick Start Session Defaults')
-        .setStyle(ButtonStyle.Secondary)),
       ...customPanels.customPanelMenu(ctx.db, interaction.guildId),
     ],
-    ephemeral: true,
+    flags: MessageFlags.Ephemeral,
   });
 }
 
@@ -631,6 +764,10 @@ async function handlePanelEditorCommand(interaction, ctx) {
 }
 
 async function handlePanelEditorButton(interaction, ctx) {
+  if (interaction.customId === 'gv:panel_editor:session_extra_buttons') {
+    if (!await ensureManagement(interaction, ctx.db)) return;
+    return interaction.showModal(sessionExtraButtonsModal(ctx.db));
+  }
   if (interaction.customId === 'gv:panel_editor:session_defaults') {
     if (!await ensureManagement(interaction, ctx.db)) return;
     return interaction.showModal(sessionDefaultsModal(ctx.db));
@@ -639,7 +776,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     return interaction.showModal(sessionQuickStartDefaultsModal(ctx.db));
   }
-  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|actions|save|cancel):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
@@ -656,6 +793,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     return interaction.update(editorPreview(draft));
   }
   if (match[1] === 'sections') return interaction.showModal(sectionsModal(draft));
+  if (match[1] === 'actions') return interaction.showModal(actionModal(draft));
   if (match[1] === 'cancel') {
     ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
     return interaction.update({ content: 'Panel customization cancelled. No saved configuration was changed.', embeds: [], components: [] });
@@ -708,6 +846,69 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
+  if (interaction.customId === 'gv:panel_editor:modal:session_extra_buttons') {
+    if (!await ensureManagement(interaction, ctx.db)) return;
+    let title = '';
+    let dividerValue = 'no';
+    try { title = interaction.fields.getTextInputValue('title').trim(); } catch {}
+    try { dividerValue = interaction.fields.getTextInputValue('divider').trim().toLowerCase(); } catch {}
+    let joinValue = 'yes';
+    try { joinValue = interaction.fields.getTextInputValue('join_enabled').trim().toLowerCase(); } catch {}
+    if (!['yes', 'no'].includes(dividerValue)) {
+      return interaction.reply({ content: 'Set the divider to yes or no.', ephemeral: true });
+    }
+    if (!['yes', 'no'].includes(joinValue)) {
+      return interaction.reply({ content: 'Set the check-in button to yes or no.', ephemeral: true });
+    }
+    let buttonText = '';
+    try { buttonText = String(interaction.fields.getTextInputValue('buttons') ?? ''); } catch {}
+    const rawLines = buttonText.split('\n').map((line) => line.trim()).filter(Boolean);
+    if (rawLines.length > 20) {
+      return interaction.reply({ content: 'A Quick Start panel can have up to 20 link buttons.', ephemeral: true });
+    }
+    const extraButtons = [];
+    for (const line of rawLines) {
+      const parts = line.split('|').map((part) => part.trim());
+      if (parts.length < 4 || parts.length > 5) {
+        return interaction.reply({ content: 'Use: type | label | emoji | target | style.', ephemeral: true });
+      }
+      const [type, label, emoji, target, style = 'primary'] = parts;
+      if (!label || label.length > 80) {
+        return interaction.reply({ content: 'Every button needs a label no longer than 80 characters.', ephemeral: true });
+      }
+      if (emoji) {
+        try { new ButtonBuilder().setEmoji(emoji).toJSON(); }
+        catch { return interaction.reply({ content: `The emoji "${emoji}" is invalid.`, ephemeral: true }); }
+      }
+      const normalizedType = ['link', 'url', 'panel', 'form', 'reply', 'dm', 'economy', 'reward', 'custom'].includes(type.toLowerCase()) ? type.toLowerCase() : null;
+      if (!normalizedType) {
+        return interaction.reply({ content: 'Button types: link, panel, form, reply, dm, economy, reward, or custom.', ephemeral: true });
+      }
+      if (normalizedType === 'link' && !/^https:\/\/[^ ]+$/i.test(target)) {
+        return interaction.reply({ content: 'Link buttons require a valid HTTPS URL.', ephemeral: true });
+      }
+      if (normalizedType === 'reward') {
+        const amount = Number(target);
+        if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
+          return interaction.reply({ content: 'Reward target must be a whole amount from 1 to 1,000,000,000.', ephemeral: true });
+        }
+      }
+      extraButtons.push({
+        type: normalizedType,
+        label,
+        emoji: emoji || '',
+        target: normalizedType === 'link' ? target : target,
+        url: normalizedType === 'link' ? target : '',
+        amount: normalizedType === 'reward' ? Number(target) : undefined,
+        style: ['primary', 'secondary', 'success', 'danger', 'link'].includes(style) ? style : 'primary',
+      });
+    }
+    setConfigValue(ctx.db, 'SESSION_QUICK_START_EXTRA_BUTTONS', extraButtons);
+    setConfigValue(ctx.db, 'SESSION_QUICK_START_DIVIDER_ENABLED', dividerValue === 'yes');
+    setConfigValue(ctx.db, 'SESSION_QUICK_START_TITLE', title || '{{name}}');
+    setConfigValue(ctx.db, 'SESSION_QUICK_START_JOIN_ENABLED', joinValue === 'yes');
+    return interaction.reply({ content: `Quick Start buttons saved (${extraButtons.length} action button${extraButtons.length === 1 ? '' : 's'}).`, ephemeral: true });
+  }
   if (interaction.customId === 'gv:panel_editor:modal:session_defaults') {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const name = interaction.fields.getTextInputValue('name').trim();
@@ -751,12 +952,30 @@ async function handlePanelEditorModal(interaction, ctx) {
     ]) setConfigValue(ctx.db, key, value);
     return interaction.reply({ content: 'Quick Start Session defaults saved. The staff panel will use them the next time a session starts.', ephemeral: true });
   }
-  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|actions):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
   const data = draft.data;
+  if (match[1] === 'actions') {
+    const keep = interaction.fields.getTextInputValue('keep').trim().toLowerCase();
+    if (!['yes', 'no'].includes(keep)) return interaction.reply({ content: 'Enter yes or no for keeping default buttons.', ephemeral: true });
+    const lines = interaction.fields.getTextInputValue('buttons').split('\n').map((line) => line.trim()).filter(Boolean);
+    if (lines.length > 25) return interaction.reply({ content: 'A panel can have at most 25 custom buttons.', ephemeral: true });
+    const buttons = [];
+    for (const line of lines) {
+      const [label, emoji = '', style = 'primary', action = ''] = line.split('|').map((part) => part.trim());
+      if (!label || label.length > 80 || !['primary', 'secondary', 'success', 'danger', 'link'].includes(style)) {
+        return interaction.reply({ content: 'Use label|emoji|style|action with a supported style.', ephemeral: true });
+      }
+      buttons.push({ label, emoji, style, action });
+    }
+    data.keepDefaultButtons = keep === 'yes';
+    data.buttonConfig = buttons;
+    saveDraft(ctx.db, draft.draft_id, interaction.user.id, data);
+    return interaction.reply(editorPreview(draft));
+  }
   if (match[1] === 'text') {
     const title = interaction.fields.getTextInputValue('title').trim();
     const description = interaction.fields.getTextInputValue('description').trim();

@@ -6,6 +6,7 @@ const test = require('node:test');
 const { createDatabase } = require('../src/database');
 const { getWallet } = require('../src/commands/economy');
 const { setConfigValue } = require('../src/utils/discord');
+const { emptyBoard, dropPiece, getWinner } = require('../src/services/connectFour');
 const {
   beginBlackjack,
   playDiceDuel,
@@ -42,6 +43,23 @@ function setWallet(db, userId, balance) {
   getWallet(db, userId, '2026-11-01T10:00:00.000Z');
   db.prepare('UPDATE economy_accounts SET wallet_balance = ? WHERE user_id = ?').run(balance, userId);
 }
+
+test('Connect Four detects horizontal, vertical, and diagonal wins and rejects full columns', () => {
+  let board = emptyBoard();
+  for (let index = 0; index < 4; index += 1) board = dropPiece(board, index, 1).board;
+  assert.equal(getWinner(board), 1);
+
+  board = emptyBoard();
+  board = dropPiece(board, 0, 1).board;
+  board = dropPiece(board, 0, 1).board;
+  board = dropPiece(board, 0, 1).board;
+  board = dropPiece(board, 0, 1).board;
+  assert.equal(getWinner(board), 1);
+
+  board = emptyBoard();
+  for (let row = 0; row < 6; row += 1) board = dropPiece(board, 6, row % 2 === 0 ? 1 : 2).board;
+  assert.equal(dropPiece(board, 6, 1).reason, 'full');
+});
 
 test('blackjack wager and session survive restart and settle exactly once', (t) => {
   const store = makeStore(t);

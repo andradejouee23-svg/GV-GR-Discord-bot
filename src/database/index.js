@@ -1,10 +1,123 @@
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const { createHash } = require('node:crypto');
 const Database = require('better-sqlite3');
 const config = require('../../config');
 
+function resolveDatabasePath(databasePath = config.DATABASE_PATH) {
+  if (databasePath && databasePath !== './database.sqlite') return path.resolve(databasePath);
+  if (process.env.DATABASE_PATH) return path.resolve(process.env.DATABASE_PATH);
+  if (process.env.RAILWAY_VOLUME_MOUNT_PATH) {
+    return path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH, 'database.sqlite');
+  }
+  return path.resolve(databasePath || './database.sqlite');
+}
+
+function escapeSqlString(value) {
+  return `'${String(value).replaceAll("'", "''")}'`;
+}
+
+function makeBackupDirectory(databasePath) {
+  const configured = process.env.DATABASE_BACKUP_DIR;
+  const backupDirectory = configured
+    ? path.resolve(configured)
+    : path.join(path.dirname(databasePath), 'backups');
+  fs.mkdirSync(backupDirectory, { recursive: true });
+  return backupDirectory;
+}
+
+function removeOldBackups(backupDirectory, keep = 7) {
+  const files = fs.readdirSync(backupDirectory)
+    .filter((name) => /^database(?:-pre-persistent)?-\d{8}T\d{6}Z\.sqlite$/.test(name))
+    .map((name) => ({ name, time: fs.statSync(path.join(backupDirectory, name)).mtimeMs }))
+    .sort((left, right) => right.time - left.time);
+  for (const old of files.slice(keep)) fs.rmSync(path.join(backupDirectory, old.name), { force: true });
+}
+
+function checkpointAndCopy(sourcePath, destinationPath) {
+  const source = new Database(sourcePath);
+  source.pragma('wal_checkpoint(TRUNCATE)');
+  source.close();
+  fs.copyFileSync(sourcePath, destinationPath);
+}
+
+function migrateLegacyDatabase(databasePath) {
+  if (fs.existsSync(databasePath)) return { migrated: false, sourcePath: null };
+  if (!process.env.DATABASE_PATH && !process.env.RAILWAY_VOLUME_MOUNT_PATH && !process.env.LEGACY_DATABASE_PATH) {
+    return { migrated: false, sourcePath: null };
+  }
+  const legacyPath = process.env.LEGACY_DATABASE_PATH
+    ? path.resolve(process.env.LEGACY_DATABASE_PATH)
+    : path.resolve('./database.sqlite');
+  if (legacyPath === databasePath || !fs.existsSync(legacyPath)) {
+    return { migrated: false, sourcePath: null };
+  }
+
+  fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+  const backupDirectory = makeBackupDirectory(databasePath);
+  const stamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/[-:]/g, '');
+  const preMigrationBackup = path.join(backupDirectory, `database-pre-persistent-${stamp}.sqlite`);
+  checkpointAndCopy(legacyPath, preMigrationBackup);
+
+  const tempPath = `${databasePath}.migration-${process.pid}.tmp`;
+  fs.rmSync(tempPath, { force: true });
+  checkpointAndCopy(legacyPath, tempPath);
+  fs.renameSync(tempPath, databasePath);
+  removeOldBackups(backupDirectory);
+  return { migrated: true, sourcePath: legacyPath, backupPath: preMigrationBackup };
+}
+
+function verifyDatabase(db, databasePath) {
+  const quickCheck = db.prepare('PRAGMA quick_check').get();
+  if (quickCheck?.quick_check !== 'ok') throw new Error(`SQLite integrity check failed for ${databasePath}`);
+  const tableCount = db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table'").get().count;
+  let persistentVolume = false;
+  const configuredMount = process.env.RAILWAY_VOLUME_MOUNT_PATH
+    ? path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH)
+    : null;
+  const mountCandidate = configuredMount
+    ?? (/^\/(?:data|mnt\/[^/]+)/.test(databasePath) ? path.dirname(databasePath) : null);
+  if (mountCandidate) {
+    fs.mkdirSync(mountCandidate, { recursive: true });
+    const probePath = path.join(mountCandidate, `.gv-storage-write-test-${process.pid}`);
+    fs.writeFileSync(probePath, 'GV GR SQLite persistent storage verification\n', { flag: 'w' });
+    fs.readFileSync(probePath, 'utf8');
+    fs.rmSync(probePath, { force: true });
+    persistentVolume = true;
+  }
+  db.prepare(`
+    INSERT INTO settings (key, value) VALUES ('database_storage_verified', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(JSON.stringify({
+    databasePath,
+    persistentVolume,
+    verifiedAt: new Date().toISOString(),
+  }));
+  return {
+    databasePath,
+    tableCount,
+    quickCheck: 'ok',
+    persistentVolume,
+  };
+}
+
+function createStartupBackup(db, databasePath) {
+  if (process.env.DATABASE_AUTO_BACKUP === 'false') return null;
+  if (path.dirname(databasePath).startsWith(os.tmpdir())) return null;
+  const backupDirectory = makeBackupDirectory(databasePath);
+  const stamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/[-:]/g, '');
+  const backupPath = path.join(backupDirectory, `database-${stamp}.sqlite`);
+  if (fs.existsSync(backupPath)) fs.rmSync(backupPath, { force: true });
+  db.exec(`VACUUM INTO ${escapeSqlString(backupPath)}`);
+  removeOldBackups(backupDirectory);
+  return backupPath;
+}
+
 function createDatabase(databasePath = config.DATABASE_PATH) {
-  const resolvedPath = path.resolve(databasePath);
+  const resolvedPath = resolveDatabasePath(databasePath);
+  const migration = migrateLegacyDatabase(resolvedPath);
+  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   const db = new Database(resolvedPath);
 
   db.pragma('journal_mode = WAL');
@@ -64,6 +177,15 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       amount INTEGER NOT NULL CHECK(amount > 0),
       claimed_at TEXT NOT NULL,
       PRIMARY KEY (session_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS session_extra_reward_claims (
+      session_id INTEGER NOT NULL REFERENCES sessions(id),
+      button_index INTEGER NOT NULL,
+      user_id TEXT NOT NULL,
+      amount INTEGER NOT NULL CHECK(amount > 0),
+      claimed_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, button_index, user_id)
     );
 
     CREATE TABLE IF NOT EXISTS events (
@@ -722,6 +844,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       required INTEGER NOT NULL DEFAULT 1 CHECK(required IN (0, 1)),
       options_json TEXT NOT NULL DEFAULT '[]',
       correct_option INTEGER,
+      description_text TEXT NOT NULL DEFAULT '',
+      divider_after_title INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_title IN (0, 1)),
+      divider_after_description INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_description IN (0, 1)),
+      divider_after_options INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_options IN (0, 1)),
       UNIQUE(form_id, position)
     );
 
@@ -990,6 +1116,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!panelEditorColumns.has('header_image_alt_text')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_alt_text TEXT NOT NULL DEFAULT ''");
   if (!panelEditorColumns.has('header_image_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_position TEXT NOT NULL DEFAULT 'top'");
   if (!panelEditorColumns.has('button_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN button_position TEXT NOT NULL DEFAULT 'auto'");
+  if (!panelEditorColumns.has('button_config_json')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN button_config_json TEXT NOT NULL DEFAULT '[]'");
+  if (!panelEditorColumns.has('keep_default_buttons')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN keep_default_buttons INTEGER NOT NULL DEFAULT 1');
   const customPanelColumns = new Set(db.pragma('table_info(custom_panels)').map((column) => column.name));
   if (!customPanelColumns.has('button_position')) {
     db.exec("ALTER TABLE custom_panels ADD COLUMN button_position TEXT NOT NULL DEFAULT 'outside' CHECK(button_position IN ('inside', 'outside'))");
@@ -1010,6 +1138,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!universalFormColumns.has('passing_score')) db.exec('ALTER TABLE universal_forms ADD COLUMN passing_score INTEGER NOT NULL DEFAULT 7');
   const universalQuestionColumns = new Set(db.pragma('table_info(universal_form_questions)').map((column) => column.name));
   if (!universalQuestionColumns.has('correct_option')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN correct_option INTEGER');
+  if (!universalQuestionColumns.has('description_text')) db.exec("ALTER TABLE universal_form_questions ADD COLUMN description_text TEXT NOT NULL DEFAULT ''");
+  if (!universalQuestionColumns.has('divider_after_title')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_title INTEGER NOT NULL DEFAULT 0');
+  if (!universalQuestionColumns.has('divider_after_description')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_description INTEGER NOT NULL DEFAULT 0');
+  if (!universalQuestionColumns.has('divider_after_options')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_options INTEGER NOT NULL DEFAULT 0');
   const universalSubmissionColumns = new Set(db.pragma('table_info(universal_form_submissions)').map((column) => column.name));
   if (!universalSubmissionColumns.has('result_score')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_score INTEGER');
   if (!universalSubmissionColumns.has('result_status')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_status TEXT');
@@ -1060,6 +1192,34 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     );
     CREATE INDEX IF NOT EXISTS economy_game_publications_expiry
       ON economy_game_publications(status, expires_at);
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS connect_four_matches (
+      match_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      host_id TEXT NOT NULL,
+      opponent_id TEXT,
+      entry_fee INTEGER NOT NULL CHECK(entry_fee >= 0),
+      prize_pool INTEGER NOT NULL CHECK(prize_pool >= 0),
+      timer_seconds INTEGER,
+      turn_user_id TEXT,
+      board_json TEXT NOT NULL DEFAULT '[]',
+      move_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK(status IN ('waiting','active','won','draw','cancelled','forfeit')),
+      winner_id TEXT,
+      channel_id TEXT,
+      message_id TEXT,
+      turn_started_at TEXT,
+      add_funds_json TEXT NOT NULL DEFAULT '{}',
+      payout_status TEXT NOT NULL DEFAULT 'none',
+      refund_status TEXT NOT NULL DEFAULT 'none',
+      post_status TEXT NOT NULL DEFAULT 'none',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS connect_four_status
+      ON connect_four_matches(status, created_at);
   `);
   db.exec(`
     CREATE INDEX IF NOT EXISTS temporary_admin_trial_expiration
@@ -1202,7 +1362,24 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     `).run();
   })();
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS database_migrations (
+      migration_name TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+  `);
+  db.prepare(`
+    INSERT INTO database_migrations (migration_name, applied_at)
+    VALUES ('additive-migrations-v1', ?)
+    ON CONFLICT(migration_name) DO UPDATE SET applied_at = excluded.applied_at
+  `).run(new Date().toISOString());
+
+  const verification = verifyDatabase(db, resolvedPath);
+  verification.migrated = Boolean(migration.migrated);
+  verification.preMigrationBackup = migration.backupPath ?? null;
+  verification.startupBackup = createStartupBackup(db, resolvedPath);
+  db._gvStorageVerification = verification;
   return db;
 }
 
-module.exports = { createDatabase };
+module.exports = { createDatabase, resolveDatabasePath };

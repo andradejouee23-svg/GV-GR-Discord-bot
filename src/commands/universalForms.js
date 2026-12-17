@@ -55,19 +55,71 @@ function validateQuestion(label, answerType, rawOptions) {
   if (!answerTypes.some((type) => type.value === answerType)) return { error: 'Choose a supported answer type.' };
 
   let options = [];
+  let panelDescription = '';
+  let dividerAfterTitle = false;
+  let dividerAfterDescription = false;
+  let dividerAfterOptions = false;
   if (['choice', 'dropdown'].includes(answerType)) {
-    options = String(rawOptions ?? '').split('\n').map((option) => option.trim()).filter(Boolean);
+    const rawLines = String(rawOptions ?? '').split('\n').map((option) => option.trim()).filter(Boolean);
+    if (answerType === 'choice' && rawLines[0]?.startsWith('settings:')) {
+      const settings = Object.fromEntries(rawLines[0].slice(9).split(',').map((entry) => {
+        const [key, value] = entry.split('=').map((part) => part.trim());
+        return [key, key === 'description' ? value : value?.toLowerCase()];
+      }).filter(([key]) => Boolean(key)));
+      panelDescription = String(settings.description || '').replaceAll('_', ' ').slice(0, 1000);
+      dividerAfterTitle = settings.title_divider === 'yes';
+      dividerAfterDescription = settings.description_divider === 'yes';
+      dividerAfterOptions = settings.options_divider === 'yes';
+      const buttonLines = rawLines.slice(1);
+      if (buttonLines.length !== 4) {
+        return { error: 'A/B/C/D questions need exactly four button lines after the settings line.' };
+      }
+      options = buttonLines.map((line, index) => {
+        const [buttonKey, labelText = '', emoji = '', style = 'primary'] = line.split('|').map((part) => part.trim());
+        return {
+          label: labelText || buttonKey || ['A', 'B', 'C', 'D'][index],
+          emoji,
+          style: ['primary', 'secondary', 'success', 'danger'].includes(style.toLowerCase()) ? style.toLowerCase() : 'primary',
+          buttonChoice: true,
+          allowChange: settings.change !== 'no',
+          allowMultiple: settings.multiple === 'yes',
+          description: settings.description || '',
+          dividerAfterTitle: settings.title_divider === 'yes',
+          dividerAfterDescription: settings.description_divider === 'yes',
+          dividerAfterOptions: settings.options_divider === 'yes',
+        };
+      });
+      if (options.some((option) => !option.label || option.label.length > 80)) {
+        return { error: 'Each A/B/C/D button needs a label no longer than 80 characters.' };
+      }
+    } else {
+      options = rawLines;
+    }
     const maxOptions = answerType === 'choice' ? 10 : 25;
-    if (options.length < 2 || options.length > maxOptions || options.some((option) => option.length > 100)) {
+    if (options.length < 2 || options.length > maxOptions || options.some((option) => {
+      const label = typeof option === 'string' ? option : option.label;
+      return String(label).length > 100;
+    })) {
       return { error: `This question type needs 2–${maxOptions} options, each no longer than 100 characters.` };
     }
-    if (new Set(options.map((option) => option.toLocaleLowerCase())).size !== options.length) {
+    if (!options.some((option) => typeof option === 'object' && option?.buttonChoice)
+      && new Set(options.map((option) => (typeof option === 'string' ? option : option.label).toLocaleLowerCase())).size !== options.length) {
       return { error: 'Question options must be unique.' };
     }
   } else if (String(rawOptions ?? '').trim()) {
     return { error: 'Only multiple-choice and dropdown questions use options.' };
   }
-  return { question: { label: cleanLabel, answerType, options } };
+  return {
+    question: {
+      label: cleanLabel,
+      answerType,
+      options,
+      description: panelDescription,
+      dividerAfterTitle,
+      dividerAfterDescription,
+      dividerAfterOptions,
+    },
+  };
 }
 
 function createUniversalForm(db, guildId, actorId, {
@@ -92,7 +144,7 @@ function createUniversalForm(db, guildId, actorId, {
   }
   const confirmation = String(confirmationMessage ?? '').trim();
   if (confirmation.length > 1000) throw new Error('Confirmation messages cannot exceed 1,000 characters.');
-  if (!['standard', 'atsv', 'driver_license', 'role_grant', 'ticket'].includes(workflowType)) throw new Error('Choose a supported form workflow.');
+  if (!['standard', 'atsv', 'driver_license', 'role_grant', 'ticket', 'testing'].includes(workflowType)) throw new Error('Choose a supported form workflow.');
   const cleanGrantRoleId = String(grantRoleId ?? '').trim() || null;
   if (cleanGrantRoleId && !/^\d{17,20}$/.test(cleanGrantRoleId)) throw new Error('The role to grant must be a valid Discord role ID.');
   if (grantCertificationType && !['atsv', 'driver_license'].includes(grantCertificationType)) throw new Error('Choose a supported driver certification type.');
@@ -138,10 +190,14 @@ function addOrUpdateQuestion(db, formId, questionId, payload) {
   const now = new Date().toISOString();
   if (questionId) {
     const changed = db.prepare(`
-      UPDATE universal_form_questions SET label = ?, answer_type = ?, required = ?, options_json = ?, correct_option = ?
+      UPDATE universal_form_questions SET label = ?, answer_type = ?, required = ?, options_json = ?, correct_option = ?,
+        description_text = ?, divider_after_title = ?, divider_after_description = ?, divider_after_options = ?
       WHERE question_id = ? AND form_id = ?
     `).run(validated.question.label, validated.question.answerType, Number(Boolean(payload.required)),
-      JSON.stringify(validated.question.options), correctOption, questionId, formId).changes;
+      JSON.stringify(validated.question.options), correctOption,
+      validated.question.description ?? '', Number(validated.question.dividerAfterTitle),
+      Number(validated.question.dividerAfterDescription), Number(validated.question.dividerAfterOptions),
+      questionId, formId).changes;
     if (!changed) return { error: 'This question no longer exists.' };
     db.prepare('UPDATE universal_forms SET updated_at = ? WHERE form_id = ?').run(now, formId);
     return { questionId };
@@ -151,11 +207,14 @@ function addOrUpdateQuestion(db, formId, questionId, payload) {
   const id = makeId();
   const insertQuestionWithAnswer = db.prepare(`
     INSERT INTO universal_form_questions
-      (question_id, form_id, position, label, answer_type, required, options_json, correct_option)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (question_id, form_id, position, label, answer_type, required, options_json, correct_option,
+       description_text, divider_after_title, divider_after_description, divider_after_options)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   insertQuestionWithAnswer.run(id, formId, count, validated.question.label, validated.question.answerType,
-    Number(Boolean(payload.required)), JSON.stringify(validated.question.options), correctOption);
+    Number(Boolean(payload.required)), JSON.stringify(validated.question.options), correctOption,
+    validated.question.description ?? '', Number(validated.question.dividerAfterTitle),
+    Number(validated.question.dividerAfterDescription), Number(validated.question.dividerAfterOptions));
   db.prepare('UPDATE universal_forms SET updated_at = ? WHERE form_id = ?').run(now, formId);
   return { questionId: id };
 }
@@ -224,6 +283,17 @@ function setFormEnabled(db, formId, enabled) {
   }
   if (enabled && form.workflow_type === 'ticket' && !form.destination_channel_id) {
     return { error: 'Ticket forms need a review channel before they can be enabled.' };
+  }
+  if (enabled && form.workflow_type === 'testing') {
+    if (!form.destination_channel_id) return { error: 'Testing forms need a private review channel before they can be enabled.' };
+    if (!questions.length || questions.some((question) =>
+      question.answer_type !== 'choice'
+      || !question.required
+      || !Number.isSafeInteger(question.correct_option)
+      || question.correct_option < 0
+      || question.correct_option >= question.options.length)) {
+      return { error: 'Testing forms need at least one required multiple-choice question with a valid answer key.' };
+    }
   }
   const changed = db.prepare(`
     UPDATE universal_forms SET enabled = ?, updated_at = ? WHERE form_id = ? AND deleted_at IS NULL
@@ -323,7 +393,7 @@ function formDashboardPayload(db, guildId) {
     GROUP BY f.form_id ORDER BY f.updated_at DESC LIMIT 25
   `).all(guildId);
   const description = forms.length
-    ? forms.map((form) => `${form.enabled ? '🟢' : '⚪'} **${form.name}** • ${form.question_count} questions • ${form.submission_count} submissions`).join('\n')
+    ? forms.map((form) => `${form.enabled ? '🟢' : '⚪'} **${form.name}** • ID \`${form.form_id}\` • ${form.question_count} questions • ${form.submission_count} submissions`).join('\n')
     : 'No universal forms yet. Create a form to define reusable questions and connect it to a Discord button.';
   const components = [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('mgmt:uf:create').setLabel('Create Form').setEmoji('➕').setStyle(ButtonStyle.Success),
@@ -359,20 +429,60 @@ function formDetailsPayload(db, formId, notice = '') {
       ? 'Official Driver License Test Center • requires a private review channel, 2 required short-answer identity questions, and exactly 10 required scored multiple-choice questions.'
       : form.workflow_type === 'role_grant'
         ? `Review & Grant Role • reviewers approve submissions and grant ${form.grant_role_id ? `<@&${form.grant_role_id}>` : 'a configured role'}${form.grant_certification_type ? `; also verifies ${form.grant_certification_type === 'atsv' ? 'ATSV' : 'Driver Certification'}` : ''}; requires a private review channel.`
-        : form.workflow_type === 'ticket'
-          ? 'Custom ticket form • submissions are tracked with review status and history; requires a private review channel.'
-          : 'Regular form • add at least one question before enabling.';
+        : form.workflow_type === 'testing'
+          ? 'Testing • guided pass/fail multiple-choice quiz; configure a review channel, score, and questions.'
+          : form.workflow_type === 'ticket'
+            ? 'Custom ticket form • submissions are tracked with review status and history; requires a private review channel.'
+            : 'Regular form • add at least one question before enabling.';
+  const questionTypeGuide = form.workflow_type === 'testing'
+    ? [
+      '**Testing editor**',
+      'Use **Add Testing Question**. Each question uses one title, one description, four labeled answers, one correct answer, and optional dividers.',
+      'Use **Easy Testing Setup** for the passing score, result channel, reviewer roles, pass role, and confirmation.',
+    ].join('\n')
+    : form.workflow_type === 'role_grant'
+      ? '**Role-Grant editor**\nUse **Add Question** for applicant questions, then **Set Role to Grant** for approval settings.'
+      : [
+    '**Question types**',
+    '• `short` — short text',
+    '• `long` — paragraph text',
+    '• `number` — numeric answer',
+    '• `choice` — radio or A/B/C/D reply panel',
+    '• `dropdown` — Discord dropdown',
+    '• `yes_no` — Yes / No',
+    '',
+    '**A/B/C/D settings line**',
+    '`settings:change=yes,multiple=no,description=Choose an answer,title_divider=yes,description_divider=yes,options_divider=yes`',
+    '`A|Option A|✅|success`',
+    '`B|Option B|❌|danger`',
+    '`C|Option C||secondary`',
+    '`D|Option D||primary`',
+  ].join('\n');
   const embed = makeEmbed(config.EMBED_COLORS.info, `📝 ${form.name}`,
-    `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Workflow:** ${workflowGuidance}\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}`);
+    `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Form ID:** \`${form.form_id}\`\n**Workflow:** ${workflowGuidance}\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}\n\n${questionTypeGuide}`);
   const buttons = [
-    new ButtonBuilder().setCustomId(`mgmt:uf:add:${formId}`).setLabel('Add Question').setEmoji('➕').setStyle(ButtonStyle.Success),
+    form.workflow_type === 'testing'
+      ? new ButtonBuilder().setCustomId(`mgmt:uf:testing_add:${formId}`).setLabel('Add Testing Question').setEmoji('➕').setStyle(ButtonStyle.Success)
+      : new ButtonBuilder().setCustomId(`mgmt:uf:add:${formId}`).setLabel('Add Question').setEmoji('➕').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`mgmt:uf:configure:${formId}`).setLabel('Form Settings').setEmoji('⚙️').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`mgmt:uf:link:${formId}`).setLabel('Link Button').setEmoji('🔗').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`mgmt:uf:toggle:${formId}`).setLabel(form.enabled ? 'Disable Form' : 'Enable Form').setStyle(form.enabled ? ButtonStyle.Secondary : ButtonStyle.Success),
+    form.enabled
+      ? new ButtonBuilder().setCustomId(`mgmt:uf:disable:${formId}`).setLabel('Disable Form').setStyle(ButtonStyle.Secondary)
+      : new ButtonBuilder().setCustomId(`mgmt:uf:enable:${formId}`).setLabel('Enable Form').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`mgmt:uf:preview:${formId}`).setLabel('Preview').setStyle(ButtonStyle.Secondary),
   ];
   const components = [
     new ActionRowBuilder().addComponents(buttons),
+    ...(form.workflow_type === 'testing'
+      ? [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`mgmt:uf:testing:${formId}`).setLabel('Easy Testing Setup').setEmoji('🧪').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`mgmt:uf:testing_add:${formId}`).setLabel('Add Testing Question').setEmoji('➕').setStyle(ButtonStyle.Success),
+      )]
+      : form.workflow_type !== 'role_grant'
+        ? [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`mgmt:uf:abcd:${formId}:new`).setLabel('Easy A/B/C/D Panel').setEmoji('🔘').setStyle(ButtonStyle.Primary),
+        )]
+        : []),
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`mgmt:uf:duplicate:${formId}`).setLabel('Duplicate').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`mgmt:uf:submissions:${formId}`).setLabel('Recent Submissions').setEmoji('📨').setStyle(ButtonStyle.Secondary),
@@ -408,6 +518,25 @@ function knownFormButtonOptions(db, guildId) {
   const builtInButtons = [
     ['gv:vehicle:register', 'Vehicle: Register Vehicle'],
     ['gv:vehicle:mine', 'Vehicle: My Registered Vehicles'],
+    ['gv:economy:wallet', 'Economy: Open Wallet'],
+    ['gv:economy:bank', 'Economy: Open Bank'],
+    ['gv:economy:work', 'Economy: Start Work'],
+    ['gv:economy:shop', 'Economy: Open Shop'],
+    ['gv:economy:games', 'Economy: Open Games'],
+    ['gv:economy:leaderboard', 'Economy: View Leaderboard'],
+    ['gv:economy:transactions', 'Economy: Transaction History'],
+    ['gv:townjobs:role:<job-id>', 'Town Jobs: Replace <job-id> with a configured role job ID'],
+    ['gv:police:create_ticket', 'Police: Write Citation'],
+    ['gv:police:tickets', 'Police: Open Tickets'],
+    ['gv:police:vehicle', 'Police: Vehicle Lookup'],
+    ['gv:police:license', 'Police: Verify Driver Certification'],
+    ['gv:center:checkin', 'Staff Center: Check In'],
+    ['gv:center:checkout', 'Staff Center: Check Out'],
+    ['gv:center:stats', 'Staff Center: My Stats'],
+    ['gv:center:leaderboard', 'Staff Center: Leaderboard'],
+    ['gv:center:weekly', 'Staff Center: Weekly Goal'],
+    ['gv:center:streak', 'Staff Center: Streak'],
+    ['gv:ann:open', 'Announcements: Open Manager'],
   ];
   for (const [componentId, label] of builtInButtons) {
     options.set(componentId, label);
@@ -515,6 +644,7 @@ function formTypePickerPayload() {
         { label: 'Regular Form', value: 'standard', description: 'Collect responses for the configured team.' },
         { label: 'Review & Grant Role', value: 'role_grant', description: 'Review submissions and grant a role when approved.' },
         { label: 'Ticket Form', value: 'ticket', description: 'Create trackable, reviewable tickets with custom questions.' },
+        { label: 'Testing', value: 'testing', description: 'Easy pass/fail quiz with guided answer setup.' },
       ))],
   };
 }
@@ -565,7 +695,7 @@ function questionModal(formId, question) {
     .setStyle(TextInputStyle.Short)
     .setMaxLength(20)
     .setRequired(true)
-    .setPlaceholder('short, long, number, choice, dropdown, or yes_no')
+    .setPlaceholder('short, long, number, choice, dropdown, yes_no, or abcd')
     .setValue(question?.answer_type ?? 'short');
   const requiredInput = new TextInputBuilder().setCustomId('required')
     .setLabel('Required or optional')
@@ -575,7 +705,8 @@ function questionModal(formId, question) {
     .setPlaceholder('required or optional')
     .setValue(question ? (question.required ? 'required' : 'optional') : 'required');
   const optionsInput = new TextInputBuilder().setCustomId('options').setLabel('Choice options (one per line)')
-    .setStyle(TextInputStyle.Paragraph).setMaxLength(2000).setRequired(false);
+    .setStyle(TextInputStyle.Paragraph).setMaxLength(2000).setRequired(false)
+    .setPlaceholder('A/B/C/D: settings:change=yes,multiple=no');
   if (question?.options?.length) optionsInput.setValue(question.options.join('\n'));
   const correctOptionInput = new TextInputBuilder().setCustomId('correct')
     .setLabel('Correct option # (assessment only)')
@@ -594,12 +725,96 @@ function questionModal(formId, question) {
     );
 }
 
+function testingSetupModal(form) {
+  return new ModalBuilder()
+    .setCustomId(`mgmt:uf:modal:testing:${form.form_id}`)
+    .setTitle('Easy Testing Setup')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('passing')
+        .setLabel('Passing score (1–25)').setStyle(TextInputStyle.Short).setMaxLength(2)
+        .setRequired(true).setValue(String(form.passing_score ?? 7))),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('channel')
+        .setLabel('Result/review channel ID').setStyle(TextInputStyle.Short).setMaxLength(20)
+        .setRequired(true).setValue(form.destination_channel_id ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('roles')
+        .setLabel('Reviewer role IDs (comma-separated)').setStyle(TextInputStyle.Paragraph)
+        .setMaxLength(1000).setRequired(false).setValue(JSON.parse(form.review_role_ids_json).join(', '))),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('pass-role')
+        .setLabel('Role granted when passed (ID, optional)').setStyle(TextInputStyle.Short).setMaxLength(20)
+        .setRequired(false).setValue(form.grant_role_id ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('confirmation')
+        .setLabel('Submission confirmation').setStyle(TextInputStyle.Paragraph).setMaxLength(1000)
+        .setRequired(false).setValue(form.confirmation_message ?? '')),
+    );
+}
+
+function testingQuestionModal(formId, question = null) {
+  const options = Array.isArray(question?.options) ? question.options : [];
+  const value = (index) => options[index]?.label ?? '';
+  const emoji = (index) => options[index]?.emoji ?? '';
+  const style = (index) => options[index]?.style ?? ['primary', 'secondary', 'success', 'danger'][index];
+  const correct = Number.isSafeInteger(question?.correct_option) ? String(question.correct_option + 1) : '1';
+  return new ModalBuilder()
+    .setCustomId(`mgmt:uf:modal:testing_question:${formId}:${question?.question_id ?? 'new'}`)
+    .setTitle(question ? 'Edit Testing Question' : 'Add Testing Question')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Question title')
+        .setStyle(TextInputStyle.Short).setMaxLength(45).setRequired(true).setValue(question?.label ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Description')
+        .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false).setValue(question?.description_text ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('answers').setLabel('A|label|emoji|color / B|... / C / D')
+        .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(true)
+        .setValue(['A', 'B', 'C', 'D'].map((letter, index) =>
+          `${letter}|${value(index)}|${emoji(index)}|${style(index)}`).join('\n'))
+        .setPlaceholder('A|First answer|✅|success\nB|Second answer||danger')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('correct').setLabel('Correct answer')
+        .setStyle(TextInputStyle.Short).setMaxLength(1).setRequired(true).setValue(correct)
+        .setPlaceholder('Enter 1, 2, 3, or 4')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('dividers').setLabel('Dividers: yes/no after title and description')
+        .setStyle(TextInputStyle.Short).setMaxLength(30).setRequired(true).setValue(
+          `${question?.divider_after_title ? 'yes' : 'no'},${question?.divider_after_description ? 'yes' : 'no'}`)),
+    );
+}
+
+function abcdQuestionModal(formId, question = null) {
+  const options = Array.isArray(question?.options) ? question.options : [];
+  const buttonLines = ['A', 'B', 'C', 'D'].map((letter, index) => {
+    const option = options[index];
+    return `${letter}|${option?.label || letter}|${option?.emoji || ''}|${option?.style || 'primary'}`;
+  }).join('\n');
+  const settings = [
+    `multiple=${options[0]?.allowMultiple ? 'yes' : 'no'}`,
+    `change=${options[0]?.allowChange === false ? 'no' : 'yes'}`,
+    `title_divider=${question?.divider_after_title || options[0]?.dividerAfterTitle ? 'yes' : 'no'}`,
+    `description_divider=${question?.divider_after_description || options[0]?.dividerAfterDescription ? 'yes' : 'no'}`,
+    `options_divider=${question?.divider_after_options || options[0]?.dividerAfterOptions ? 'yes' : 'no'}`,
+  ].join(',');
+  return new ModalBuilder()
+    .setCustomId(`mgmt:uf:modal:abcd:${formId}:${question?.question_id ?? 'new'}`)
+    .setTitle('Easy A/B/C/D Reply Panel')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Question title')
+        .setStyle(TextInputStyle.Short).setMaxLength(45).setRequired(true).setValue(question?.label ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Description')
+        .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false).setValue(question?.description_text ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('settings').setLabel('multiple/change/dividers (yes or no)')
+        .setStyle(TextInputStyle.Paragraph).setMaxLength(300).setRequired(true).setValue(settings)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('required').setLabel('Required')
+        .setStyle(TextInputStyle.Short).setMaxLength(8).setRequired(true).setValue(question ? (question.required ? 'yes' : 'no') : 'yes')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons').setLabel('A|label|emoji|style (4 lines)')
+        .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(true).setValue(buttonLines)),
+    );
+}
+
 function normalizeAnswerType(value) {
   const normalized = String(value ?? '').trim().toLowerCase().replace(/[\s/-]+/g, '_');
   const aliases = {
     short_text: 'short',
     long_text: 'long',
     multiple_choice: 'choice',
+    button_choice: 'choice',
+    abcd: 'choice',
+    choice_buttons: 'choice',
     yes_no: 'yes_no',
   };
   const answerType = aliases[normalized] ?? normalized;
@@ -715,8 +930,96 @@ async function handleLinkedFormButton(interaction, ctx) {
     SELECT f.* FROM universal_form_button_links l JOIN universal_forms f ON f.form_id = l.form_id
     WHERE l.guild_id = ? AND l.component_id = ? AND f.guild_id = ? AND f.enabled = 1 AND f.deleted_at IS NULL
   `).get(interaction.guildId, interaction.customId, interaction.guildId);
-  if (!link) return null;
-  return openUniversalFormById(interaction, ctx, link.form_id);
+  if (link) return openUniversalFormById(interaction, ctx, link.form_id);
+  const direct = interaction.customId.match(/^gv:form:open:([a-f0-9]{32})$/);
+  if (direct) return openUniversalFormById(interaction, ctx, direct[1]);
+  return null;
+}
+
+function buttonChoicePagePayload(form, questions, draft, preferredQuestionId = null) {
+  const pageSize = formPageSize(form);
+  const start = draft.page * pageSize;
+  const pageQuestions = questions.slice(start, start + pageSize);
+  const answers = JSON.parse(draft.answers_json ?? '[]');
+  const preferred = preferredQuestionId
+    ? pageQuestions.find((item) => item.question_id === preferredQuestionId)
+    : null;
+  const question = preferred ?? pageQuestions.find((item) => item.answer_type === 'choice'
+    && Array.isArray(item.options)
+    && item.options.some((option) => option?.buttonChoice)
+    && !answers.some((answer) => answer.question_id === item.question_id));
+  if (!question) return null;
+  const current = answers.find((answer) => answer.question_id === question.question_id);
+  const selected = current ? String(current.value).split('\n').filter(Boolean) : [];
+  const description = question.description_text || question.options.find((option) => option.description)?.description || form.description || 'Choose one of the available answers.';
+  const titleDivider = question.divider_after_title || question.options.some((option) => option.dividerAfterTitle);
+  const descriptionDivider = question.divider_after_description || question.options.some((option) => option.dividerAfterDescription);
+  const optionsDivider = question.divider_after_options || question.options.some((option) => option.dividerAfterOptions);
+  const embed = makeEmbed(
+    config.EMBED_COLORS.info,
+    `## ${String(question.label).replace(/^#{1,6}\s*/, '')}`,
+    `${titleDivider ? '━━━━━━━━━━━━━━━━━━━━━━━━━━\n' : ''}${description}${descriptionDivider ? '\n━━━━━━━━━━━━━━━━━━━━━━━━━━' : ''}`,
+  );
+  if (optionsDivider) embed.addFields({ name: 'Divider', value: '━━━━━━━━━━━━━━━━━━━━━━━━━━', inline: false });
+  if (selected.length) embed.addFields({ name: 'Your selection', value: selected.join('\n'), inline: false });
+  const styleMap = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger };
+  const answerButtons = question.options.map((option, index) => {
+    const button = new ButtonBuilder()
+      .setCustomId(`gv:form:abcd:${draft.draft_id}:${draft.page}:${question.question_id}:${index}`)
+      .setLabel(option.label)
+      .setStyle(styleMap[option.style] ?? ButtonStyle.Primary);
+    if (option.emoji) {
+      try { button.setEmoji(option.emoji); } catch {}
+    }
+    return button;
+  });
+  const components = [];
+  for (let offset = 0; offset < answerButtons.length; offset += 4) {
+    components.push(new ActionRowBuilder().addComponents(answerButtons.slice(offset, offset + 4)));
+  }
+  components.push(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`gv:form:abcd_continue:${draft.draft_id}:${draft.page}:${question.question_id}`)
+      .setLabel(draft.page + pageSize < questions.length ? 'Continue' : 'Submit')
+      .setStyle(ButtonStyle.Success),
+  ));
+  return { embeds: [embed], components, ephemeral: true };
+}
+
+function testingQuestionPanel(form, questions, draft) {
+  const answers = JSON.parse(draft.answers_json ?? '[]');
+  const questionIndex = questions.findIndex((question) =>
+    !answers.some((answer) => answer.question_id === question.question_id));
+  if (questionIndex < 0) return null;
+  const question = questions[questionIndex];
+  const normalizedOptions = question.options.map((option) =>
+    typeof option === 'string'
+      ? { label: option, emoji: '', style: 'primary', buttonChoice: true }
+      : { ...option, buttonChoice: true });
+  const styleMap = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger };
+  const parts = [];
+  if (question.divider_after_title) parts.push('━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  if (question.description_text) parts.push(question.description_text);
+  if (question.divider_after_description) parts.push('━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  const embed = makeEmbed(
+    config.EMBED_COLORS.info,
+    `## ${String(question.label).replace(/^#{1,6}\s*/, '')}`,
+    `${parts.join('\n') || 'Choose one answer.'}\n\n**Question ${questionIndex + 1} of ${questions.length}**`,
+  );
+  const buttons = normalizedOptions.map((option, index) => {
+    const button = new ButtonBuilder()
+      .setCustomId(`gv:form:testing:${draft.draft_id}:${question.question_id}:${index}`)
+      .setLabel(option.label)
+      .setStyle(styleMap[option.style] ?? ButtonStyle.Primary);
+    if (option.emoji) {
+      try { button.setEmoji(option.emoji); } catch {}
+    }
+    return button;
+  });
+  const components = [];
+  for (let offset = 0; offset < buttons.length; offset += 4) {
+    components.push(new ActionRowBuilder().addComponents(buttons.slice(offset, offset + 4)));
+  }
+  return { embeds: [embed], components, ephemeral: true };
 }
 
 async function openUniversalFormById(interaction, ctx, formId) {
@@ -755,7 +1058,204 @@ async function openUniversalFormById(interaction, ctx, formId) {
     }
   }
   const draft = startFormDraft(ctx.db, link, interaction.user.id);
+  if (link.workflow_type === 'testing') {
+    const testingPayload = testingQuestionPanel(link, draft.questions, draft);
+    if (testingPayload) return interaction.reply(testingPayload);
+  }
+  const buttonChoicePayload = buttonChoicePagePayload(link, draft.questions, draft);
+  if (buttonChoicePayload) {
+    return interaction.reply(buttonChoicePayload);
+  }
   return interaction.showModal(answerPageModal(link, draft.questions, draft));
+}
+
+async function handleTestingAnswer(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:form:testing:([a-f0-9]{32}):([a-f0-9]{32}):(\d)$/);
+  if (!match) return null;
+  const [, draftId, questionId, rawOption] = match;
+  const draft = ctx.db.prepare('SELECT * FROM universal_form_drafts WHERE draft_id = ? AND user_id = ?').get(draftId, interaction.user.id);
+  if (!draft) return interaction.reply({ content: 'This testing session expired or belongs to another member.', ephemeral: true });
+  const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND workflow_type = ? AND enabled = 1 AND deleted_at IS NULL').get(draft.form_id, 'testing');
+  if (!form) return interaction.reply({ content: 'This test is no longer available.', ephemeral: true });
+  const questions = JSON.parse(draft.questions_json);
+  const question = questions.find((item) => item.question_id === questionId);
+  const optionIndex = Number(rawOption);
+  if (!question || !Number.isInteger(optionIndex) || !question.options[optionIndex]) {
+    return interaction.reply({ content: 'That answer option is no longer available.', ephemeral: true });
+  }
+  const answers = JSON.parse(draft.answers_json ?? '[]');
+  if (answers.some((answer) => answer.question_id === questionId)) {
+    return interaction.reply({ content: 'This question was already answered. The test will continue with the next question.', ephemeral: true });
+  }
+  answers.push({ question_id: questionId, label: question.label, value: String(question.options[optionIndex]?.label ?? '') });
+  ctx.db.prepare('UPDATE universal_form_drafts SET answers_json = ? WHERE draft_id = ? AND user_id = ?')
+    .run(JSON.stringify(answers), draftId, interaction.user.id);
+  const draftWithAnswers = { ...draft, answers_json: JSON.stringify(answers) };
+  const nextPanel = testingQuestionPanel(form, questions, draftWithAnswers);
+  if (nextPanel) return interaction.update(nextPanel);
+
+  const scoredQuestions = questions.filter((question) => Number.isSafeInteger(question.correct_option));
+  let score = 0;
+  const answerMap = new Map(answers.map((answer) => [answer.question_id, answer.value]));
+  for (const question of scoredQuestions) {
+    const correct = question.options[question.correct_option];
+    if (answerMap.get(question.question_id) === (typeof correct === 'string' ? correct : correct?.label)) score += 1;
+  }
+  const passed = score >= form.passing_score;
+  const submissionId = makeId();
+  const now = new Date().toISOString();
+  ctx.db.transaction(() => {
+    ctx.db.prepare(`
+      INSERT INTO universal_form_submissions
+        (submission_id, draft_id, form_id, guild_id, user_id, answers_json, status, result_score, result_status,
+         destination_channel_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
+    `).run(submissionId, draftId, form.form_id, draft.guild_id, draft.user_id, JSON.stringify(answers),
+      score, passed ? 'passed' : 'failed', form.destination_channel_id, now, now);
+    ctx.db.prepare(`
+      INSERT INTO universal_form_submission_history
+        (submission_id, actor_id, action, details_json, created_at)
+      VALUES (?, ?, ?, '{}', ?)
+    `).run(submissionId, draft.user_id, passed ? 'passed' : 'failed', now);
+    ctx.db.prepare('DELETE FROM universal_form_drafts WHERE draft_id = ?').run(draftId);
+  })();
+  if (passed && form.grant_role_id) {
+    try {
+      const role = await interaction.guild.roles.fetch(form.grant_role_id);
+      const member = await interaction.guild.members.fetch(draft.user_id);
+      const botMember = interaction.guild.members.me ?? await interaction.guild.members.fetchMe();
+      if (role && member && botMember?.permissions?.has(PermissionFlagsBits.ManageRoles)
+        && botMember.roles.highest.comparePositionTo(role) > 0) {
+        await member.roles.add(role, `Passed Testing form ${form.form_id}`);
+      }
+    } catch (error) {
+      console.error(`Could not grant Testing pass role ${form.grant_role_id}:`, error.message);
+    }
+  }
+  if (form.destination_channel_id) {
+    try {
+      const channel = await interaction.client.channels.fetch(form.destination_channel_id);
+      if (channel?.isTextBased() && channel.send) {
+        await channel.send({
+          embeds: [makeEmbed(passed ? config.EMBED_COLORS.active : config.EMBED_COLORS.error,
+            `🧪 ${form.name} • ${passed ? 'PASSED' : 'FAILED'}`,
+            `**Member:** <@${draft.user_id}>\n**Score:** ${score}/${questions.length}\n**Passing score:** ${form.passing_score}\n**Submission:** \`${submissionId.slice(0, 8)}\``)],
+          allowedMentions: { parse: [] },
+        });
+      }
+    } catch (error) {
+      console.error(`Could not post Testing result ${submissionId}:`, error.message);
+    }
+  }
+  return interaction.update({
+    content: passed
+      ? `Testing complete: **PASSED** (${score}/${questions.length}).${form.grant_role_id ? ' Your pass role was granted.' : ''}`
+      : `Testing complete: **FAILED** (${score}/${questions.length}). Required passing score: ${form.passing_score}.`,
+    embeds: [],
+    components: [],
+  });
+}
+
+async function handleButtonChoiceAnswer(interaction, ctx) {
+  const answerMatch = interaction.customId.match(/^gv:form:abcd:([a-f0-9]{32}):(\d+):([a-f0-9]{32}):(\d)$/);
+  if (answerMatch) {
+    const [, draftId, rawPage, questionId, rawOption] = answerMatch;
+    const draft = ctx.db.prepare('SELECT * FROM universal_form_drafts WHERE draft_id = ? AND user_id = ?').get(draftId, interaction.user.id);
+    if (!draft) return interaction.reply({ content: 'This form session expired. Start the form again.', ephemeral: true });
+    const questions = JSON.parse(draft.questions_json);
+    const question = questions.find((item) => item.question_id === questionId);
+    const option = question?.options?.[Number(rawOption)];
+    if (!option?.buttonChoice) return interaction.reply({ content: 'That answer option is no longer available.', ephemeral: true });
+    const answers = JSON.parse(draft.answers_json);
+    const existingIndex = answers.findIndex((answer) => answer.question_id === questionId);
+    if (option.allowMultiple) {
+      const existing = existingIndex >= 0 ? String(answers[existingIndex].value).split('\n').filter(Boolean) : [];
+      const updated = existing.includes(option.label)
+        ? existing.filter((label) => label !== option.label)
+        : [...existing, option.label];
+      const answer = { question_id: questionId, label: question.label, value: updated.join('\n') };
+      if (existingIndex >= 0) answers[existingIndex] = answer;
+      else answers.push(answer);
+    } else if (existingIndex >= 0) {
+      answers[existingIndex] = { question_id: questionId, label: question.label, value: option.label };
+    } else {
+      answers.push({ question_id: questionId, label: question.label, value: option.label });
+    }
+    ctx.db.prepare('UPDATE universal_form_drafts SET answers_json = ? WHERE draft_id = ? AND user_id = ?')
+      .run(JSON.stringify(answers), draftId, interaction.user.id);
+    const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND enabled = 1 AND deleted_at IS NULL').get(draft.form_id);
+    const payload = buttonChoicePagePayload(
+      form,
+      questions,
+      { ...draft, page: Number(rawPage), answers_json: JSON.stringify(answers) },
+      option.allowMultiple ? questionId : null,
+    );
+    return payload ? interaction.update(payload) : interaction.reply({ content: 'That form page is no longer available.', ephemeral: true });
+  }
+  const continueMatch = interaction.customId.match(/^gv:form:abcd_continue:([a-f0-9]{32}):(\d+):([a-f0-9]{32})$/);
+  if (continueMatch) {
+    const [, draftId, rawPage, questionId] = continueMatch;
+    const draft = ctx.db.prepare('SELECT * FROM universal_form_drafts WHERE draft_id = ? AND user_id = ?').get(draftId, interaction.user.id);
+    if (!draft) return interaction.reply({ content: 'This form session expired. Start the form again.', ephemeral: true });
+    const questions = JSON.parse(draft.questions_json);
+    const question = questions.find((item) => item.question_id === questionId);
+    const answers = JSON.parse(draft.answers_json);
+    const selected = answers.find((answer) => answer.question_id === questionId)?.value;
+    if (question?.required && !selected) {
+      return interaction.reply({ content: `Choose an answer for **${question.label}**.`, ephemeral: true });
+    }
+    const page = Number(rawPage);
+    const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ?').get(draft.form_id);
+    const pageSize = formPageSize(form);
+    const samePageRemaining = questions
+      .slice(page * pageSize, (page + 1) * pageSize)
+      .some((item) => item.answer_type === 'choice'
+        && item.options?.some((option) => option?.buttonChoice)
+        && !answers.some((answer) => answer.question_id === item.question_id));
+    if (samePageRemaining) {
+      const payload = buttonChoicePagePayload(form, questions, { ...draft, page, answers_json: JSON.stringify(answers) });
+      if (payload) return interaction.update(payload);
+    }
+    const nextPage = page + formPageSize(ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ?').get(draft.form_id));
+    if (nextPage < questions.length) {
+      ctx.db.prepare('UPDATE universal_form_drafts SET page = ? WHERE draft_id = ? AND user_id = ?')
+        .run(nextPage, draftId, interaction.user.id);
+      const payload = buttonChoicePagePayload(form, questions, { ...draft, page: nextPage, answers_json: JSON.stringify(answers) });
+      if (payload) return interaction.update(payload);
+      return interaction.showModal(answerPageModal(form, questions, { draft_id: draftId, page: nextPage }));
+    }
+    const submissionId = makeId();
+    const now = new Date().toISOString();
+    ctx.db.transaction(() => {
+      ctx.db.prepare(`
+        INSERT INTO universal_form_submissions
+          (submission_id, draft_id, form_id, guild_id, user_id, answers_json, status,
+           destination_channel_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+      `).run(submissionId, draftId, draft.form_id, draft.guild_id, draft.user_id, JSON.stringify(answers),
+        form.destination_channel_id, now, now);
+      ctx.db.prepare(`
+        INSERT INTO universal_form_submission_history
+          (submission_id, actor_id, action, details_json, created_at)
+        VALUES (?, ?, 'submitted', '{}', ?)
+      `).run(submissionId, draft.user_id, now);
+      ctx.db.prepare('DELETE FROM universal_form_drafts WHERE draft_id = ?').run(draftId);
+    })();
+    if (form.destination_channel_id) {
+      try {
+        const channel = await interaction.client.channels.fetch(form.destination_channel_id);
+        if (channel?.isTextBased() && channel.send) await channel.send(reviewPayload(ctx.db, submissionId, 'pending'));
+      } catch (error) {
+        console.error(`Could not deliver A/B/C/D form submission ${submissionId}:`, error.message);
+      }
+    }
+    return interaction.update({
+      content: form.confirmation_message || 'Your response was submitted successfully.',
+      embeds: [],
+      components: [],
+    });
+  }
+  return null;
 }
 
 async function submitFormPage(interaction, ctx) {
@@ -816,7 +1316,21 @@ async function submitFormPage(interaction, ctx) {
   let resultStatus = null;
   let submissionStatus = 'pending';
   const assessmentType = form.workflow_type;
-  if (assessmentType === 'atsv' || assessmentType === 'driver_license') {
+  if (assessmentType === 'testing') {
+    const scoredQuestions = questions.filter((question) => question.correct_option !== null);
+    if (!scoredQuestions.length || scoredQuestions.some((question) =>
+      question.answer_type !== 'choice'
+      || !Number.isSafeInteger(question.correct_option)
+      || question.correct_option < 0
+      || question.correct_option >= question.options.length)) {
+      console.error(`Testing form ${form.form_id} has invalid answer-key configuration.`);
+      return interaction.reply({ content: 'This testing form is not configured correctly. Please contact staff; no submission was saved.', ephemeral: true });
+    }
+    const answerByQuestion = new Map(answers.map((answer) => [answer.question_id, answer.value]));
+    resultScore = scoredQuestions.reduce((score, question) =>
+      score + (answerByQuestion.get(question.question_id) === question.options[question.correct_option] ? 1 : 0), 0);
+    resultStatus = resultScore >= form.passing_score ? 'passed' : 'failed';
+  } else if (assessmentType === 'atsv' || assessmentType === 'driver_license') {
     const scoredQuestions = questions.filter((question) => question.correct_option !== null);
     if (scoredQuestions.length !== 10 || scoredQuestions.some((question) =>
       question.answer_type !== 'choice'
@@ -866,8 +1380,24 @@ async function submitFormPage(interaction, ctx) {
   });
   saveSubmission();
 
+  if (assessmentType === 'testing') {
+    if (resultStatus === 'passed' && form.grant_role_id) {
+      try {
+        const role = await interaction.guild.roles.fetch(form.grant_role_id);
+        const member = await interaction.guild.members.fetch(draft.user_id);
+        const botMember = interaction.guild.members.me ?? await interaction.guild.members.fetchMe();
+        if (role && member && botMember?.permissions?.has(PermissionFlagsBits.ManageRoles)
+          && botMember.roles.highest.comparePositionTo(role) > 0) {
+          await member.roles.add(role, `Passed Testing form ${form.form_id}`);
+        }
+      } catch (error) {
+        console.error(`Could not grant pass role for Testing form ${form.form_id}:`, error.message);
+      }
+    }
+  }
+
   let delivered = false;
-  const needsReview = ['driver_license', 'atsv', 'standard', 'role_grant', 'ticket'].includes(assessmentType);
+  const needsReview = ['driver_license', 'atsv', 'standard', 'role_grant', 'ticket', 'testing'].includes(assessmentType);
   if (form.destination_channel_id && needsReview) {
     try {
       const channel = await interaction.client.channels.fetch(form.destination_channel_id);
@@ -903,6 +1433,8 @@ async function submitFormPage(interaction, ctx) {
       : ` You scored ${resultScore}/10 and did not meet the ${form.passing_score}/10 passing score. You may retry; staff have been notified to review the result.`;
   } else if (assessmentType === 'driver_license') {
     outcomeNote = ` Your score is ${resultScore}/10 (${form.passing_score}/10 target). Management must review and decide your application.`;
+  } else if (assessmentType === 'testing') {
+    outcomeNote = ` Your score is ${resultScore}/${questions.length} (${resultStatus === 'passed' ? 'passed' : 'did not pass'}).`;
   }
   const deliveryNote = delivered
     ? assessmentType === 'atsv'
@@ -1143,6 +1675,28 @@ async function handleUniversalFormsButton(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (interaction.customId === 'mgmt:uf:dashboard') return interaction.update(formDashboardPayload(ctx.db, interaction.guildId));
   if (interaction.customId === 'mgmt:uf:create') return interaction.reply({ ...formTypePickerPayload(), ephemeral: true });
+  const abcdMatch = interaction.customId.match(/^mgmt:uf:abcd:([a-f0-9]{32}):(new|[a-f0-9]{32})$/);
+  if (abcdMatch) {
+    const [, formId, questionId] = abcdMatch;
+    const question = questionId === 'new'
+      ? null
+      : ctx.db.prepare('SELECT * FROM universal_form_questions WHERE form_id = ? AND question_id = ?').get(formId, questionId);
+    return interaction.showModal(abcdQuestionModal(formId, question ? { ...question, options: JSON.parse(question.options_json) } : null));
+  }
+  const testingMatch = interaction.customId.match(/^mgmt:uf:testing:([a-f0-9]{32})$/);
+  if (testingMatch) {
+    const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND guild_id = ? AND workflow_type = ? AND deleted_at IS NULL')
+      .get(testingMatch[1], interaction.guildId, 'testing');
+    if (!form) return interaction.reply({ content: 'This Testing form is no longer available.', ephemeral: true });
+    return interaction.showModal(testingSetupModal(form));
+  }
+  const testingAddMatch = interaction.customId.match(/^mgmt:uf:testing_add:([a-f0-9]{32})$/);
+  if (testingAddMatch) {
+    const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND guild_id = ? AND workflow_type = ? AND deleted_at IS NULL')
+      .get(testingAddMatch[1], interaction.guildId, 'testing');
+    if (!form) return interaction.reply({ content: 'This Testing form is no longer available.', ephemeral: true });
+    return interaction.showModal(testingQuestionModal(form.form_id));
+  }
   if (interaction.customId === 'mgmt:uf:official:driver_license') {
     const form = ctx.db.prepare(`
       SELECT form_id FROM universal_forms
@@ -1154,7 +1708,7 @@ async function handleUniversalFormsButton(interaction, ctx) {
     }
     return interaction.update(formDetailsPayload(ctx.db, form.form_id, 'Official Driver License Test Center workflow selected. Configure the private review channel, then enable and link this form.'));
   }
-  const match = interaction.customId.match(/^mgmt:uf:(add|configure|grant_role|link|link_manual|toggle|duplicate|archive|submissions|open|preview):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^mgmt:uf:(add|configure|grant_role|link|link_manual|toggle|enable|disable|duplicate|archive|submissions|open|preview):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This form control is not recognized.', ephemeral: true });
   const [, action, formId] = match;
   const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND guild_id = ? AND deleted_at IS NULL')
@@ -1174,6 +1728,15 @@ async function handleUniversalFormsButton(interaction, ctx) {
   if (action === 'toggle') {
     const result = setFormEnabled(ctx.db, formId, !form.enabled);
     return interaction.update(formDetailsPayload(ctx.db, formId, result.error ?? `Form ${result.enabled ? 'enabled' : 'disabled'}.`));
+  }
+  if (action === 'enable' || action === 'disable') {
+    const shouldEnable = action === 'enable';
+    const result = setFormEnabled(ctx.db, formId, shouldEnable);
+    return interaction.update(formDetailsPayload(
+      ctx.db,
+      formId,
+      result.error ?? (shouldEnable ? 'Form enabled and ready for submissions.' : 'Form disabled. Existing submissions are preserved.'),
+    ));
   }
   if (action === 'duplicate') {
     const copyId = duplicateForm(ctx.db, formId, interaction.user.id);
@@ -1197,8 +1760,8 @@ async function handleUniversalFormsSelect(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (interaction.customId === 'mgmt:uf:workflow') {
     const workflowType = interaction.values[0];
-    if (!['standard', 'role_grant', 'ticket'].includes(workflowType)) {
-      return interaction.reply({ content: 'Choose Regular Form, Review & Grant Role, or Ticket Form.', ephemeral: true });
+    if (!['standard', 'role_grant', 'ticket', 'testing'].includes(workflowType)) {
+      return interaction.reply({ content: 'Choose Regular Form, Review & Grant Role, Ticket Form, or Testing.', ephemeral: true });
     }
     return interaction.showModal(formCreateModal(workflowType));
   }
@@ -1226,9 +1789,10 @@ async function handleUniversalFormsSelect(interaction, ctx) {
       .get(questionMatch[1], questionId);
     if (!question) return interaction.reply({ content: 'This question no longer exists.', ephemeral: true });
     const options = JSON.parse(question.options_json);
+    const optionLabels = options.map((option) => typeof option === 'string' ? option : `${option.label}${option.emoji ? ` ${option.emoji}` : ''}`);
     return interaction.update({
       embeds: [makeEmbed(config.EMBED_COLORS.info, `📝 ${question.label}`,
-        `**Type:** ${question.answer_type.replace('_', ' ')}\n**Required:** ${question.required ? 'Yes' : 'No'}\n**Options:** ${options.join(', ') || 'None'}`)],
+        `**Type:** ${question.answer_type.replace('_', ' ')}\n**Required:** ${question.required ? 'Yes' : 'No'}\n**Options:** ${optionLabels.join(', ') || 'None'}`)],
       components: [
         new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId(`mgmt:uf:editq:${questionMatch[1]}:${questionId}`).setLabel('Edit').setStyle(ButtonStyle.Primary),
@@ -1258,7 +1822,112 @@ async function handleUniversalFormsSelect(interaction, ctx) {
 async function handleUniversalFormsModal(interaction, ctx) {
   if (!interaction.customId.startsWith('mgmt:uf:modal:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
-  const createMatch = interaction.customId.match(/^mgmt:uf:modal:create(?::(standard|role_grant|ticket))?$/);
+  const testingMatch = interaction.customId.match(/^mgmt:uf:modal:testing:([a-f0-9]{32})$/);
+  if (testingMatch) {
+    const formId = testingMatch[1];
+    const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND guild_id = ? AND workflow_type = ? AND deleted_at IS NULL')
+      .get(formId, interaction.guildId, 'testing');
+    if (!form) return interaction.reply({ content: 'This Testing form is no longer available.', ephemeral: true });
+    const passing = Number(interaction.fields.getTextInputValue('passing').trim());
+    const channelId = interaction.fields.getTextInputValue('channel').trim();
+    const roleIds = interaction.fields.getTextInputValue('roles').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean);
+    const passRoleId = interaction.fields.getTextInputValue('pass-role').trim();
+    const confirmation = interaction.fields.getTextInputValue('confirmation').trim();
+    if (!Number.isSafeInteger(passing) || passing < 1 || passing > 25) {
+      return interaction.reply({ content: 'Passing score must be a whole number from 1 to 25.', ephemeral: true });
+    }
+    if (!/^\d{17,20}$/.test(channelId)) return interaction.reply({ content: 'Enter a valid review channel ID.', ephemeral: true });
+    if (roleIds.some((roleId) => !/^\d{17,20}$/.test(roleId))) return interaction.reply({ content: 'Every reviewer role must be a valid Discord role ID.', ephemeral: true });
+    if (passRoleId && !/^\d{17,20}$/.test(passRoleId)) return interaction.reply({ content: 'The pass role must be a valid Discord role ID.', ephemeral: true });
+    const save = ctx.db.transaction(() => {
+      const now = new Date().toISOString();
+      ctx.db.prepare(`
+        UPDATE universal_forms SET destination_channel_id = ?, review_role_ids_json = ?, grant_role_id = ?, confirmation_message = ?, passing_score = ?, updated_at = ?
+        WHERE form_id = ? AND guild_id = ? AND workflow_type = 'testing' AND deleted_at IS NULL
+      `).run(channelId, JSON.stringify([...new Set(roleIds)]), passRoleId || null, confirmation, passing, now, formId, interaction.guildId);
+    });
+    save();
+    return interaction.reply({ ...formDetailsPayload(ctx.db, formId, 'Easy Testing setup saved.'), ephemeral: true });
+  }
+  const testingQuestionMatch = interaction.customId.match(/^mgmt:uf:modal:testing_question:([a-f0-9]{32}):(new|[a-f0-9]{32})$/);
+  if (testingQuestionMatch) {
+    const [, formId, questionId] = testingQuestionMatch;
+    const title = interaction.fields.getTextInputValue('title').trim();
+    const description = interaction.fields.getTextInputValue('description').trim();
+    const answersText = interaction.fields.getTextInputValue('answers').trim();
+    const correct = Number(interaction.fields.getTextInputValue('correct').trim());
+    const dividers = interaction.fields.getTextInputValue('dividers').split(',').map((value) => value.trim().toLowerCase());
+    if (!title || title.length > 45) return interaction.reply({ content: 'Enter a question title of 1–45 characters.', ephemeral: true });
+    if (![1, 2, 3, 4].includes(correct)) return interaction.reply({ content: 'Correct answer must be 1, 2, 3, or 4.', ephemeral: true });
+    const lines = answersText.split('\n').map((line) => line.trim()).filter(Boolean);
+    if (lines.length !== 4) return interaction.reply({ content: 'Add exactly four answer lines: A|label|emoji|color.', ephemeral: true });
+    const options = [];
+    const letters = ['A', 'B', 'C', 'D'];
+    for (const [index, line] of lines.entries()) {
+      const [letter, label, emoji = '', style = 'primary'] = line.split('|').map((part) => part.trim());
+      if (!label || label.length > 100 || !['primary', 'secondary', 'success', 'danger'].includes(style.toLowerCase())) {
+        return interaction.reply({ content: `Answer ${letters[index]} needs a label and supported color: primary, secondary, success, or danger.`, ephemeral: true });
+      }
+      options.push({ label, emoji, style: style.toLowerCase(), letter: letter || letters[index], buttonChoice: true, allowChange: true, allowMultiple: false });
+    }
+    const rawOptions = [
+      'settings:change=no,multiple=no',
+      ...options.map((option, index) => `${letters[index]}|${option.label}|${option.emoji}|${option.style}`),
+    ].join('\n');
+    const result = addOrUpdateQuestion(ctx.db, formId, questionId === 'new' ? null : questionId, {
+      label: title,
+      answerType: 'choice',
+      required: true,
+      options: rawOptions,
+      correctOption: correct - 1,
+    });
+    if (result.error) return interaction.reply({ content: result.error, ephemeral: true });
+    const questionRowId = result.questionId;
+    ctx.db.prepare(`
+      UPDATE universal_form_questions SET description_text = ?, divider_after_title = ?, divider_after_description = ?, options_json = ?
+      WHERE form_id = ? AND question_id = ?
+    `).run(description, dividers[0] === 'yes' ? 1 : 0, dividers[1] === 'yes' ? 1 : 0, JSON.stringify(options), formId, questionRowId);
+    return interaction.reply({ ...formDetailsPayload(ctx.db, formId, 'Testing question saved.'), ephemeral: true });
+  }
+
+  const abcdModalMatch = interaction.customId.match(/^mgmt:uf:modal:abcd:([a-f0-9]{32}):(new|[a-f0-9]{32})$/);
+  if (abcdModalMatch) {
+    const [, formId, questionId] = abcdModalMatch;
+    const title = interaction.fields.getTextInputValue('title').trim();
+    const description = interaction.fields.getTextInputValue('description').trim();
+    const settingsText = interaction.fields.getTextInputValue('settings').trim();
+    const requiredText = interaction.fields.getTextInputValue('required').trim().toLowerCase();
+    const buttonLines = interaction.fields.getTextInputValue('buttons').split('\n').map((line) => line.trim()).filter(Boolean);
+    if (!title || title.length > 45) return interaction.reply({ content: 'Enter a question title of 1–45 characters.', ephemeral: true });
+    if (!['yes', 'no'].includes(requiredText)) return interaction.reply({ content: 'Required must be yes or no.', ephemeral: true });
+    if (buttonLines.length !== 4) return interaction.reply({ content: 'Add exactly four lines: A|label|emoji|style.', ephemeral: true });
+    const settings = Object.fromEntries(settingsText.split(',').map((entry) => {
+      const [key, value] = entry.split('=').map((part) => part?.trim());
+      return [key, value?.toLowerCase()];
+    }).filter(([key]) => Boolean(key)));
+    const normalizedSettings = [
+      `change=${settings.change === 'no' ? 'no' : 'yes'}`,
+      `multiple=${settings.multiple === 'yes' ? 'yes' : 'no'}`,
+      `description=${description}`,
+      `title_divider=${settings.title_divider === 'yes' ? 'yes' : 'no'}`,
+      `description_divider=${settings.description_divider === 'yes' ? 'yes' : 'no'}`,
+      `options_divider=${settings.options_divider === 'yes' ? 'yes' : 'no'}`,
+    ].join(',');
+    const options = ['settings:' + normalizedSettings, ...buttonLines.map((line) => {
+      const [letter, label, emoji = '', style = 'primary'] = line.split('|').map((part) => part.trim());
+      return `${letter || 'A'}|${label || letter}|${emoji}|${style}`;
+    })].join('\n');
+    const result = addOrUpdateQuestion(ctx.db, formId, questionId === 'new' ? null : questionId, {
+      label: title,
+      answerType: 'choice',
+      required: requiredText === 'yes',
+      options,
+      correctOption: null,
+    });
+    if (result.error) return interaction.reply({ content: result.error, ephemeral: true });
+    return interaction.reply({ ...formDetailsPayload(ctx.db, formId, 'A/B/C/D reply panel saved.'), ephemeral: true });
+  }
+  const createMatch = interaction.customId.match(/^mgmt:uf:modal:create(?::(standard|role_grant|ticket|testing))?$/);
   if (createMatch) {
     try {
       const formId = createUniversalForm(ctx.db, interaction.guildId, interaction.user.id, {
@@ -1272,9 +1941,11 @@ async function handleUniversalFormsModal(interaction, ctx) {
       return interaction.reply({ ...formDetailsPayload(ctx.db, formId,
         createMatch[1] === 'role_grant'
           ? 'Review & Grant Role form created. Set its approval role and review channel before enabling it.'
-          : createMatch[1] === 'ticket'
-            ? 'Ticket form created. Add questions and choose a review channel before enabling it.'
-            : 'Regular form created. Add questions before enabling or linking it.'), ephemeral: true });
+          : createMatch[1] === 'testing'
+            ? 'Testing form created. Use Easy Testing Setup to add the pass score and questions.'
+            : createMatch[1] === 'ticket'
+              ? 'Ticket form created. Add questions and choose a review channel before enabling it.'
+              : 'Regular form created. Add questions before enabling or linking it.'), ephemeral: true });
     } catch (error) {
       return interaction.reply({ content: error.message, ephemeral: true });
     }
@@ -1343,7 +2014,18 @@ async function handleUniversalFormsButtonAction(interaction, ctx) {
     const [, action, formId, questionId, direction] = questionMatch;
     const question = ctx.db.prepare('SELECT * FROM universal_form_questions WHERE form_id = ? AND question_id = ?').get(formId, questionId);
     if (!question) return interaction.reply({ content: 'This question no longer exists.', ephemeral: true });
-    if (action === 'editq') return interaction.showModal(questionModal(formId, { ...question, options: JSON.parse(question.options_json) }));
+    if (action === 'editq') {
+      const parsedQuestion = { ...question, options: JSON.parse(question.options_json) };
+      const form = ctx.db.prepare('SELECT workflow_type FROM universal_forms WHERE form_id = ?').get(formId);
+      if (form?.workflow_type === 'testing') {
+        return interaction.showModal(testingQuestionModal(formId, parsedQuestion));
+      }
+      return interaction.showModal(
+        parsedQuestion.answer_type === 'choice' && parsedQuestion.options.some((option) => option?.buttonChoice)
+          ? abcdQuestionModal(formId, parsedQuestion)
+          : questionModal(formId, parsedQuestion),
+      );
+    }
     if (action === 'move') {
       const moved = reorderQuestion(ctx.db, formId, questionId, direction);
       return interaction.update(formDetailsPayload(ctx.db, formId, moved ? 'Question order updated.' : 'The question is already at that end of the form.'));
@@ -1373,6 +2055,8 @@ module.exports = {
   handleFormReviewButton,
   handleFormReviewModal,
   handleLinkedFormButton,
+  handleButtonChoiceAnswer,
+  handleTestingAnswer,
   openUniversalFormById,
   handleUniversalFormsButton,
   handleUniversalFormsButtonAction,

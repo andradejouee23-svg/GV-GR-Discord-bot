@@ -135,12 +135,13 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
     `**Payment deadline:** ${variables.deadline}`,
   ].join('\n');
   const parsedColor = Number.parseInt(panel.colorHex.replace(/^#/, ''), 16);
+  const titleContent = /^#{1,3}\s/.test(String(title).trim()) ? String(title).trim() : `## ${title}`;
   const container = new ContainerBuilder()
     .setAccentColor(ticket.status === 'paid'
       ? config.EMBED_COLORS.active
       : Number.isInteger(parsedColor) ? parsedColor : config.EMBED_COLORS.warning);
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-    `## ${title}\n${description || ' '}`,
+    `${titleContent}\n${description || ' '}`,
   ));
   container.addSeparatorComponents(new SeparatorBuilder()
     .setDivider(true)
@@ -365,13 +366,15 @@ function playerTicketPayload(db, userId) {
     ORDER BY created_at DESC LIMIT 10
   `).all(userId);
   const components = [];
-  for (let offset = 0; offset < tickets.length; offset += 5) {
-    components.push(new ActionRowBuilder().addComponents(tickets.slice(offset, offset + 5).map((ticket) => (
-      new ButtonBuilder()
-        .setCustomId(`gv:ticket:pay:${ticket.ticket_id}`)
-        .setLabel(`Pay #${ticket.ticket_id}`)
-        .setStyle(ButtonStyle.Success)
-    ))));
+  for (let offset = 0; offset < tickets.length; offset += 2) {
+    const ticketButtons = [];
+    for (const ticket of tickets.slice(offset, offset + 2)) {
+      ticketButtons.push(
+        new ButtonBuilder().setCustomId(`gv:ticket:pay:${ticket.ticket_id}`).setLabel(`Pay #${ticket.ticket_id}`).setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`gv:ticket:contact:${ticket.ticket_id}`).setLabel(`Contact #${ticket.ticket_id}`).setEmoji('✉️').setStyle(ButtonStyle.Secondary),
+      );
+    }
+    components.push(new ActionRowBuilder().addComponents(ticketButtons));
   }
   return {
     embeds: [ticketListEmbed(tickets, '🎫 Your Outstanding Tickets')],
@@ -381,18 +384,33 @@ function playerTicketPayload(db, userId) {
 }
 
 async function listPlayerTickets(interaction, ctx) {
+  if (getConfigValue(ctx.db, 'TICKET_SYSTEM_ENABLED') === false) {
+    return interaction.reply({ content: 'The ticket system is currently disabled.', ephemeral: true });
+  }
   return interaction.reply(playerTicketPayload(ctx.db, interaction.user.id));
 }
 
 async function listPoliceTickets(interaction, ctx) {
   if (!await ensurePolice(interaction, ctx.db)) return;
+  if (getConfigValue(ctx.db, 'TICKET_SYSTEM_ENABLED') === false) {
+    return interaction.reply({ content: 'The ticket system is disabled by management.', ephemeral: true });
+  }
   const rows = ctx.db.prepare(`
     SELECT ticket_id, user_id, issuer_id, reason, fine_amount, status, created_at, due_at
     FROM tickets WHERE guild_id = ? AND status = 'open'
     ORDER BY created_at DESC LIMIT 20
   `).all(interaction.guild.id);
+  const components = [];
+  for (const ticket of rows.slice(0, 5)) {
+    components.push(new ActionRowBuilder().addComponents([
+      new ButtonBuilder().setCustomId(`gv:police:notify_ticket:${ticket.ticket_id}`).setLabel(`DM #${ticket.ticket_id}`).setEmoji('📩').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`gv:police:notify_ticket_public:${ticket.ticket_id}`).setLabel(`Public #${ticket.ticket_id}`).setEmoji('📢').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`gv:police:ticket_void:${ticket.ticket_id}`).setLabel(`Revoke #${ticket.ticket_id}`).setEmoji('⛔').setStyle(ButtonStyle.Danger),
+    ]));
+  }
   return interaction.reply({
     embeds: [ticketListEmbed(rows, '🎫 Open Citations')],
+    components,
     ephemeral: true,
   });
 }
@@ -525,6 +543,9 @@ async function issueTicketCommand(interaction, ctx) {
 }
 
 async function handleTicketCommand(interaction, ctx) {
+  if (getConfigValue(ctx.db, 'TICKET_SYSTEM_ENABLED') === false) {
+    return interaction.reply({ content: 'The ticket system is currently disabled by management.', ephemeral: true });
+  }
   const action = interaction.options.getSubcommand();
   if (action === 'issue') return issueTicketCommand(interaction, ctx);
   if (action === 'mine') return listPlayerTickets(interaction, ctx);
@@ -593,6 +614,7 @@ async function handlePoliceDashboardCommand(interaction, ctx) {
     return interaction.reply({ content: 'The bot needs View Channel and Send Messages in the Police Dashboard channel.', ephemeral: true });
   }
   const featureOptions = [
+    ['ticket-system', 'TICKET_SYSTEM_ENABLED'],
     ['ticket-deletion', 'POLICE_TICKET_DELETION_ENABLED'],
     ['vehicle-revocation', 'POLICE_VEHICLE_REVOCATION_ENABLED'],
     ['certification-revocation', 'POLICE_CERTIFICATION_REVOCATION_ENABLED'],
@@ -643,12 +665,17 @@ function policeDashboardPayload(db) {
     interpolatePanelText(data.title, variables),
     interpolatePanelText(data.description, variables) || ' ',
   );
-  const buttons = [
-    new ButtonBuilder().setCustomId('gv:police:create_ticket').setLabel('Write Citation').setEmoji('📝').setStyle(ButtonStyle.Danger),
-    new ButtonBuilder().setCustomId('gv:police:tickets').setLabel('Open Tickets').setEmoji('🎫').setStyle(ButtonStyle.Primary),
+  const buttons = [];
+  if (getConfigValue(db, 'TICKET_SYSTEM_ENABLED') !== false) {
+    buttons.push(
+      new ButtonBuilder().setCustomId('gv:police:create_ticket').setLabel('Write Citation').setEmoji('📝').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId('gv:police:tickets').setLabel('Open Tickets').setEmoji('🎫').setStyle(ButtonStyle.Primary),
+    );
+  }
+  buttons.push(
     new ButtonBuilder().setCustomId('gv:police:vehicle').setLabel('Vehicle Lookup').setEmoji('🚘').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('gv:police:license').setLabel('Verify Driver Certification').setEmoji('🪪').setStyle(ButtonStyle.Secondary),
-  ];
+  );
   if (getConfigValue(db, 'POLICE_TICKET_DELETION_ENABLED') !== false) {
     buttons.push(new ButtonBuilder().setCustomId('gv:police:ticket_delete_list').setLabel('Delete Tickets').setEmoji('🗑️').setStyle(ButtonStyle.Danger));
   }
@@ -820,6 +847,69 @@ async function handlePoliceButton(interaction, ctx, routedCustomId = interaction
   if (routedCustomId === 'gv:economy:tickets') return listPlayerTickets(interaction, ctx);
   if (routedCustomId === 'gv:police:tickets') return listPoliceTickets(interaction, ctx);
   if (routedCustomId === 'gv:police:ticket_delete_list') return listDeletablePoliceTickets(interaction, ctx);
+  const notifyMatch = routedCustomId.match(/^gv:police:notify_ticket:(\d+)$/);
+  if (notifyMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    if (getConfigValue(ctx.db, 'TICKET_SYSTEM_ENABLED') === false) {
+      return interaction.reply({ content: 'The ticket system is currently disabled.', ephemeral: true });
+    }
+    const ticketId = Number(notifyMatch[1]);
+    const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ? AND guild_id = ? AND status = ?')
+      .get(ticketId, interaction.guildId, 'open');
+    if (!ticket) return interaction.reply({ content: 'That open ticket no longer exists.', ephemeral: true });
+    try {
+      const user = await interaction.client.users.fetch(ticket.user_id);
+      await user.send({
+        content: `You have an open GV GR citation **#${ticket.ticket_id}** for **${ticket.reason}** totaling **${formatFine(ticket.fine_amount)}**. Please review it in the server ticket system.`,
+        allowedMentions: { parse: [] },
+      });
+      return interaction.reply({ content: `Notification sent to <@${ticket.user_id}> for ticket #${ticket.ticket_id}.`, ephemeral: true });
+    } catch {
+      return interaction.reply({ content: `I could not DM <@${ticket.user_id}>. Their direct messages may be disabled.`, ephemeral: true });
+    }
+  }
+  const publicNotifyMatch = routedCustomId.match(/^gv:police:notify_ticket_public:(\d+)$/);
+  if (publicNotifyMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    const ticketId = Number(publicNotifyMatch[1]);
+    const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ? AND guild_id = ? AND status = ?')
+      .get(ticketId, interaction.guildId, 'open');
+    if (!ticket) return interaction.reply({ content: 'That open ticket no longer exists.', ephemeral: true });
+    const channelId = ticket.public_channel_id || getConfigValue(ctx.db, 'TICKET_CHANNEL_ID');
+    if (!validId(channelId)) return interaction.reply({ content: 'Configure the public citation channel before sending a public ticket notification.', ephemeral: true });
+    try {
+      const channel = await interaction.client.channels.fetch(channelId);
+      if (!channel?.isTextBased() || !channel.send) throw new Error('channel unavailable');
+      await channel.send({
+        content: `## Ticket Reminder\n<@${ticket.user_id}> has an open citation **#${ticket.ticket_id}** for **${formatFine(ticket.fine_amount)}**. Reason: ${ticket.reason}\nUse the Pay Citation or Contact Officer button in the public ticket panel.`,
+        allowedMentions: { users: [ticket.user_id] },
+      });
+      return interaction.reply({ content: `Public notification sent for ticket #${ticket.ticket_id}.`, ephemeral: true });
+    } catch {
+      return interaction.reply({ content: 'I could not send the public ticket notification. Check the public channel and bot permissions.', ephemeral: true });
+    }
+  }
+  const ticketVoidMatch = routedCustomId.match(/^gv:police:ticket_void:(confirm:)?(\d+)$/);
+  if (ticketVoidMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    const ticketId = Number(ticketVoidMatch[2]);
+    const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ? AND guild_id = ? AND status = ?')
+      .get(ticketId, interaction.guildId, 'open');
+    if (!ticket) return interaction.reply({ content: 'That open ticket no longer exists.', ephemeral: true });
+    if (!ticketVoidMatch[1]) {
+      return interaction.reply({
+        content: `Revoke citation #${ticketId} for <@${ticket.user_id}>?`,
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`gv:police:ticket_void:confirm:${ticketId}`).setLabel('Confirm Revoke').setStyle(ButtonStyle.Danger),
+        )],
+        ephemeral: true,
+      });
+    }
+    const reason = 'Revoked from the Police Dashboard';
+    const voided = voidTicket(ctx.db, ticketId, interaction.user.id, reason);
+    await refreshPublicTicketMessage(interaction.client, ctx.db, ticketId);
+    return interaction.reply({ content: voided ? `Citation #${ticketId} was revoked.` : 'That citation could not be revoked.', ephemeral: true });
+  }
   const ticketDeleteMatch = routedCustomId.match(/^gv:police:ticket_delete:(confirm:)?(\d+)$/);
   if (ticketDeleteMatch) {
     if (!await ensurePolice(interaction, ctx.db)) return;
@@ -854,6 +944,47 @@ async function handlePoliceButton(interaction, ctx, routedCustomId = interaction
     if (!await ensurePolice(interaction, ctx.db)) return;
     return interaction.update({ content: 'Ticket deletion cancelled.', embeds: [], components: [] });
   }
+  const licenseApproveMatch = routedCustomId.match(/^gv:police:license_approve:(\d{17,20}):(atsv|driver_license)$/);
+  if (licenseApproveMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    const [, userId, certificationType] = licenseApproveMatch;
+    const now = new Date().toISOString();
+    const submission = ctx.db.prepare(`
+      SELECT s.submission_id FROM universal_form_submissions s
+      JOIN universal_forms f ON f.form_id = s.form_id
+      WHERE s.guild_id = ? AND s.user_id = ? AND f.workflow_type = ?
+      ORDER BY s.created_at DESC LIMIT 1
+    `).get(interaction.guildId, userId, certificationType === 'atsv' ? 'atsv' : 'driver_license');
+    if (!submission) {
+      return interaction.reply({ content: 'There is no existing application submission to approve for this certification.', ephemeral: true });
+    }
+    ctx.db.prepare(`
+      INSERT INTO driver_certifications
+        (guild_id, user_id, certification_type, submission_id, issued_by, issued_at, status)
+      VALUES (?, ?, ?, ?, ?, ?, 'active')
+      ON CONFLICT(guild_id, user_id, certification_type) DO UPDATE SET
+        issued_by = excluded.issued_by, issued_at = excluded.issued_at, status = 'active',
+        revoked_by = NULL, revoked_at = NULL
+    `).run(interaction.guildId, userId, certificationType, submission.submission_id, interaction.user.id, now);
+    ctx.db.prepare(`
+      INSERT INTO staff_audit_logs
+        (action, target_id, actor_id, reason, details_json, created_at)
+      VALUES ('driver_certification_approved', ?, ?, 'Approved through Police Dashboard', ?, ?)
+    `).run(userId, interaction.user.id, JSON.stringify({ certificationType }), now);
+    try {
+      const recipient = await interaction.client.users.fetch(userId);
+      await recipient.send({
+        content: `Your ${certificationType === 'atsv' ? 'ATSV' : 'driver'} certification was approved by GV GR police staff.`,
+        allowedMentions: { parse: [] },
+      });
+    } catch {}
+    const { certificationEmbed } = require('./applications');
+    return interaction.update({
+      content: `<@${userId}> is now approved for ${certificationType === 'atsv' ? 'ATSV' : 'Driver License'} certification.`,
+      embeds: [certificationEmbed(ctx.db, interaction.guildId, userId)],
+      components: [],
+    });
+  }
   const revokeMatch = routedCustomId.match(/^gv:police:vehicle-revoke:(\d+)$/);
   if (revokeMatch) {
     if (!await ensurePolice(interaction, ctx.db)) return;
@@ -870,6 +1001,9 @@ async function handlePoliceButton(interaction, ctx, routedCustomId = interaction
   }
   if (routedCustomId === 'gv:police:create_ticket') {
     if (!await ensurePolice(interaction, ctx.db)) return;
+    if (getConfigValue(ctx.db, 'TICKET_SYSTEM_ENABLED') === false) {
+      return interaction.reply({ content: 'The ticket system is currently disabled by management.', ephemeral: true });
+    }
     return interaction.reply({
       content: 'Select the member receiving the citation. The fine and reason are entered privately in the next step.',
       components: [new ActionRowBuilder().addComponents(new UserSelectMenuBuilder()
@@ -984,9 +1118,22 @@ async function handlePoliceUserSelect(interaction, ctx) {
     return interaction.showModal(citationModal(member.id));
   }
   const { certificationEmbed } = require('./applications');
+  const activeTypes = new Set(ctx.db.prepare(`
+    SELECT certification_type FROM driver_certifications
+    WHERE guild_id = ? AND user_id = ? AND status = 'active'
+  `).all(interaction.guildId, member.id).map((row) => row.certification_type));
+  const approvalButtons = [
+    activeTypes.has('atsv')
+      ? new ButtonBuilder().setCustomId(`gv:police:license_approve:${member.id}:atsv`).setLabel('ATSV Approved').setStyle(ButtonStyle.Success).setDisabled(true)
+      : new ButtonBuilder().setCustomId(`gv:police:license_approve:${member.id}:atsv`).setLabel('Approve ATSV').setStyle(ButtonStyle.Success),
+    activeTypes.has('driver_license')
+      ? new ButtonBuilder().setCustomId(`gv:police:license_approve:${member.id}:driver_license`).setLabel('Driver License Approved').setStyle(ButtonStyle.Success).setDisabled(true)
+      : new ButtonBuilder().setCustomId(`gv:police:license_approve:${member.id}:driver_license`).setLabel('Approve Driver License').setStyle(ButtonStyle.Primary),
+  ];
   return interaction.reply({
     content: `Private certification lookup for <@${member.id}>.`,
     embeds: [certificationEmbed(ctx.db, interaction.guildId, member.id)],
+    components: [new ActionRowBuilder().addComponents(approvalButtons)],
     ephemeral: true,
   });
 }
