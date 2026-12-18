@@ -292,12 +292,18 @@ function editorPreview(draft) {
   const data = draft.data;
   if (draft.panel_key === 'session_quick_start') {
     const color = data.color;
-    const embed = makeEmbed(color, `Preview • 🎙️ ${data.name}`, data.description || ' ')
-      .setFooter({ text: data.footer || 'GV GR • RP Session' });
+    const operations = require('./operations');
+    const embed = makeEmbed(color, `Preview • ${operations.sessionQuickStartTitle(data.name)}`, data.description || ' ')
+      .setFooter({ text: operations.sessionFooterText(data.footer, 0, null) });
     if (data.imageUrl && isHttpsUrl(data.imageUrl)) embed.setImage(data.imageUrl);
     embed.addFields(
-      { name: 'Join button', value: `${data.buttonEmoji} ${data.buttonLabel}\nReward: ${data.rewardAmount ? `$${data.rewardAmount.toLocaleString('en-US')}` : 'Disabled'}`, inline: true },
-      { name: 'Link button', value: data.buttonUrl ? `${data.buttonUrlEmoji} ${data.buttonUrlLabel}\n${data.buttonUrl}` : 'Disabled', inline: true },
+      { name: 'Staff join button', value: `${data.buttonEmoji} ${data.buttonLabel}`, inline: true },
+      { name: 'Game link', value: data.buttonUrl ? `${data.buttonUrlEmoji} ${data.buttonUrlLabel}\n${data.buttonUrl}` : 'Disabled', inline: true },
+      {
+        name: 'Check-in & reward button',
+        value: data.rewardAmount ? `Check in and claim $${data.rewardAmount.toLocaleString('en-US')}` : 'Check in (reward disabled)',
+        inline: true,
+      },
       {
         name: 'Custom actions',
         value: data.extraButtons?.length
@@ -858,7 +864,7 @@ async function handlePanelEditorModal(interaction, ctx) {
       return interaction.reply({ content: 'This Quick Start editor is no longer available.', ephemeral: true });
     }
     if (match[1] === 'session_content') {
-      const name = interaction.fields.getTextInputValue('name').trim();
+      const name = require('./operations').normalizeSessionQuickStartName(interaction.fields.getTextInputValue('name'));
       const description = interaction.fields.getTextInputValue('description').trim();
       const imageUrl = interaction.fields.getTextInputValue('image').trim();
       const color = interaction.fields.getTextInputValue('color').trim();
@@ -895,9 +901,9 @@ async function handlePanelEditorModal(interaction, ctx) {
         interaction.fields.getTextInputValue('actions'),
       );
       if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
-      const fixedButtons = 1 + Number(Boolean(data.buttonUrl)) + Number(Boolean(data.buttonUrl && data.rewardAmount > 0));
+      const fixedButtons = 2 + Number(Boolean(data.buttonUrl));
       if (parsed.buttons.length + fixedButtons > 25) {
-        return interaction.reply({ content: 'Quick Start supports at most 25 buttons in total, including join, link, and reward buttons.', ephemeral: true });
+        return interaction.reply({ content: 'Quick Start supports at most 25 buttons in total, including join, link, and check-in/reward buttons.', ephemeral: true });
       }
       setConfigValue(ctx.db, 'SESSION_QUICK_START_EXTRA_BUTTONS', parsed.buttons.map((button) => ({
         label: button.label,

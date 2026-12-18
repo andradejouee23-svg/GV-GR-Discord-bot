@@ -26,7 +26,8 @@ async function handleButton(interaction, ctx) {
   }
 
   if (interaction.customId.startsWith('gv:session_panel:')
-    || interaction.customId.startsWith('gv:session_extra:')) {
+    || interaction.customId.startsWith('gv:session_extra:')
+    || interaction.customId.startsWith('gv:session_checkin_reward:')) {
     return handleSessionPanelButton(interaction, ctx);
   }
 

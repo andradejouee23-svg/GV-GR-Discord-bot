@@ -977,7 +977,9 @@ async function handlePoliceModal(interaction, ctx) {
   const citationMatch = interaction.customId.match(/^gv:police:create_ticket:(\d{17,20})$/);
   if (citationMatch) {
     if (!await ensurePolice(interaction, ctx.db)) return;
-    await interaction.deferReply({ ephemeral: true });
+    if (!interaction.deferred && !interaction.replied) {
+      await interaction.deferReply({ ephemeral: true });
+    }
     const fineAmount = Number(interaction.fields.getTextInputValue('fine').trim());
     const reason = interaction.fields.getTextInputValue('reason').trim();
     if (!Number.isSafeInteger(fineAmount) || fineAmount < 1 || fineAmount > 1_000_000_000) {

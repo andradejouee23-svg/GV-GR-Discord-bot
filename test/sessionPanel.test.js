@@ -8,7 +8,14 @@ const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
 const { createPanelComponents } = require('../src/commands/clock');
-const { getSessionQuickStartDefaults, handleOperationsCommand, handleSessionPanelModal, makeSessionButtons } = require('../src/commands/operations');
+const {
+  getSessionQuickStartDefaults,
+  handleOperationsCommand,
+  handleSessionPanelModal,
+  makeSessionButtons,
+  normalizeSessionQuickStartName,
+  sessionQuickStartTitle,
+} = require('../src/commands/operations');
 const { setConfigValue } = require('../src/utils/discord');
 
 const sessionChannelId = '1666064708795306156';
@@ -147,7 +154,7 @@ test('staff panel starts and ends a branded RP session announcement through butt
   assert.equal(db.prepare('SELECT status FROM sessions WHERE id = 2').get().status, 'completed');
 });
 
-test('Quick Start keeps its link, privately awards once per session, and updates a manual player count', async (t) => {
+test('Quick Start keeps its link and combines a one-time reward with check-in', async (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-session-reward-'));
   const db = createDatabase(path.join(directory, 'session.sqlite'));
   t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
@@ -219,7 +226,8 @@ test('Quick Start keeps its link, privately awards once per session, and updates
   assert.doesNotMatch(publishedMessage.embeds[0].data.description, /SESSION LIVE|Host|Started|Session\s+#/);
   assert.equal(buttons[1].style, 5);
   assert.equal(buttons[1].url, 'https://example.com/join');
-  assert.equal(buttons[2].custom_id, 'gv:session_reward:1');
+  assert.equal(buttons[2].custom_id, 'gv:session_checkin_reward:1');
+  assert.equal(buttons[2].label, 'Check In & Claim $50');
   assert.equal(db.prepare('SELECT reward_amount FROM sessions WHERE id = 1').get().reward_amount, 50);
 
   let firstClaim;
@@ -228,13 +236,18 @@ test('Quick Start keeps its link, privately awards once per session, and updates
     user: { id: 'player-id', username: 'Player' },
     channelId: sessionChannelId,
     message: publishedMessage,
-    reply: async (payload) => { firstClaim = payload; return payload; },
+    deferReply: async () => {},
+    editReply: async (payload) => { firstClaim = payload; return payload; },
   }, { db, client });
-  assert.equal(firstClaim.ephemeral, true);
+  assert.match(firstClaim.content, /You are checked in!/);
   assert.match(firstClaim.content, /received \*\*\$50 Dollars\*\*/);
+  assert.match(publishedMessage.embeds[0].data.footer.text, /Check-ins: 1/);
+  assert.match(publishedMessage.embeds[0].data.footer.text, /Last check-in:/);
+  assert.match(publishedMessage.embeds[0].data.footer.text, /Sent: <t:\d+:f>/);
   assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('player-id').wallet_balance, 50);
   assert.equal(db.prepare('SELECT lifetime_earnings FROM economy_accounts WHERE user_id = ?').get('player-id').lifetime_earnings, 50);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE user_id = ? AND type = 'session_join_reward'").get('player-id').count, 1);
+  assert.equal(db.prepare('SELECT checkin_count FROM sessions WHERE id = 1').get().checkin_count, 1);
 
   let duplicateClaim;
   await handleButton({
@@ -242,9 +255,10 @@ test('Quick Start keeps its link, privately awards once per session, and updates
     user: { id: 'player-id', username: 'Player' },
     channelId: sessionChannelId,
     message: publishedMessage,
-    reply: async (payload) => { duplicateClaim = payload; return payload; },
+    deferReply: async () => {},
+    editReply: async (payload) => { duplicateClaim = payload; return payload; },
   }, { db, client });
-  assert.match(duplicateClaim.content, /already claimed/i);
+  assert.match(duplicateClaim.content, /already checked in/i);
   assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('player-id').wallet_balance, 50);
 
   let countReply;
@@ -321,8 +335,11 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   assert.equal(linkButton.emoji.name, '🎮');
   assert.equal(linkButton.url, 'https://example.com/greenville');
   const rewardButton = makeSessionButtons(42, defaults)[0].components[2].toJSON();
-  assert.equal(rewardButton.label, 'Claim $50');
-  assert.equal(rewardButton.custom_id, 'gv:session_reward:42');
+  assert.equal(rewardButton.label, 'Check In & Claim $50');
+  assert.equal(rewardButton.custom_id, 'gv:session_checkin_reward:42');
+  const rewardWithoutLink = makeSessionButtons(42, { ...defaults, buttonUrl: null })[0].components
+    .map((button) => button.toJSON()).find((button) => button.custom_id === 'gv:session_checkin_reward:42');
+  assert.ok(rewardWithoutLink);
   const checkinButton = makeSessionButtons(42, defaults)[0].components[3].toJSON();
   assert.equal(checkinButton.custom_id, 'gv:session_extra:42:action:0');
   assert.equal(checkinButton.emoji.id, '12345678901234567');
@@ -342,9 +359,10 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   const disabledDefaults = getSessionQuickStartDefaults(db);
   assert.equal(disabledDefaults.rewardAmount, 0);
   const linkOnlyButtons = makeSessionButtons(42, disabledDefaults)[0].components.map((button) => button.toJSON());
-  assert.equal(linkOnlyButtons.length, 3);
+  assert.equal(linkOnlyButtons.length, 4);
   assert.equal(linkOnlyButtons[1].url, 'https://example.com/greenville');
-  assert.equal(linkOnlyButtons[2].custom_id, 'gv:session_extra:42:action:0');
+  assert.equal(linkOnlyButtons[2].custom_id, 'gv:session_checkin_reward:42');
+  assert.equal(linkOnlyButtons[3].custom_id, 'gv:session_extra:42:action:0');
 });
 
 test('Quick Start custom panel actions are routed and return private replies', async (t) => {
@@ -388,8 +406,8 @@ test('Quick Start check-in actions persist the counter and refresh the active se
   }]);
   const now = new Date().toISOString();
   db.prepare(`
-    INSERT INTO sessions (id, name, host_id, host_name, started_at, status, channel_id, message_id)
-    VALUES (42, 'Check-in Test', ?, 'Host', ?, 'active', ?, ?)
+    INSERT INTO sessions (id, name, host_id, host_name, started_at, status, channel_id, message_id, reward_amount)
+    VALUES (42, 'Check-in Test', ?, 'Host', ?, 'active', ?, ?, 10)
   `).run(staffId, now, sessionChannelId, 'session-message-42');
 
   const message = {
@@ -401,6 +419,7 @@ test('Quick Start check-in actions persist the counter and refresh the active se
   const interaction = {
     customId: 'gv:session_extra:42:action:0',
     guildId: config.SERVER_ID,
+    channelId: sessionChannelId,
     user: { id: 'checkin-user' },
     message,
     deferReply: async () => {},
@@ -410,10 +429,29 @@ test('Quick Start check-in actions persist the counter and refresh the active se
   const first = await handleButton(interaction, { db });
   assert.match(first.content, /You are checked in!.*1/);
   assert.equal(db.prepare('SELECT checkin_count FROM sessions WHERE id = 42').get().checkin_count, 1);
-  assert.equal(message.embeds[0].data.fields.find((field) => field.name === 'Check-ins').value, '1');
+  assert.equal(message.embeds[0].data.fields.some((field) => field.name === 'Check-ins'), false);
+  assert.match(message.embeds[0].data.footer.text, /Check-ins: 1/);
+  assert.match(message.embeds[0].data.footer.text, /Last check-in:/);
+  assert.match(message.embeds[0].data.footer.text, /Sent: <t:\d+:f>/);
+
+  let rewardReply;
+  await handleButton({
+    ...interaction,
+    customId: 'gv:session_checkin_reward:42',
+    editReply: async (payload) => { rewardReply = payload; return payload; },
+  }, { db });
+  assert.match(rewardReply.content, /already checked in/i);
+  assert.match(rewardReply.content, /received \*\*\$10 Dollars\*\*/);
+  assert.equal(db.prepare('SELECT checkin_count FROM sessions WHERE id = 42').get().checkin_count, 1);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('checkin-user').wallet_balance, 10);
 
   const second = await handleButton(interaction, { db });
-  assert.match(second.content, /You are checked in!.*2/);
-  assert.equal(db.prepare('SELECT checkin_count FROM sessions WHERE id = 42').get().checkin_count, 2);
-  assert.equal(message.embeds[0].data.fields.find((field) => field.name === 'Check-ins').value, '2');
+  assert.match(second.content, /already checked in/i);
+  assert.equal(db.prepare('SELECT checkin_count FROM sessions WHERE id = 42').get().checkin_count, 1);
+  assert.match(message.embeds[0].data.footer.text, /Check-ins: 1/);
+});
+
+test('Quick Start titles normalize existing branding to exactly one GV GR prefix', () => {
+  assert.equal(normalizeSessionQuickStartName('🎙️ GV GR • 🎙️ GV GR • Friday Cruise'), 'Friday Cruise');
+  assert.equal(sessionQuickStartTitle('🎙️ GV GR • Friday Cruise'), '🎙️ GV GR • Friday Cruise');
 });

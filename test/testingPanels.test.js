@@ -170,6 +170,14 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
 test('Testing Panel management opens create, settings, and question modals', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [roleId]);
+  const dashboard = await handleTestingPanelButton({
+    customId: 'mgmt:testing:dashboard',
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  assert.match(dashboard.embeds[0].data.title, /TESTING PANEL BUILDER/);
   const create = await handleTestingPanelButton({
     customId: 'mgmt:testing:create',
     guildId,

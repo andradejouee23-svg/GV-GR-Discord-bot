@@ -24,6 +24,7 @@ const {
 } = require('../src/commands/tickets');
 const { getWallet } = require('../src/commands/economy');
 const { setConfigValue } = require('../src/utils/discord');
+const { acknowledgeModalSubmit } = require('../src/utils/interaction');
 
 const policeRoleId = '1556064708795306157';
 const officerId = '1556064708795306158';
@@ -270,6 +271,7 @@ test('Police Dashboard offers private citation notification and reason-required 
 test('police dashboard finds exact and likely vehicle plates and lets officers revoke the selected registration', async (t) => {
   const db = createStore(t);
   setConfigValue(db, 'role_police', [policeRoleId]);
+  setConfigValue(db, 'TICKET_CHANNEL_ID', ticketChannelId);
   const vehicle = db.prepare(`
     INSERT INTO vehicle_applications (
       applicant_id, roblox_username, make_model, plate, plate_normalized, plate_key,
@@ -297,6 +299,7 @@ test('police dashboard finds exact and likely vehicle plates and lets officers r
     },
     messages: { fetch: async () => ({ author: { id: 'bot-user' }, edit: async (payload) => payload }) },
   };
+  client.channels = { fetch: async () => dashboardChannel };
   const dashboardClient = {
     user: { id: 'bot-user' },
     channels: { fetch: async () => dashboardChannel },
@@ -340,7 +343,7 @@ test('police dashboard finds exact and likely vehicle plates and lets officers r
   let ticketSelector;
   await handleButton({
     customId: 'gv:police:create_ticket',
-    guild: { id: config.SERVER_ID, ownerId: 'server-owner' },
+    guild: dashboardGuild,
     member: officerMember(),
     user: { id: officerId },
     reply: async (payload) => { ticketSelector = payload; return payload; },
@@ -357,6 +360,28 @@ test('police dashboard finds exact and likely vehicle plates and lets officers r
     showModal: async (modal) => { citationForm = modal; return modal; },
   }, { db });
   assert.match(citationForm.data.custom_id, new RegExp(`:${playerId}$`));
+  let finalCitationResponse;
+  let deferCount = 0;
+  const citationSubmit = {
+    customId: citationForm.data.custom_id,
+    guild: dashboardGuild,
+    guildId: config.SERVER_ID,
+    member: officerMember(),
+    user: { id: officerId },
+    client,
+    fields: { getTextInputValue: (key) => ({ fine: '125', reason: 'Expired registration' })[key] },
+    deferred: false,
+    deferReply: async () => {
+      deferCount += 1;
+      citationSubmit.deferred = true;
+    },
+    editReply: async (payload) => { finalCitationResponse = payload; return payload; },
+  };
+  await acknowledgeModalSubmit(citationSubmit);
+  await handlePoliceModal(citationSubmit, { db });
+  assert.equal(deferCount, 1);
+  assert.match(finalCitationResponse.content, /was posted in/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM tickets WHERE reason = ?').get('Expired registration').count, 1);
 
   let modalResult;
   await handlePoliceModal({
@@ -408,7 +433,7 @@ test('police dashboard finds exact and likely vehicle plates and lets officers r
   assert.equal(db.prepare('SELECT status FROM vehicle_applications WHERE id = ?').get(vehicle.lastInsertRowid).status, 'revoked');
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM vehicle_registration_history WHERE application_id = ? AND action = 'revoked'")
     .get(vehicle.lastInsertRowid).count, 1);
-  assert.equal(applicantNotices.length, 1);
+  assert.equal(applicantNotices.length, 2);
   let staleRevokeResult;
   await handlePoliceModal({
     customId: revokeModal.data.custom_id,

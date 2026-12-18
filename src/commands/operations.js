@@ -65,13 +65,19 @@ function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFr
     const linkButton = new ButtonBuilder().setLabel(defaults.buttonUrlLabel).setStyle(ButtonStyle.Link).setURL(defaults.buttonUrl);
     if (defaults.buttonUrlEmoji) linkButton.setEmoji(defaults.buttonUrlEmoji);
     buttons.push(linkButton);
-    if (Number.isSafeInteger(defaults.rewardAmount) && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000) {
-      buttons.push(new ButtonBuilder()
-        .setCustomId(`gv:session_reward:${sessionId}`)
-        .setLabel(`Claim $${new Intl.NumberFormat('en-US').format(defaults.rewardAmount)}`)
-        .setEmoji('💵')
-        .setStyle(ButtonStyle.Success));
-    }
+  }
+  if (Number.isSafeInteger(defaults.rewardAmount) && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000) {
+    buttons.push(new ButtonBuilder()
+      .setCustomId(`gv:session_checkin_reward:${sessionId}`)
+      .setLabel(`Check In & Claim $${new Intl.NumberFormat('en-US').format(defaults.rewardAmount)}`)
+      .setEmoji('💵')
+      .setStyle(ButtonStyle.Success));
+  } else {
+    buttons.push(new ButtonBuilder()
+      .setCustomId(`gv:session_checkin_reward:${sessionId}`)
+      .setLabel('Check In')
+      .setEmoji('✅')
+      .setStyle(ButtonStyle.Success));
   }
   for (const [extraIndex, extra] of (defaults.extraButtons ?? []).entries()) {
     if (extra.action_type) {
@@ -149,6 +155,36 @@ function validHttpsUrl(value) {
   } catch {
     return false;
   }
+}
+
+function normalizeSessionQuickStartName(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/^(?:(?:🎙️?\s*)?GV\s*GR\s*(?:[|•·—:-]\s*)?)+/i, '')
+    .trim();
+}
+
+function sessionQuickStartTitle(value) {
+  return `🎙️ GV GR • ${normalizeSessionQuickStartName(value) || 'Greenville RP Session'}`;
+}
+
+function sessionFooterText(baseFooter, checkinCount, lastCheckinAt, sentAt = null) {
+  const footer = String(baseFooter ?? '').split('\n\nCheck-ins:')[0] || 'GV GR • RP Session';
+  const lastCheckin = lastCheckinAt
+    ? new Date(lastCheckinAt).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')
+    : 'Not yet';
+  const sentTimestamp = sentAt ? Math.floor(Date.parse(sentAt) / 1000) : null;
+  const sentTime = Number.isSafeInteger(sentTimestamp) ? `<t:${sentTimestamp}:f>` : 'When published';
+  return `${footer}\n\nCheck-ins: ${Number(checkinCount || 0).toLocaleString('en-US')}\nLast check-in: ${lastCheckin}\nSent: ${sentTime}`.slice(0, 2048);
+}
+
+function updateSessionCheckinFooter(embed, count, lastCheckinAt, sentAt) {
+  const legacyFields = (embed.data.fields ?? []).filter((field) => field.name !== 'Check-ins');
+  embed.setFields(legacyFields);
+  embed.setFooter({
+    text: sessionFooterText(embed.data.footer?.text, count, lastCheckinAt, sentAt),
+  });
+  return embed;
 }
 
 function getSessionQuickStartDefaultsFromConfig() {
@@ -321,16 +357,18 @@ async function submitSessionModal(interaction, ctx) {
 
 async function publishSessionAnnouncement(interaction, ctx, host, name, description, defaults = getSessionQuickStartDefaults(ctx.db), quickStart = false) {
   const now = new Date().toISOString();
-  const rewardAmount = defaults.buttonUrl && Number.isSafeInteger(defaults.rewardAmount)
+  const sessionName = normalizeSessionQuickStartName(name) || 'Greenville RP Session';
+  const rewardAmount = Number.isSafeInteger(defaults.rewardAmount)
     && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000
     ? defaults.rewardAmount
     : 0;
+  const title = sessionQuickStartTitle(sessionName);
   const sessionId = ctx.db.transaction(() => {
     if (ctx.db.prepare("SELECT id FROM sessions WHERE status = 'active'").get()) return null;
     const result = ctx.db.prepare(`
       INSERT INTO sessions (name, description, host_id, host_name, started_at, reward_amount)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(name, description, host.id, host.user.username, now, rewardAmount);
+    `).run(sessionName, description, host.id, host.user.username, now, rewardAmount);
     const id = Number(result.lastInsertRowid);
     ctx.db.prepare('INSERT INTO session_participants (session_id, user_id, username, joined_at) VALUES (?, ?, ?, ?)')
       .run(id, host.id, host.user.username, now);
@@ -338,13 +376,10 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   })();
   if (!sessionId) return interaction.reply({ content: 'Another RP session is already active. End it before starting a new one.', ephemeral: true });
 
-  const liveDetails = `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? `\n\n💵 Use **Claim $${new Intl.NumberFormat('en-US').format(rewardAmount)}** for a one-time session reward.` : ''}`;
-  const embed = makeEmbed(defaults.color, `🎙️ GV GR • ${name}`, quickStart ? description || ' ' : liveDetails)
-    .setFooter({ text: defaults.footer || 'GV GR • RP Session' })
+  const liveDetails = `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? `\n\n💵 Use **Check In & Claim $${new Intl.NumberFormat('en-US').format(rewardAmount)}** for a one-time session reward.` : ''}`;
+  const embed = makeEmbed(defaults.color, title, quickStart ? description || ' ' : liveDetails)
+    .setFooter({ text: sessionFooterText(defaults.footer, 0, null, now) })
     .setTimestamp(new Date(now));
-  if ((defaults.extraButtons ?? []).some((button) => button.action_type === 'panel' && button.action_value === 'checkin')) {
-    embed.addFields({ name: 'Check-ins', value: '0', inline: true });
-  }
   if (defaults.imageUrl) embed.setImage(defaults.imageUrl);
   if (interaction.guild?.iconURL()) embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: interaction.guild.iconURL() });
   const channelId = getConfigValue(ctx.db, 'SESSION_CHANNEL_ID');
@@ -362,7 +397,7 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   }
 
   await logStaffAction(interaction.client, ctx.db, {
-    embeds: [makeEmbed(config.EMBED_COLORS.info, '🎙️ RP Session Started', `**${name}** • Host: <@${host.id}>\nStarted: ${unixTime(now)}\nSession #${sessionId}`)],
+    embeds: [makeEmbed(config.EMBED_COLORS.info, '🎙️ RP Session Started', `**${sessionName}** • Host: <@${host.id}>\nStarted: ${unixTime(now)}\nSession #${sessionId}`)],
   });
   return interaction.reply({
     content: message ? `Session #${sessionId} started in <#${message.channelId}>.`
@@ -378,34 +413,42 @@ async function recordSessionCheckin(interaction, ctx, session) {
   }
   await interaction.deferReply({ ephemeral: true });
   const result = ctx.db.transaction(() => {
-    const current = ctx.db.prepare("SELECT checkin_count FROM sessions WHERE id = ? AND status = 'active'").get(session.id);
+    const current = ctx.db.prepare(`
+      SELECT checkin_count, last_checkin_at, started_at
+      FROM sessions WHERE id = ? AND status = 'active'
+    `).get(session.id);
     if (!current) return { recorded: false, reason: 'ended' };
+    if (ctx.db.prepare('SELECT 1 FROM session_checkins WHERE session_id = ? AND user_id = ?').get(session.id, interaction.user.id)) {
+      return { recorded: false, reason: 'duplicate' };
+    }
     if (!Number.isSafeInteger(current.checkin_count) || current.checkin_count >= Number.MAX_SAFE_INTEGER) {
       return { recorded: false, reason: 'limit' };
     }
+    const checkedInAt = new Date().toISOString();
+    ctx.db.prepare('INSERT INTO session_checkins (session_id, user_id, checked_in_at) VALUES (?, ?, ?)')
+      .run(session.id, interaction.user.id, checkedInAt);
     const updated = ctx.db.prepare(`
-      UPDATE sessions SET checkin_count = checkin_count + 1
+      UPDATE sessions SET checkin_count = checkin_count + 1, last_checkin_at = ?
       WHERE id = ? AND status = 'active'
-    `).run(session.id);
+    `).run(checkedInAt, session.id);
     return updated.changes
-      ? { recorded: true, count: current.checkin_count + 1 }
+      ? { recorded: true, count: current.checkin_count + 1, lastCheckinAt: checkedInAt, startedAt: current.started_at }
       : { recorded: false, reason: 'ended' };
   })();
   if (!result.recorded) {
     return interaction.editReply({
       content: result.reason === 'limit'
         ? 'The session check-in counter reached its safe limit.'
+        : result.reason === 'duplicate'
+          ? 'You have already checked in for this session.'
         : 'This session has ended.',
     });
   }
   try {
     const embed = EmbedBuilder.from(interaction.message.embeds[0]);
-    const fields = [...(embed.data.fields ?? [])];
-    const checkinField = fields.findIndex((field) => field.name === 'Check-ins');
-    const updatedField = { name: 'Check-ins', value: result.count.toLocaleString('en-US'), inline: true };
-    if (checkinField === -1) fields.push(updatedField);
-    else fields[checkinField] = updatedField;
-    await interaction.message.edit({ embeds: [embed.setFields(fields)] });
+    await interaction.message.edit({
+      embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
+    });
   } catch (error) {
     console.error(`Could not update check-in count for session #${session.id}:`, error.message);
     return interaction.editReply({
@@ -418,6 +461,57 @@ async function recordSessionCheckin(interaction, ctx, session) {
 }
 
 async function handleSessionPanelButton(interaction, ctx) {
+  const checkinRewardMatch = interaction.customId.match(/^gv:session_checkin_reward:(\d{1,12})$/);
+  if (checkinRewardMatch) {
+    const sessionId = Number(checkinRewardMatch[1]);
+    const session = ctx.db.prepare(`
+      SELECT id, channel_id, message_id, name, reward_amount, started_at
+      FROM sessions WHERE id = ? AND status = 'active'
+    `).get(sessionId);
+    if (!session) return interaction.reply({ content: 'This session has ended.', ephemeral: true });
+    if (interaction.channelId !== session.channel_id || interaction.message?.id !== session.message_id) {
+      return interaction.reply({ content: 'This button is not attached to the active session announcement.', ephemeral: true });
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+    const result = checkInAndClaimSessionReward(ctx.db, sessionId, interaction.user.id);
+    if (!result.recorded) {
+      return interaction.editReply({
+        content: result.reason === 'duplicate'
+          ? 'You have already checked in for this session.'
+          : result.reason === 'balance-limit'
+            ? 'Your wallet is at its safe balance limit; your check-in and reward were not recorded.'
+            : result.reason === 'limit'
+              ? 'The session check-in counter reached its safe limit.'
+              : 'This session has ended.',
+      });
+    }
+
+    try {
+      const embed = EmbedBuilder.from(interaction.message.embeds[0]);
+      await interaction.message.edit({
+        embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
+      });
+    } catch (error) {
+      console.error(`Could not update check-in count for session #${session.id}:`, error.message);
+      return interaction.editReply({
+        content: `Your check-in was recorded (${result.count.toLocaleString('en-US')} total), but I could not refresh the session panel.`,
+      });
+    }
+
+    const economy = require('./economy');
+    const currencyName = economy.getEconomySettings(ctx.db).currencyName;
+    const rewardMessage = result.rewardAmount
+      ? ` You received **$${new Intl.NumberFormat('en-US').format(result.rewardAmount)} ${currencyName}**.`
+      : result.rewardAlreadyClaimed
+        ? ' Your reward for this session was already claimed.'
+        : '';
+    return interaction.editReply({
+      content: `${result.alreadyCheckedIn ? 'You were already checked in.' : 'You are checked in!'} **Check-ins:** ${result.count.toLocaleString('en-US')}.${rewardMessage}`,
+      allowedMentions: { parse: [] },
+    });
+  }
+
   const extraMatch = interaction.customId.match(/^gv:session_extra:(\d+):(reply|dm|action):(\d+)$/);
   if (extraMatch) {
     const [, sessionId, type, rawIndex] = extraMatch;
@@ -703,6 +797,81 @@ function claimSessionReward(db, sessionId, userId, now = new Date()) {
   })();
 }
 
+function checkInAndClaimSessionReward(db, sessionId, userId, now = new Date()) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Invalid session check-in time.');
+  const nowIso = nowDate.toISOString();
+  return db.transaction(() => {
+    const session = db.prepare(`
+      SELECT name, reward_amount, checkin_count, started_at
+      FROM sessions WHERE id = ? AND status = 'active'
+    `).get(sessionId);
+    if (!session) return { recorded: false, reason: 'ended' };
+    const previousCheckin = db.prepare('SELECT checked_in_at FROM session_checkins WHERE session_id = ? AND user_id = ?')
+      .get(sessionId, userId);
+    const previousClaim = db.prepare('SELECT 1 FROM session_reward_claims WHERE session_id = ? AND user_id = ?')
+      .get(sessionId, userId);
+    const rewardAvailable = Number.isSafeInteger(session.reward_amount)
+      && session.reward_amount > 0 && session.reward_amount <= 1_000_000_000;
+    if (previousCheckin && (!rewardAvailable || previousClaim)) {
+      return { recorded: false, reason: 'duplicate' };
+    }
+    if (!previousCheckin && (!Number.isSafeInteger(session.checkin_count)
+      || session.checkin_count >= Number.MAX_SAFE_INTEGER)) {
+      return { recorded: false, reason: 'limit' };
+    }
+
+    let rewardAmount = 0;
+    if (rewardAvailable && !previousClaim) {
+      const economy = require('./economy');
+      const account = economy.getWallet(db, userId, nowIso);
+      const walletAfter = account.wallet_balance + session.reward_amount;
+      const lifetimeAfter = account.lifetime_earnings + session.reward_amount;
+      if (!Number.isSafeInteger(walletAfter) || !Number.isSafeInteger(lifetimeAfter)) {
+        return { recorded: false, reason: 'balance-limit' };
+      }
+      db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+        .run(walletAfter, lifetimeAfter, userId);
+      economy.recordEconomyTransaction(db, {
+        userId,
+        type: 'session_join_reward',
+        amount: session.reward_amount,
+        walletAfter,
+        bankAfter: account.bank_balance,
+        description: `RP session join reward: ${session.name}`,
+        metadata: { sessionId },
+        idempotencyKey: `session_join_reward:${sessionId}:${userId}`,
+        now: nowIso,
+      });
+      db.prepare(`
+        INSERT INTO session_reward_claims (session_id, user_id, amount, claimed_at)
+        VALUES (?, ?, ?, ?)
+      `).run(sessionId, userId, session.reward_amount, nowIso);
+      rewardAmount = session.reward_amount;
+    }
+
+    if (!previousCheckin) {
+      db.prepare('INSERT INTO session_checkins (session_id, user_id, checked_in_at) VALUES (?, ?, ?)')
+        .run(sessionId, userId, nowIso);
+      const updated = db.prepare(`
+        UPDATE sessions
+        SET checkin_count = checkin_count + 1, last_checkin_at = ?
+        WHERE id = ? AND status = 'active'
+      `).run(nowIso, sessionId);
+      if (!updated.changes) return { recorded: false, reason: 'ended' };
+    }
+    return {
+      recorded: true,
+      count: session.checkin_count + Number(!previousCheckin),
+      lastCheckinAt: previousCheckin?.checked_in_at ?? nowIso,
+      startedAt: session.started_at,
+      rewardAmount,
+      rewardAlreadyClaimed: Boolean(previousClaim),
+      alreadyCheckedIn: Boolean(previousCheckin),
+    };
+  })();
+}
+
 async function handleSessionReward(interaction, ctx, sessionId) {
   const session = ctx.db.prepare(`
     SELECT id, channel_id, message_id, reward_amount
@@ -744,11 +913,15 @@ module.exports = {
   makeSessionModal,
   makeSessionButtons,
   makeSessionPanelModal,
+  normalizeSessionQuickStartName,
+  sessionQuickStartTitle,
+  sessionFooterText,
   getSessionQuickStartDefaults,
   publishSessionAnnouncement,
   configureSessionQuickStart,
   submitSessionModal,
   claimSessionReward,
+  checkInAndClaimSessionReward,
   handleSessionReward,
   setSessionPlayerCount,
 };

@@ -67,6 +67,13 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       PRIMARY KEY (session_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS session_checkins (
+      session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      checked_in_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, user_id)
+    );
+
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -755,6 +762,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       grant_role_id TEXT,
       grant_certification_type TEXT CHECK(grant_certification_type IN ('atsv', 'driver_license')),
       confirmation_message TEXT NOT NULL DEFAULT '',
+      acceptance_message TEXT NOT NULL DEFAULT '',
       workflow_type TEXT NOT NULL DEFAULT 'standard',
       passing_score INTEGER NOT NULL DEFAULT 7,
       enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
@@ -1061,6 +1069,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!sessionColumns.has('checkin_count')) {
     db.exec('ALTER TABLE sessions ADD COLUMN checkin_count INTEGER NOT NULL DEFAULT 0 CHECK(checkin_count >= 0)');
   }
+  if (!sessionColumns.has('last_checkin_at')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN last_checkin_at TEXT');
+  }
 
   const accountColumns = new Set(db.pragma('table_info(economy_accounts)').map((column) => column.name));
   if (!accountColumns.has('last_daily_reward_at')) {
@@ -1176,6 +1187,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!universalFormColumns.has('grant_role_id')) db.exec('ALTER TABLE universal_forms ADD COLUMN grant_role_id TEXT');
   if (!universalFormColumns.has('grant_certification_type')) db.exec("ALTER TABLE universal_forms ADD COLUMN grant_certification_type TEXT CHECK(grant_certification_type IN ('atsv', 'driver_license'))");
   if (!universalFormColumns.has('passing_score')) db.exec('ALTER TABLE universal_forms ADD COLUMN passing_score INTEGER NOT NULL DEFAULT 7');
+  if (!universalFormColumns.has('acceptance_message')) db.exec("ALTER TABLE universal_forms ADD COLUMN acceptance_message TEXT NOT NULL DEFAULT ''");
   const universalQuestionColumns = new Set(db.pragma('table_info(universal_form_questions)').map((column) => column.name));
   if (!universalQuestionColumns.has('correct_option')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN correct_option INTEGER');
   if (!universalQuestionColumns.has('description_text')) db.exec("ALTER TABLE universal_form_questions ADD COLUMN description_text TEXT NOT NULL DEFAULT ''");

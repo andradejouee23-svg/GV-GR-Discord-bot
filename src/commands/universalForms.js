@@ -138,6 +138,7 @@ function createUniversalForm(db, guildId, actorId, {
   destinationChannelId = null,
   reviewRoleIds = [],
   confirmationMessage = '',
+  acceptanceMessage = '',
   workflowType = 'standard',
   grantRoleId = null,
   grantCertificationType = null,
@@ -154,6 +155,8 @@ function createUniversalForm(db, guildId, actorId, {
   }
   const confirmation = String(confirmationMessage ?? '').trim();
   if (confirmation.length > 1000) throw new Error('Confirmation messages cannot exceed 1,000 characters.');
+  const acceptance = String(acceptanceMessage ?? '').trim();
+  if (acceptance.length > 1000) throw new Error('Acceptance messages cannot exceed 1,000 characters.');
   if (!['standard', 'atsv', 'driver_license', 'role_grant', 'ticket', 'testing'].includes(workflowType)) throw new Error('Choose a supported form workflow.');
   const cleanGrantRoleId = String(grantRoleId ?? '').trim() || null;
   if (cleanGrantRoleId && !/^\d{17,20}$/.test(cleanGrantRoleId)) throw new Error('The role to grant must be a valid Discord role ID.');
@@ -167,11 +170,11 @@ function createUniversalForm(db, guildId, actorId, {
   const now = new Date().toISOString();
   db.prepare(`
     INSERT INTO universal_forms
-      (form_id, guild_id, name, description, destination_channel_id, review_role_ids_json, grant_role_id, grant_certification_type, confirmation_message,
+      (form_id, guild_id, name, description, destination_channel_id, review_role_ids_json, grant_role_id, grant_certification_type, confirmation_message, acceptance_message,
        workflow_type, passing_score, created_by, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(formId, guildId, cleanName, cleanDescription, channelId, JSON.stringify([...new Set(reviewRoleIds)]), cleanGrantRoleId,
-    grantCertificationType, confirmation, workflowType, passingScore, actorId, now, now);
+    grantCertificationType, confirmation, acceptance, workflowType, passingScore, actorId, now, now);
   return formId;
 }
 
@@ -368,6 +371,7 @@ function duplicateForm(db, formId, actorId) {
       destinationChannelId: form.destination_channel_id,
       reviewRoleIds: JSON.parse(form.review_role_ids_json),
       confirmationMessage: form.confirmation_message,
+      acceptanceMessage: form.acceptance_message,
       workflowType: form.workflow_type,
       grantRoleId: form.grant_role_id,
       grantCertificationType: form.grant_certification_type,
@@ -514,6 +518,7 @@ function formDetailsPayload(db, formId, notice = '') {
       new ButtonBuilder().setCustomId(`mgmt:uf:submissions:${formId}`).setLabel('Recent Submissions').setEmoji('📨').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`mgmt:uf:archive:${formId}`).setLabel('Archive Form').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId('mgmt:uf:dashboard').setLabel('All Forms').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`mgmt:uf:accept_dm:${formId}`).setLabel('Acceptance DM').setStyle(ButtonStyle.Primary),
     ),
   ];
   if (questions.length) {
@@ -751,6 +756,10 @@ function questionModal(formId, question) {
 }
 
 function testingSetupModal(form) {
+  const confirmation = new TextInputBuilder().setCustomId('confirmation')
+    .setLabel('Custom pass message').setStyle(TextInputStyle.Paragraph).setMaxLength(1000)
+    .setRequired(false).setPlaceholder('Blank uses the automatic score summary');
+  if (form.confirmation_message) confirmation.setValue(form.confirmation_message);
   return new ModalBuilder()
     .setCustomId(`mgmt:uf:modal:testing:${form.form_id}`)
     .setTitle('Easy Testing Setup')
@@ -767,11 +776,19 @@ function testingSetupModal(form) {
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('pass-role')
         .setLabel('Role granted when passed (ID, optional)').setStyle(TextInputStyle.Short).setMaxLength(20)
         .setRequired(false).setValue(form.grant_role_id ?? '')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('confirmation')
-        .setLabel('Custom pass message').setStyle(TextInputStyle.Paragraph).setMaxLength(1000)
-        .setRequired(false).setPlaceholder('Blank uses the automatic score summary')
-        .setValue(form.confirmation_message ?? '')),
+      new ActionRowBuilder().addComponents(confirmation),
     );
+}
+
+function acceptanceMessageModal(form) {
+  const message = new TextInputBuilder().setCustomId('message')
+    .setLabel('DM sent when a submission is accepted')
+    .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false)
+    .setPlaceholder('Blank uses the default acceptance message. Tokens: {{form_name}}, {{submission_id}}, {{role}}');
+  if (form.acceptance_message) message.setValue(form.acceptance_message);
+  return new ModalBuilder().setCustomId(`mgmt:uf:modal:accept_dm:${form.form_id}`)
+    .setTitle('Acceptance Direct Message')
+    .addComponents(new ActionRowBuilder().addComponents(message));
 }
 
 function testingQuestionModal(formId, question = null) {
@@ -1009,7 +1026,11 @@ function buttonChoicePagePayload(form, questions, draft, preferredQuestionId = n
   const question = preferred ?? pageQuestions.find((item) => item.answer_type === 'choice'
     && Array.isArray(item.options)
     && item.options.some((option) => option?.buttonChoice)
-    && !answers.some((answer) => answer.question_id === item.question_id));
+    && !answers.some((answer) => answer.question_id === item.question_id))
+    ?? [...pageQuestions].reverse().find((item) => item.answer_type === 'choice'
+      && Array.isArray(item.options)
+      && item.options.some((option) => option?.buttonChoice)
+      && answers.some((answer) => answer.question_id === item.question_id));
   if (!question) return null;
   const current = answers.find((answer) => answer.question_id === question.question_id);
   const selected = current ? String(current.value).split('\n').filter(Boolean) : [];
@@ -1026,7 +1047,7 @@ function buttonChoicePagePayload(form, questions, draft, preferredQuestionId = n
     const button = new ButtonBuilder()
       .setCustomId(`gv:form:abcd:${draft.draft_id}:${draft.page}:${question.question_id}:${index}`)
       .setLabel(option.label)
-      .setStyle(styleMap[option.style] ?? ButtonStyle.Primary);
+      .setStyle(selected.includes(option.label) ? ButtonStyle.Success : styleMap[option.style] ?? ButtonStyle.Primary);
     if (option.emoji) {
       try { button.setEmoji(option.emoji); } catch {}
     }
@@ -1293,12 +1314,18 @@ async function handleButtonChoiceAnswer(interaction, ctx) {
     }
     ctx.db.prepare('UPDATE universal_form_drafts SET answers_json = ? WHERE draft_id = ? AND user_id = ?')
       .run(JSON.stringify(answers), draftId, interaction.user.id);
+    const pageSize = formPageSize(ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ?').get(draft.form_id));
+    const nextUnanswered = questions
+      .slice(Number(rawPage) * pageSize, (Number(rawPage) + 1) * pageSize)
+      .some((item) => item.answer_type === 'choice'
+        && item.options?.some((choice) => choice?.buttonChoice)
+        && !answers.some((answer) => answer.question_id === item.question_id));
     const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND enabled = 1 AND deleted_at IS NULL').get(draft.form_id);
     const payload = buttonChoicePagePayload(
       form,
       questions,
       { ...draft, page: Number(rawPage), answers_json: JSON.stringify(answers) },
-      option.allowMultiple ? questionId : null,
+      option.allowMultiple || !nextUnanswered ? questionId : null,
     );
     return payload ? interaction.update(payload) : interaction.reply({ content: 'That form page is no longer available.', ephemeral: true });
   }
@@ -1570,7 +1597,7 @@ async function handleFormReviewButton(interaction, ctx) {
   if (!match) return null;
   const [, submissionId, status] = match;
   const submission = ctx.db.prepare(`
-    SELECT s.*, f.review_role_ids_json, f.grant_role_id, f.grant_certification_type, f.workflow_type, f.name AS form_name FROM universal_form_submissions s
+    SELECT s.*, f.review_role_ids_json, f.grant_role_id, f.grant_certification_type, f.acceptance_message, f.workflow_type, f.name AS form_name FROM universal_form_submissions s
     JOIN universal_forms f ON f.form_id = s.form_id WHERE s.submission_id = ? AND s.guild_id = ?
   `).get(submissionId, interaction.guildId);
   if (!submission) return interaction.reply({ content: 'This form submission could not be found.', ephemeral: true });
@@ -1634,9 +1661,16 @@ async function handleFormReviewButton(interaction, ctx) {
   if (status === 'accepted' || status === 'declined') {
     try {
       const user = await interaction.client.users.fetch(submission.user_id);
-      await user.send(status === 'accepted' && grantedRole
+      const defaultMessage = status === 'accepted' && grantedRole
         ? `Your **${submission.form_name}** form submission was accepted. You were granted the **${grantedRole.name}** role.${submission.grant_certification_type ? ` Your ${submission.grant_certification_type === 'atsv' ? 'ATSV' : 'Driver'} certification is now verified.` : ''}`
-        : `Your **${submission.form_name}** form submission was ${status}.`);
+        : `Your **${submission.form_name}** form submission was ${status}.`;
+      const message = status === 'accepted' && submission.acceptance_message
+        ? submission.acceptance_message
+          .replaceAll('{{form_name}}', submission.form_name)
+          .replaceAll('{{submission_id}}', submissionId.slice(0, 8))
+          .replaceAll('{{role}}', grantedRole?.name ?? '')
+        : defaultMessage;
+      await user.send({ content: message, allowedMentions: { parse: [] } });
     } catch (error) {
       console.error(`Could not notify the submitter of Universal Form submission ${submissionId}:`, error.message);
     }
@@ -1843,7 +1877,7 @@ async function handleUniversalFormsButton(interaction, ctx) {
     }
     return interaction.update(formDetailsPayload(ctx.db, form.form_id, 'Official Driver License Test Center workflow selected. Configure the private review channel, then enable and link this form.'));
   }
-  const match = interaction.customId.match(/^mgmt:uf:(add|configure|grant_role|link|link_manual|toggle|enable|disable|duplicate|archive|submissions|open|preview):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^mgmt:uf:(add|configure|grant_role|accept_dm|link|link_manual|toggle|enable|disable|duplicate|archive|submissions|open|preview):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This form control is not recognized.', ephemeral: true });
   const [, action, formId] = match;
   const form = ctx.db.prepare('SELECT * FROM universal_forms WHERE form_id = ? AND guild_id = ? AND deleted_at IS NULL')
@@ -1853,6 +1887,7 @@ async function handleUniversalFormsButton(interaction, ctx) {
     return interaction.showModal(questionModal(formId, null));
   }
   if (action === 'configure') return interaction.showModal(formSettingsModal(form));
+  if (action === 'accept_dm') return interaction.showModal(acceptanceMessageModal(form));
   if (action === 'grant_role') {
     if (form.workflow_type !== 'role_grant') return interaction.reply({ content: 'Only Review & Grant Role forms can grant a role.', ephemeral: true });
     return interaction.showModal(grantRoleModal(form));
@@ -1966,6 +2001,17 @@ async function handleUniversalFormsModal(interaction, ctx) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const acceptanceDmMatch = interaction.customId.match(/^mgmt:uf:modal:accept_dm:([a-f0-9]{32})$/);
+  if (acceptanceDmMatch) {
+    const message = interaction.fields.getTextInputValue('message').trim();
+    if (message.length > 1000) return interaction.reply({ content: 'Acceptance messages cannot exceed 1,000 characters.', ephemeral: true });
+    const changed = ctx.db.prepare(`
+      UPDATE universal_forms SET acceptance_message = ?, updated_at = ?
+      WHERE form_id = ? AND guild_id = ? AND deleted_at IS NULL
+    `).run(message, new Date().toISOString(), acceptanceDmMatch[1], interaction.guildId).changes;
+    if (!changed) return interaction.reply({ content: 'This form no longer exists.', ephemeral: true });
+    return interaction.reply({ ...formDetailsPayload(ctx.db, acceptanceDmMatch[1], message ? 'Acceptance DM saved.' : 'Acceptance DM cleared; the default message will be used.'), ephemeral: true });
+  }
   const testingMatch = interaction.customId.match(/^mgmt:uf:modal:testing:([a-f0-9]{32})$/);
   if (testingMatch) {
     const formId = testingMatch[1];
@@ -2018,8 +2064,13 @@ async function handleUniversalFormsModal(interaction, ctx) {
       'settings:change=no,multiple=no',
       ...options.map((option, index) => `${letters[index]}|${option.label}|${option.emoji}|${option.style}`),
     ].join('\n');
+    const currentQuestion = questionId === 'new'
+      ? null
+      : ctx.db.prepare('SELECT label FROM universal_form_questions WHERE form_id = ? AND question_id = ?').get(formId, questionId);
+    const generatedTitle = title || currentQuestion?.label
+      || `Question ${ctx.db.prepare('SELECT COUNT(*) AS count FROM universal_form_questions WHERE form_id = ?').get(formId).count + 1}`;
     const result = addOrUpdateQuestion(ctx.db, formId, questionId === 'new' ? null : questionId, {
-      label: title,
+      label: generatedTitle,
       answerType: 'choice',
       required: true,
       options: rawOptions,
