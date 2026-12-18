@@ -31,6 +31,30 @@ const buttonStyles = {
 };
 const featureActionGuide = [
   {
+    name: 'Staff actions',
+    actions: [
+      ['staff_checkin', 'Check in the staff member and start a shift.'],
+      ['staff_checkout', 'Check out the staff member and end the active shift.'],
+      ['staff_stats', 'Show the staff member’s private stats.'],
+      ['staff_leaderboard', 'Show the permanent Staff Points leaderboard.'],
+      ['staff_weekly', 'Show the staff member’s weekly goal progress.'],
+      ['staff_streak', 'Show the staff member’s current streak.'],
+    ],
+  },
+  {
+    name: 'Staff management actions',
+    actions: [
+      ['announcement', 'Open the announcement manager.'],
+      ['economy_management', 'Open economy management controls.'],
+      ['forms_management', 'Open the forms management dashboard.'],
+      ['vehicles_management', 'Open the member vehicle picker.'],
+      ['clear_bot_messages', 'Open the bot-message cleanup channel picker.'],
+      ['session_quick_start', 'Publish the configured Quick Start session.'],
+      ['session_start', 'Open the RP session-start form.'],
+      ['session_end', 'End the active RP session.'],
+    ],
+  },
+  {
     name: 'Economy actions',
     actions: [
       ['wallet', 'Show your wallet privately.'],
@@ -1009,6 +1033,54 @@ async function executePanelAction(interaction, ctx, actionType, actionValue, act
     return payload
       ? interaction.reply({ ...payload, ephemeral: true })
       : interaction.reply({ content: 'That panel is no longer available.', ephemeral: true });
+  }
+  const staffRoutes = {
+    staff_checkin: 'gv:center:checkin',
+    staff_checkout: 'gv:center:checkout',
+    staff_stats: 'gv:center:stats',
+    staff_leaderboard: 'gv:center:leaderboard',
+    staff_weekly: 'gv:center:weekly',
+    staff_streak: 'gv:center:streak',
+  };
+  if (staffRoutes[actionValue]) {
+    const staffCenter = require('./staffCenter');
+    return staffCenter.handleStaffCenterButton(
+      { ...interaction, customId: staffRoutes[actionValue] },
+      ctx,
+    );
+  }
+  if (actionValue === 'announcement') {
+    return require('./announcementManager').openAnnouncementManager(interaction, ctx);
+  }
+  if (actionValue === 'economy_management') {
+    return require('./economy').handleEconomyManagementButton(
+      { ...interaction, customId: 'mgmt:economy' },
+      ctx,
+    );
+  }
+  if (actionValue === 'forms_management') {
+    return require('./forms').openFormsDashboard(interaction, ctx);
+  }
+  if (actionValue === 'vehicles_management') {
+    if (!await require('./staff').ensureManagement(interaction, ctx.db)) return;
+    return interaction.reply({
+      ...require('./vehicles').vehicleMemberPickerPayload(),
+      ephemeral: true,
+    });
+  }
+  if (actionValue === 'clear_bot_messages') {
+    return require('./clearBotMessages').openCleanupChannelPicker(interaction, ctx);
+  }
+  if (['session_quick_start', 'session_start', 'session_end'].includes(actionValue)) {
+    const sessionActions = {
+      session_quick_start: 'gv:session_panel:quick-start',
+      session_start: 'gv:session_panel:start',
+      session_end: 'gv:session_panel:end',
+    };
+    return require('./operations').handleSessionPanelButton(
+      { ...interaction, customId: sessionActions[actionValue] },
+      ctx,
+    );
   }
   const routes = {
     wallet: ['economy', 'gv:economy:wallet'],

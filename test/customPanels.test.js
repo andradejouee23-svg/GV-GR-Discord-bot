@@ -99,9 +99,32 @@ test('management can create and edit a custom panel and save validated buttons',
     .some((button) => button.data.custom_id === `gv:custom_panel:guide:${panel.panel_id}`));
   const guide = await handleCustomPanelButton(managerInteraction(`gv:custom_panel:guide:${panel.panel_id}`, db, client), { db });
   const guideText = JSON.stringify(guide.embeds[0].toJSON());
-  for (const action of ['wallet', 'work', 'vehicle_register', 'vehicle_mine', 'atsv', 'driver_license', 'panel:economy', 'form:<form-id>', 'support_ticket']) {
+  for (const action of [
+    'wallet', 'work', 'vehicle_register', 'vehicle_mine', 'atsv', 'driver_license', 'panel:economy',
+    'form:<form-id>', 'support_ticket', 'staff_checkin', 'staff_checkout', 'staff_stats',
+    'staff_leaderboard', 'staff_weekly', 'staff_streak', 'announcement', 'economy_management',
+    'forms_management', 'vehicles_management', 'clear_bot_messages', 'session_quick_start',
+    'session_start', 'session_end',
+  ]) {
     assert.ok(guideText.includes(action), `Action guide is missing ${action}`);
   }
+  const staffActionLines = [
+    'Staff Check In||success|staff_checkin',
+    'Staff Check Out||danger|staff_checkout',
+    'My Stats||primary|staff_stats',
+    'Leaderboard||primary|staff_leaderboard',
+    'Weekly Goal||secondary|staff_weekly',
+    'My Streak||secondary|staff_streak',
+    'Announcement||primary|announcement',
+    'Economy||success|economy_management',
+    'Forms||primary|forms_management',
+    'Vehicles||secondary|vehicles_management',
+    'Clear Bot Messages||danger|clear_bot_messages',
+    'Quick Start||success|session_quick_start',
+    'Start Session||success|session_start',
+    'End Session||danger|session_end',
+  ].join('\n');
+  assert.equal(parsePanelButtons(db, guildId, staffActionLines).error, undefined);
 
   const edit = managerInteraction(`gv:custom_panel:edit:${panel.panel_id}`, db, client);
   edit.showModal = async (modal) => modal;
