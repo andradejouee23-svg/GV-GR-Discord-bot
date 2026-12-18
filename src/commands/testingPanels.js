@@ -364,10 +364,10 @@ function testingQuestionModal(panelId, question = null) {
     return option;
   });
   return new ModalBuilder().setCustomId(`mgmt:testing:modal:question:${panelId}:${question?.question_id ?? 'new'}`).setTitle(question ? 'Edit Testing Question' : 'Add Testing Question')
-    .addComponents(
-      new ActionRowBuilder().addComponents(title),
-      new ActionRowBuilder().addComponents(description),
-      new ActionRowBuilder().addComponents(answerInput),
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Question title (optional)').setTextInputComponent(title),
+      new LabelBuilder().setLabel('Description (optional)').setTextInputComponent(description),
+      new LabelBuilder().setLabel('Required A/B/C/D answer labels').setTextInputComponent(answerInput),
       new LabelBuilder().setLabel('Correct answer (required for auto-grade)').setRadioGroupComponent(
         new RadioGroupBuilder().setCustomId('correct').setRequired(true).setOptions(correctAnswerOptions),
       ),

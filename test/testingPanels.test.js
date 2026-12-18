@@ -231,12 +231,15 @@ test('Testing Panel add-question modal creates a linked dummy auto-grading test'
   }, { db });
   assert.equal(question.toJSON().custom_id, `mgmt:testing:modal:question:${panelId}:new`);
   const questionInputs = question.toJSON().components;
-  assert.equal(questionInputs[0].components[0].value, undefined);
-  assert.equal(questionInputs[1].components[0].value, undefined);
-  assert.equal(questionInputs[2].components[0].value, undefined);
-  assert.match(questionInputs[2].components[0].placeholder, /A\|Stop sign/);
-  const correctAnswers = questionInputs.find((component) => component.type === 18
-    && component.component.custom_id === 'correct');
+  assert.equal(questionInputs.length, 5);
+  assert.ok(questionInputs.every((component) => component.type === 18));
+  const questionTitle = questionInputs.find((component) => component.component.custom_id === 'title');
+  const questionDescription = questionInputs.find((component) => component.component.custom_id === 'description');
+  const answerInput = questionInputs.find((component) => component.component.custom_id === 'answers');
+  assert.equal(questionTitle.component.value, undefined);
+  assert.equal(questionDescription.component.value, undefined);
+  assert.match(answerInput.component.placeholder, /A\|Stop sign/);
+  const correctAnswers = questionInputs.find((component) => component.component.custom_id === 'correct');
   assert.ok(correctAnswers);
   assert.equal(correctAnswers.component.type, 21);
   assert.deepEqual(correctAnswers.component.options.map((option) => option.value), ['A', 'B', 'C', 'D']);
