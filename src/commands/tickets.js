@@ -3,6 +3,8 @@ const {
   ButtonBuilder,
   ButtonStyle,
   ContainerBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
   MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
@@ -138,6 +140,16 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
     .setAccentColor(ticket.status === 'paid'
       ? config.EMBED_COLORS.active
       : Number.isInteger(parsedColor) ? parsedColor : config.EMBED_COLORS.warning);
+  const addHeaderImage = () => {
+    if (!panel.headerImageUrl) return;
+    const image = new MediaGalleryItemBuilder().setURL(panel.headerImageUrl);
+    if (panel.headerImageAltText) image.setDescription(panel.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+  };
+  if (panel.headerImagePosition !== 'bottom') addHeaderImage();
+  if (panel.headerImageUrl && panel.imageDividerEnabled) {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  }
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
     `## ${title}\n${description || ' '}`,
   ));
@@ -151,10 +163,18 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
       .setSpacing(SeparatorSpacingSize.Small));
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${footer}`));
   }
-  container.addSeparatorComponents(new SeparatorBuilder()
-    .setDivider(true)
-    .setSpacing(SeparatorSpacingSize.Small));
+  if (panel.headerImagePosition === 'bottom') {
+    addHeaderImage();
+    if (panel.headerImageUrl && panel.imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    }
+  }
   const actionRow = new ActionRowBuilder().addComponents(buttons);
+  if (panel.buttonDividerEnabled) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
   if (panel.buttonPosition !== 'outside') container.addActionRowComponents(actionRow);
   return {
     flags: MessageFlags.IsComponentsV2,
@@ -634,7 +654,7 @@ async function handlePoliceDashboardCommand(interaction, ctx) {
 }
 
 function policeDashboardPayload(db) {
-  const { getPanelEditorConfig, interpolatePanelText, applyPanelCustomization } = require('./panelEditor');
+  const { getPanelEditorConfig, interpolatePanelText, applyPanelCustomization, applyPanelButtonPosition } = require('./panelEditor');
   const data = getPanelEditorConfig(db, 'police_dashboard');
   const variables = {};
   const parsedColor = Number.parseInt(data.colorHex.replace(/^#/, ''), 16);
@@ -654,6 +674,18 @@ function policeDashboardPayload(db) {
     new ActionRowBuilder().addComponents(buttons[3]),
   ], variables);
   const container = new ContainerBuilder().setAccentColor(customized.embed.data.color);
+  const addHeaderImage = () => {
+    if (!data.headerImageUrl) return;
+    const image = new MediaGalleryItemBuilder().setURL(data.headerImageUrl);
+    if (data.headerImageAltText) image.setDescription(data.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+  };
+  if (data.headerImagePosition !== 'bottom') addHeaderImage();
+  if (data.headerImageUrl && data.imageDividerEnabled) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
     `## ${customized.embed.data.title}\n${customized.embed.data.description || ' '}`,
   ));
@@ -667,13 +699,26 @@ function policeDashboardPayload(db) {
       .setDivider(true)
       .setSpacing(SeparatorSpacingSize.Small));
   }
+  if (data.headerImagePosition === 'bottom') {
+    addHeaderImage();
+    if (data.headerImageUrl && data.imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true)
+        .setSpacing(SeparatorSpacingSize.Small));
+    }
+  }
+  if (data.buttonDividerEnabled && container.components.at(-1)?.data?.type !== 14) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
   for (const row of customized.components) container.addActionRowComponents(row);
-  return {
+  return applyPanelButtonPosition({
     flags: MessageFlags.IsComponentsV2,
     embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
-  };
+  }, data.buttonPosition, data);
 }
 
 function citationModal(userId) {

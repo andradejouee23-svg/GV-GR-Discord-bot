@@ -3,11 +3,19 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { EmbedBuilder, MessageFlags, StickerFormatType } = require('discord.js');
+const {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  MessageFlags,
+  StickerFormatType,
+} = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const {
   applyPanelCustomization,
+  applyPanelButtonPosition,
   getPanelEditorConfig,
   handlePanelEditorButton,
   handlePanelEditorCommand,
@@ -16,6 +24,7 @@ const {
   panelDefinitions,
   renderPanelEmbed,
   renderPanelPayload,
+  refreshExistingPanel,
 } = require('../src/commands/panelEditor');
 const { setConfigValue } = require('../src/utils/discord');
 const { issueTicket } = require('../src/commands/tickets');
@@ -513,7 +522,31 @@ test('citation editor changes only display text and refreshes saved public ticke
   }), { db: env.db });
   assert.match(updatedPreview.embeds[0].data.description, /Example citation reason/);
   assert.match(updatedPreview.embeds[0].data.description, /Payment deadline/);
-  const saveButton = updatedPreview.components.flatMap((row) => row.components)
+  const imageButton = updatedPreview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:image:'));
+  const imageModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: imageButton.data.custom_id,
+    showModal: async (value) => value,
+  }), { db: env.db });
+  const imagePreview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: imageModal.data.custom_id,
+    fields: { getTextInputValue: (key) => key === 'image' ? 'https://example.com/citation.png' : 'Public citation information image' },
+  }), { db: env.db });
+  const layoutId = imagePreview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:layout:')).data.custom_id;
+  const layoutPreview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutId,
+    values: ['image_divider_on'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const finalPreview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutId,
+    values: ['button_divider_on'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(layoutPreview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:layout:')).data.placeholder, /Image divider on/);
+  const saveButton = finalPreview.components.flatMap((row) => row.components)
     .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'));
   const saved = await handlePanelEditorButton(managerInteraction(env, {
     customId: saveButton.data.custom_id,
@@ -524,6 +557,12 @@ test('citation editor changes only display text and refreshes saved public ticke
   assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Payment deadline/);
   assert.match(JSON.stringify(env.edits[0].components[0].toJSON()), /Speeding/);
   assert.equal(env.edits[0].flags, MessageFlags.IsComponentsV2);
+  const citationComponents = env.edits[0].components[0].toJSON().components;
+  const imageIndex = citationComponents.findIndex((component) => component.type === 12);
+  assert.equal(citationComponents[imageIndex].items[0].description, 'Public citation information image');
+  assert.equal(citationComponents[imageIndex + 1].type, 14);
+  const buttonIndex = citationComponents.findIndex((component) => component.type === 1);
+  assert.equal(citationComponents[buttonIndex - 1].type, 14);
   assert.equal(getPanelEditorConfig(env.db, 'ticket_citation').title, 'GV GR Ticket #{{ticket_id}}');
 });
 
@@ -621,7 +660,7 @@ test('panel section edits replace old vehicle instructions and blank sections cl
   assert.doesNotMatch(clearedDisplay, /CIVILIAN VEHICLES ONLY|Prepare|Decision and status/);
 });
 
-test('Town Jobs editor only changes display text and its in-panel top image', async (t) => {
+test('Town Jobs editor changes text, image placement, and button layout', async (t) => {
   const env = setup(t);
   const roleId = '1666064708795306151';
   setConfigValue(env.db, 'TOWN_JOBS_PANEL_CHANNEL_ID', channelId);
@@ -636,7 +675,7 @@ test('Town Jobs editor only changes display text and its in-panel top image', as
   }), { db: env.db });
   assert.match(getPanelEditorConfig(env.db, 'townjobs').headerImageUrl, /placehold\.co/);
   assert.deepEqual(preview.components.flatMap((row) => row.components).map((button) => button.data.custom_id.split(':')[2]), [
-    'text', 'image', 'save', 'cancel', 'button_position', 'channel',
+    'text', 'image', 'position', 'save', 'cancel', 'button_position', 'layout', 'channel',
   ]);
   const textModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: preview.components[0].components[0].data.custom_id, showModal: async (modal) => modal,
@@ -677,4 +716,156 @@ test('Town Jobs editor only changes display text and its in-panel top image', as
   const persistedSettings = getPanelEditorConfig(env.db, 'townjobs');
   assert.equal(persistedSettings.title, 'Greenville Careers');
   assert.equal(persistedSettings.headerImageUrl, 'https://example.com/town-jobs.png');
+});
+
+test('permanent panel layout saves image alt text and dividers for embed and Components V2 panels', async (t) => {
+  const env = setup(t);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select', values: ['driver_license'], update: async (payload) => payload,
+  }), { db: env.db });
+  const imageModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: preview.components[0].components.find((button) => button.data.custom_id.startsWith('gv:panel_editor:image:')).data.custom_id,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  const imagePreview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: imageModal.data.custom_id,
+    fields: { getTextInputValue: (key) => key === 'image' ? 'https://example.com/driver-test.png' : 'A road sign used in the driver test' },
+  }), { db: env.db });
+  const layoutId = imagePreview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:layout:')).data.custom_id;
+  const imageDivider = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutId, values: ['image_divider_on'], update: async (payload) => payload,
+  }), { db: env.db });
+  const buttonDivider = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutId, values: ['button_divider_on'], update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(imageDivider.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:layout:')).data.placeholder, /Image divider on/);
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: buttonDivider.components[1].components[0].data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+
+  const saved = getPanelEditorConfig(env.db, 'driver_license');
+  assert.equal(saved.headerImageAltText, 'A road sign used in the driver test');
+  assert.equal(saved.imageDividerEnabled, true);
+  assert.equal(saved.buttonDividerEnabled, true);
+  const rendered = await renderPanelPayload(env.db, 'driver_license', env.client);
+  assert.equal(rendered.flags, MessageFlags.IsComponentsV2);
+  const container = rendered.components.find((component) => component.data?.type === 17);
+  const items = container.toJSON().components;
+  const imageIndex = items.findIndex((component) => component.type === 12);
+  assert.equal(items[imageIndex].items[0].description, 'A road sign used in the driver test');
+  assert.equal(items[imageIndex + 1].type, 14);
+  assert.equal(items.at(-1).type, 14);
+  assert.ok(rendered.components.slice(1).some((component) => component.data?.type === 1));
+
+  const legacyPayload = applyPanelButtonPosition({
+    embeds: [new EmbedBuilder().setTitle('Legacy panel').setDescription('Panel details.')],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('gv:test:open').setLabel('Open').setStyle(ButtonStyle.Primary),
+    )],
+  }, 'outside', {
+    headerImageUrl: 'https://example.com/legacy.png',
+    headerImageAltText: 'Legacy panel image',
+    headerImagePosition: 'top',
+    imageDividerEnabled: true,
+    buttonDividerEnabled: true,
+  });
+  assert.equal(legacyPayload.flags, MessageFlags.IsComponentsV2);
+  const legacyContainer = legacyPayload.components[0].toJSON();
+  assert.equal(legacyContainer.components[0].items[0].description, 'Legacy panel image');
+  assert.equal(legacyContainer.components[1].type, 14);
+  assert.equal(legacyContainer.components.at(-1).type, 14);
+  assert.equal(legacyPayload.components[1].components[0].data.custom_id, 'gv:test:open');
+});
+
+test('permanent panel image, divider, and layout settings publish and update every managed panel', async (t) => {
+  const env = setup(t);
+  env.guild.members.cache = { filter: () => ({ size: 0 }) };
+  env.guild.members.fetch = async () => {};
+  setConfigValue(env.db, 'TOWN_JOBS_ROLE_OPTIONS', [{
+    id: 'a1b2c3d4', roleId: managerRoleId, label: 'Mechanic', description: 'Repair vehicles.',
+    emoji: '', action: 'give', style: 'primary',
+  }]);
+
+  const targets = {
+    staff: ['STAFF_ACTIVITY_CHANNEL_ID', 'panel_message'],
+    police_dashboard: ['POLICE_DASHBOARD_PANEL_CHANNEL_ID', 'POLICE_DASHBOARD_PANEL_MESSAGE_ID'],
+    economy: ['ECONOMY_PANEL_MESSAGE_CHANNEL_ID', 'ECONOMY_PANEL_MESSAGE_ID'],
+    economy_daily: ['ECONOMY_DAILY_PANEL_MESSAGE_CHANNEL_ID', 'ECONOMY_DAILY_PANEL_MESSAGE_ID'],
+    townjobs: ['TOWN_JOBS_PANEL_CHANNEL_ID', 'TOWN_JOBS_PANEL_MESSAGE_ID'],
+    vehicle: ['VEHICLE_REGISTRATION_CHANNEL_ID', 'vehicle_panel_message_id'],
+    atsv: ['ATSV_PANEL_CHANNEL_ID', 'ATSV_PANEL_MESSAGE_ID'],
+    driver_license: ['DRIVER_LICENSE_PANEL_CHANNEL_ID', 'DRIVER_LICENSE_PANEL_MESSAGE_ID'],
+  };
+  const now = new Date().toISOString();
+  for (const [panelKey, [channelConfig, messageConfig]] of Object.entries(targets)) {
+    setConfigValue(env.db, channelConfig, channelId);
+    setConfigValue(env.db, messageConfig, oldMessageId);
+    const position = panelDefinitions[panelKey].buttonPosition ?? 'auto';
+    env.db.prepare(`
+      INSERT INTO panel_editor_configs (
+        panel_key, header_image_url, header_image_alt_text, header_image_position,
+        image_divider_enabled, button_divider_enabled, button_position, updated_by, updated_at
+      ) VALUES (?, ?, ?, 'bottom', 1, 1, ?, ?, ?)
+    `).run(
+      panelKey,
+      `https://example.com/${panelKey}.png`,
+      `${panelKey} accessible image description`,
+      position,
+      managerId,
+      now,
+    );
+
+    const data = getPanelEditorConfig(env.db, panelKey);
+    const result = await refreshExistingPanel(env.client, env.db, panelKey, data);
+    assert.equal(result.refreshed, true, `${panelKey} should update its saved message`);
+    const payload = env.edits.at(-1);
+    assert.equal(payload.flags, MessageFlags.IsComponentsV2, `${panelKey} should render as Components V2`);
+    const container = payload.components.find((component) => component.data?.type === 17).toJSON();
+    const imageIndex = container.components.findIndex((component) => component.type === 12);
+    assert.notEqual(imageIndex, -1, `${panelKey} should include its configured image`);
+    assert.equal(container.components[imageIndex].items[0].description, `${panelKey} accessible image description`);
+    assert.equal(container.components[imageIndex + 1].type, 14, `${panelKey} should divide after the image`);
+    const buttonIndex = container.components.findIndex((component) => component.type === 1);
+    if (buttonIndex === -1) assert.equal(container.components.at(-1).type, 14);
+    else assert.equal(container.components[buttonIndex - 1].type, 14);
+  }
+  assert.equal(env.edits.length, Object.keys(targets).length);
+
+  setConfigValue(env.db, 'DRIVER_LICENSE_PANEL_MESSAGE_ID', null);
+  const sendResult = await refreshExistingPanel(env.client, env.db, 'driver_license', getPanelEditorConfig(env.db, 'driver_license'));
+  assert.equal(sendResult.refreshed, true);
+  assert.equal(env.sends.length, 1, 'a missing saved message should publish a replacement');
+});
+
+test('giveaway panel editor updates render the saved image, alt text, and dividers', async (t) => {
+  const env = setup(t);
+  const now = new Date().toISOString();
+  const giveawayId = 'c0ffee00-0000-4000-8000-000000000001';
+  env.db.prepare(`
+    INSERT INTO giveaways (
+      giveaway_id, guild_id, channel_id, message_id, prize, winner_count, entry_limit,
+      status, ends_at, winners_json, created_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, 'Example prize', 1, 0, 'active', ?, '[]', ?, ?, ?)
+  `).run(giveawayId, config.SERVER_ID, channelId, oldMessageId,
+    new Date(Date.now() + 60 * 60_000).toISOString(), managerId, now, now);
+  env.db.prepare(`
+    INSERT INTO panel_editor_configs (
+      panel_key, header_image_url, header_image_alt_text, header_image_position,
+      image_divider_enabled, button_divider_enabled, button_position, updated_by, updated_at
+    ) VALUES ('giveaway', 'https://example.com/giveaway.png', 'Giveaway prize image', 'bottom', 1, 1, 'inside', ?, ?)
+  `).run(managerId, now);
+
+  const result = await refreshExistingPanel(env.client, env.db, 'giveaway', getPanelEditorConfig(env.db, 'giveaway'));
+  assert.equal(result.refreshed, true);
+  const payload = env.edits[0];
+  assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+  const container = payload.components[0].toJSON();
+  const imageIndex = container.components.findIndex((component) => component.type === 12);
+  assert.equal(container.components[imageIndex].items[0].description, 'Giveaway prize image');
+  assert.equal(container.components[imageIndex + 1].type, 14);
+  const buttonIndex = container.components.findIndex((component) => component.type === 1);
+  assert.equal(container.components[buttonIndex - 1].type, 14);
 });

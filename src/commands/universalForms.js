@@ -469,7 +469,7 @@ function formDetailsPayload(db, formId, notice = '') {
     ? [
       '**Testing editor**',
       'Use **Add Testing Question**. Each question uses one title, one description, four labeled answers, one correct answer, and optional dividers.',
-      'Use **Easy Testing Setup** for the passing score, result channel, reviewer roles, pass role, and confirmation.',
+      'Use **Easy Testing Setup** for the passing score, result channel, reviewer roles, pass role, and custom submission message. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
     ].join('\n')
     : form.workflow_type === 'role_grant'
       ? '**Role-Grant editor**\nUse **Add Question** for applicant questions, then **Set Role to Grant** for approval settings.'
@@ -698,8 +698,9 @@ function formSettingsModal(form) {
     .setStyle(TextInputStyle.Short).setMaxLength(20).setRequired(false);
   const rolesInput = new TextInputBuilder().setCustomId('roles').setLabel('Review role IDs (comma-separated)')
     .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false);
-  const confirmationInput = new TextInputBuilder().setCustomId('confirmation').setLabel('Private confirmation message')
-    .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false);
+  const confirmationInput = new TextInputBuilder().setCustomId('confirmation').setLabel('Submission confirmation message')
+    .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false)
+    .setPlaceholder('Optional; for tests use {{result}}, {{score}}, {{total}}, {{passing_score}}');
   if (form.description) descriptionInput.setValue(form.description);
   if (form.destination_channel_id) channelInput.setValue(form.destination_channel_id);
   const reviewRoleIds = JSON.parse(form.review_role_ids_json).join(', ');
@@ -757,8 +758,8 @@ function questionModal(formId, question) {
 
 function testingSetupModal(form) {
   const confirmation = new TextInputBuilder().setCustomId('confirmation')
-    .setLabel('Custom pass message').setStyle(TextInputStyle.Paragraph).setMaxLength(1000)
-    .setRequired(false).setPlaceholder('Blank uses the automatic score summary');
+    .setLabel('Custom submission message').setStyle(TextInputStyle.Paragraph).setMaxLength(1000)
+    .setRequired(false).setPlaceholder('Shown for pass or fail. Tokens: {{result}}, {{score}}, {{total}}, {{passing_score}}');
   if (form.confirmation_message) confirmation.setValue(form.confirmation_message);
   return new ModalBuilder()
     .setCustomId(`mgmt:uf:modal:testing:${form.form_id}`)
@@ -1201,6 +1202,10 @@ async function handleTestingAnswer(interaction, ctx) {
   const nextPanel = testingQuestionPanel(form, questions, draftWithAnswers);
   if (nextPanel) return interaction.update(nextPanel);
 
+  if (typeof interaction.deferUpdate === 'function' && !interaction.deferred && !interaction.replied) {
+    await interaction.deferUpdate();
+  }
+
   const scoredQuestions = questions.filter((question) => Number.isSafeInteger(question.correct_option));
   let score = 0;
   const answerMap = new Map(answers.map((answer) => [answer.question_id, answer.value]));
@@ -1266,25 +1271,31 @@ async function handleTestingAnswer(interaction, ctx) {
       console.error(`Could not post Testing result ${submissionId}:`, error.message);
     }
   }
-  const defaultPassMessage = `Testing complete: **PASSED** (${score}/${questions.length}).`;
-  const passMessage = form.confirmation_message
+  const defaultMessage = passed
+    ? `Testing complete: **PASSED** (${score}/${questions.length}).`
+    : `Testing complete: **FAILED** (${score}/${questions.length}). Required passing score: ${form.passing_score}.`;
+  const submissionMessage = form.confirmation_message
     ? form.confirmation_message
+      .replaceAll('{{result}}', passed ? 'passed' : 'failed')
       .replaceAll('{{score}}', String(score))
       .replaceAll('{{total}}', String(questions.length))
       .replaceAll('{{passing_score}}', String(form.passing_score))
-    : defaultPassMessage;
-  return interaction.update({
+    : defaultMessage;
+  const result = {
     content: passed
-      ? `${passMessage}${form.grant_role_id
+      ? `${submissionMessage}${form.grant_role_id
         ? passRoleGranted
           ? ' Your pass role was granted.'
           : ' Your score passed, but the bot could not grant the configured role. Please contact staff.'
         : ''}`
-      : `Testing complete: **FAILED** (${score}/${questions.length}). Required passing score: ${form.passing_score}.`,
+      : submissionMessage,
     embeds: [],
     components: [],
     allowedMentions: { parse: [] },
-  });
+  };
+  return interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(result)
+    : interaction.update(result);
 }
 
 async function handleButtonChoiceAnswer(interaction, ctx) {

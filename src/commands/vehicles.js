@@ -11,8 +11,6 @@ const {
   MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
-  SeparatorBuilder,
-  SeparatorSpacingSize,
   StringSelectMenuBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
@@ -20,6 +18,7 @@ const {
   UserSelectMenuBuilder,
 } = require('discord.js');
 const config = require('../../config');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const {
   ensureManagement,
 } = require('./staff');
@@ -178,10 +177,14 @@ function vehiclePanelPayload(db) {
     remaining = remaining.slice(splitAt).trimStart();
   }
   if (remaining) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(remaining));
-  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   container.addActionRowComponents(customized.components[0]);
   if (settings.headerImagePosition === 'bottom') addImage();
-  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
+  return applyPanelButtonPosition({
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
+    allowedMentions: { parse: [] },
+  }, settings.buttonPosition, settings);
 }
 
 function vehicleDescription(vehicle) {

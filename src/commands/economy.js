@@ -19,6 +19,7 @@ const {
   UserSelectMenuBuilder,
 } = require('discord.js');
 const config = require('../../config');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const { ensureManagement: ensureStaffManagement } = require('./staff');
 const { getTownJobOptions } = require('./townJobs');
 const {
@@ -1229,7 +1230,14 @@ function splitPanelText(content) {
   return displays;
 }
 
-function economyPanelPayloadFromEmbed(embed, components, accentColor, { includeImage = false, imagePosition = 'top' } = {}) {
+function economyPanelPayloadFromEmbed(embed, components, accentColor, {
+  includeImage = false,
+  imagePosition = 'top',
+  headerImageUrl = '',
+  headerImageAltText = '',
+  imageDividerEnabled = false,
+  buttonDividerEnabled = true,
+} = {}) {
   const sections = [
     embed.data.author?.name ? `-# ${embed.data.author.name}` : '',
     `## ${embed.data.title || 'GV GR Economy'}`,
@@ -1240,22 +1248,33 @@ function economyPanelPayloadFromEmbed(embed, components, accentColor, { includeI
   const textParts = splitPanelText(sections.join('\n\n'));
   if (textParts.length > 6) throw new Error('Economy panel text is too long to fit in the Components V2 panel. Reduce its description or custom sections.');
   const container = new ContainerBuilder().setAccentColor(embed.data.color ?? accentColor);
-  if (includeImage && embed.data.image?.url && imagePosition !== 'bottom') {
-    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(embed.data.image.url),
-    ));
+  const imageUrl = headerImageUrl || (includeImage ? embed.data.image?.url : '');
+  const addImage = () => {
+    if (!imageUrl) return;
+    const image = new MediaGalleryItemBuilder().setURL(imageUrl);
+    if (headerImageAltText) image.setDescription(headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+  };
+  if (imagePosition !== 'bottom') {
+    addImage();
+    if (imageUrl && imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    }
   }
   for (const text of textParts) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
   }
-  if (includeImage && embed.data.image?.url && imagePosition === 'bottom') {
-    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(embed.data.image.url),
-    ));
+  if (imagePosition === 'bottom') {
+    addImage();
+    if (imageUrl && imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    }
   }
-  container.addSeparatorComponents(new SeparatorBuilder()
-    .setDivider(true)
-    .setSpacing(SeparatorSpacingSize.Small));
+  if (buttonDividerEnabled) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
   for (const row of components) container.addActionRowComponents(row);
   return {
     flags: MessageFlags.IsComponentsV2,
@@ -1277,20 +1296,32 @@ function economyPanelPayload(settings, db) {
   const customized = applyPanelCustomization(db, 'economy', economyPanelEmbed(settings), economyPanelComponents(), {
     currency: settings.currencyName,
   });
-  return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
+  const panel = getPanelEditorConfig(db, 'economy');
+  const payload = economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
     includeImage: true,
-    imagePosition: getPanelEditorConfig(db, 'economy').headerImagePosition,
+    imagePosition: panel.headerImagePosition,
+    headerImageUrl: panel.headerImageUrl,
+    headerImageAltText: panel.headerImageAltText,
+    imageDividerEnabled: panel.imageDividerEnabled,
+    buttonDividerEnabled: panel.buttonDividerEnabled,
   });
+  return applyPanelButtonPosition(payload, panel.buttonPosition, panel);
 }
 
 function economyDailyPanelPayload(settings, db) {
   const customized = applyPanelCustomization(db, 'economy_daily', economyDailyPanelEmbed(settings), economyDailyPanelComponents(), {
     currency: settings.currencyName,
   });
-  return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
+  const panel = getPanelEditorConfig(db, 'economy_daily');
+  const payload = economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
     includeImage: true,
-    imagePosition: getPanelEditorConfig(db, 'economy_daily').headerImagePosition,
+    imagePosition: panel.headerImagePosition,
+    headerImageUrl: panel.headerImageUrl,
+    headerImageAltText: panel.headerImageAltText,
+    imageDividerEnabled: panel.imageDividerEnabled,
+    buttonDividerEnabled: panel.buttonDividerEnabled,
   });
+  return applyPanelButtonPosition(payload, panel.buttonPosition, panel);
 }
 
 const deliveryScenarios = [

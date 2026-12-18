@@ -11,8 +11,6 @@ const {
   MediaGalleryItemBuilder,
   MessageFlags,
   PermissionFlagsBits,
-  SeparatorBuilder,
-  SeparatorSpacingSize,
   StringSelectMenuBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
@@ -27,6 +25,7 @@ const {
   validId,
 } = require('../utils/discord');
 const { getPanelEditorConfig, removeStoredPanelHeader } = require('./panelEditor');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
 const buttonStyles = {
   primary: ButtonStyle.Primary,
@@ -108,6 +107,10 @@ function getTownJobsDisplaySettings(db) {
     description: editor.description,
     headerImageUrl: editor.headerImageUrl,
     headerImageAltText: editor.headerImageAltText,
+    headerImagePosition: editor.headerImagePosition,
+    imageDividerEnabled: editor.imageDividerEnabled,
+    buttonDividerEnabled: editor.buttonDividerEnabled,
+    buttonPosition: editor.buttonPosition,
   };
 }
 
@@ -139,22 +142,20 @@ function townJobsPanelPayload(db) {
   if (settingsError) throw new Error(settingsError);
   const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management);
   if (settings.headerImageUrl) {
-    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(settings.headerImageUrl)
-        .setDescription(settings.headerImageAltText || 'GV GR Town Jobs'),
-    ));
+    const image = new MediaGalleryItemBuilder().setURL(settings.headerImageUrl);
+    if (settings.headerImageAltText) image.setDescription(settings.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
   }
   for (const text of splitTextDisplay(townJobsPanelText(settings))) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
   }
-  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   for (const row of makeJobComponents(settings.options)) container.addActionRowComponents(row);
-  return {
+  return applyPanelButtonPosition({
     flags: MessageFlags.IsComponentsV2,
     embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
-  };
+  }, settings.buttonPosition, settings);
 }
 
 function validateJobInput({ label, roleId, description = '', emoji = '', action = 'give', style = 'primary' }) {

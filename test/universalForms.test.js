@@ -140,6 +140,7 @@ test('Testing answer clicks advance and submit once', async (t) => {
     reviewRoleIds: [reviewerRoleId],
     workflowType: 'testing',
     passingScore: 1,
+    confirmationMessage: 'Test {{result}}: {{score}}/{{total}} (need {{passing_score}}).',
   });
   addOrUpdateQuestion(db, formId, null, {
     label: 'Which answer is correct?',
@@ -152,20 +153,52 @@ test('Testing answer clicks advance and submit once', async (t) => {
   const form = db.prepare('SELECT * FROM universal_forms WHERE form_id = ?').get(formId);
   const draft = startFormDraft(db, form, memberId);
   let updated;
-  const first = await handleTestingAnswer({
+  const events = [];
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: channelId,
+        isTextBased: () => true,
+        send: async () => { events.push('review'); return { id: 'result-copy' }; },
+      }),
+    },
+  };
+  const interaction = {
     customId: `gv:form:testing:${draft.draft_id}:${draft.questions[0].question_id}:1`,
     guildId,
     guild: managerGuild(),
     user: { id: memberId },
-    client: { channels: { fetch: async () => ({ id: channelId, isTextBased: () => true, send: async () => ({ id: 'result-copy' }) }) } },
-    update: async (payload) => { updated = payload; return payload; },
+    client,
+    deferred: false,
+    deferUpdate: async () => { interaction.deferred = true; events.push('acknowledged'); },
+    editReply: async (payload) => { updated = payload; events.push('edit-reply'); return payload; },
+    update: async (payload) => { updated = payload; events.push('update'); return payload; },
     reply: async (payload) => payload,
-  }, { db });
+  };
+  const first = await handleTestingAnswer(interaction, { db });
   assert.ok(first);
-  assert.match(updated?.content ?? first.content, /PASSED|Testing complete/);
+  assert.match(updated?.content ?? first.content, /Test passed: 1\/1 \(need 1\)/);
+  assert.deepEqual(events, ['acknowledged', 'review', 'edit-reply']);
   const submissions = db.prepare('SELECT * FROM universal_form_submissions WHERE form_id = ? AND user_id = ?').all(formId, memberId);
   assert.equal(submissions.length, 1);
   assert.equal(submissions[0].result_status, 'passed');
+
+  const retry = startFormDraft(db, form, memberId);
+  let failedConfirmation;
+  const failedInteraction = {
+    customId: `gv:form:testing:${retry.draft_id}:${retry.questions[0].question_id}:0`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: memberId },
+    client,
+    deferred: false,
+    deferUpdate: async () => { failedInteraction.deferred = true; },
+    editReply: async (payload) => { failedConfirmation = payload; return payload; },
+    update: async (payload) => { failedConfirmation = payload; return payload; },
+    reply: async (payload) => payload,
+  };
+  await handleTestingAnswer(failedInteraction, { db });
+  assert.match(failedConfirmation.content, /Test failed: 0\/1 \(need 1\)/);
 });
 
 test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and enables', async (t) => {
@@ -189,6 +222,15 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
   }, { db });
   assert.equal(setup.data.custom_id, `mgmt:uf:modal:testing:${testingId}`);
   assert.doesNotThrow(() => setup.toJSON());
+  assert.equal(setup.components[4].components[0].data.label, 'Custom submission message');
+  const formSettings = await handleUniversalFormsButton({
+    customId: `mgmt:uf:configure:${testingId}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(formSettings.components[4].components[0].data.label, 'Submission confirmation message');
   await handleUniversalFormsModal({
     customId: setup.data.custom_id,
     guildId,

@@ -84,9 +84,14 @@ async function welcomeNewMember(member, db, client) {
   const panel = getPanelEditorConfig(db, 'welcome');
   const container = new ContainerBuilder().setAccentColor(customized.embed.data.color ?? config.EMBED_COLORS.active);
   if (panel.headerImageUrl && panel.headerImagePosition === 'top') {
-    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(panel.headerImageUrl),
-    ));
+    const image = new MediaGalleryItemBuilder().setURL(panel.headerImageUrl);
+    if (panel.headerImageAltText) image.setDescription(panel.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+    if (panel.imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true)
+        .setSpacing(SeparatorSpacingSize.Small));
+    }
   }
   const welcomeSection = new SectionBuilder()
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${customized.embed.data.title ?? 'WELCOME TO GV GR!'}`))
@@ -107,13 +112,20 @@ async function welcomeNewMember(member, db, client) {
       .setContent(`-# ${customized.embed.data.footer.text}`));
   }
   if (panel.headerImageUrl && panel.headerImagePosition === 'bottom') {
-    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(panel.headerImageUrl),
-    ));
+    const image = new MediaGalleryItemBuilder().setURL(panel.headerImageUrl);
+    if (panel.headerImageAltText) image.setDescription(panel.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+    if (panel.imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true)
+        .setSpacing(SeparatorSpacingSize.Small));
+    }
   }
-  container.addSeparatorComponents(new SeparatorBuilder()
-    .setDivider(true)
-    .setSpacing(SeparatorSpacingSize.Small));
+  if (panel.buttonDividerEnabled) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
   for (const row of customized.components) container.addActionRowComponents(row);
   return welcomeChannel.send({
     flags: MessageFlags.IsComponentsV2,

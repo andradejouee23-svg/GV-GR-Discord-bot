@@ -6,9 +6,6 @@ const {
   ChannelSelectMenuBuilder,
   ChannelType,
   ContainerBuilder,
-  EmbedBuilder,
-  MediaGalleryBuilder,
-  MediaGalleryItemBuilder,
   MessageFlags,
   ModalBuilder,
   StringSelectMenuBuilder,
@@ -26,8 +23,8 @@ const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const draftLifetimeMs = 30 * 60_000;
 const panelDefinitions = {
   staff: { label: 'Staff Duty Panel', title: '🕐 GV GR STAFF DUTY', description: 'Clock in, clock out, or check who is currently on duty.', color: '#8B63C7', buttonPosition: 'inside' },
-  economy: { label: 'Economy Panel', title: '💰 GV GR | ECONOMY', description: 'Manage your virtual roleplay money from one place.', color: '#1F7AE0' },
-  economy_daily: { label: 'Daily Economy Panel', title: '💰 GV GR | DAILY ECONOMY', description: 'Wallet, games, and shop.', color: '#1F7AE0' },
+  economy: { label: 'Economy Panel', title: '💰 GV GR | ECONOMY', description: 'Manage your virtual roleplay money from one place.', color: '#1F7AE0', buttonDividerEnabled: true },
+  economy_daily: { label: 'Daily Economy Panel', title: '💰 GV GR | DAILY ECONOMY', description: 'Wallet, games, and shop.', color: '#1F7AE0', buttonDividerEnabled: true },
   economy_games: { label: 'Games Arcade', title: '🎮 GV GR Games Arcade', description: 'Choose a game below. Wagers are limited to {{max_bet}}. Completed results are private unless you choose to share them.', color: '#1F7AE0' },
   economy_game_result: { label: 'Economy Game Results', title: '🎮 {{game_name}} Result', description: '<@{{player_id}}> {{result}}\n\n**Wager:** {{wager}}\n**Payout:** {{payout}}', color: '#1F7AE0' },
   session_quick_start: { label: 'Quick Start Session Defaults', title: '🎙️ Quick Start Session', description: 'Edit the defaults used by Quick Start and the Session Started announcement template.', color: '#4388D1' },
@@ -35,14 +32,15 @@ const panelDefinitions = {
   connect_four_challenge: { label: 'Connect Four Challenge', title: '🟡 CONNECT FOUR CHALLENGE', description: 'A player is looking for an opponent!', color: '#F1C40F' },
   connect_four_active: { label: 'Connect Four Active Match', title: '🔴 CONNECT FOUR', description: 'Match in progress.', color: '#E74C3C' },
   connect_four_completed: { label: 'Connect Four Completed Match', title: '🏆 CONNECT FOUR COMPLETE', description: 'The match has finished.', color: '#36A765' },
-  ticket_citation: { label: 'Public Citation Ticket', title: '🚔 Citation • Ticket #{{ticket_id}}', description: 'A citation was issued to {{member}}. Review the details below and pay using your GV GR wallet.', color: '#E6B83F' },
-  police_dashboard: { label: 'Police Dashboard', title: '🚓 GV GR Police Dashboard', description: 'Public dashboard • Police and Management controls are role-restricted. Ticket results and lookups are private.', color: '#8B63C7' },
+  ticket_citation: { label: 'Public Citation Ticket', title: '🚔 Citation • Ticket #{{ticket_id}}', description: 'A citation was issued to {{member}}. Review the details below and pay using your GV GR wallet.', color: '#E6B83F', buttonDividerEnabled: true },
+  police_dashboard: { label: 'Police Dashboard', title: '🚓 GV GR Police Dashboard', description: 'Public dashboard • Police and Management controls are role-restricted. Ticket results and lookups are private.', color: '#8B63C7', buttonDividerEnabled: true },
   shop: { label: 'Economy Shop', title: '🛍️ GV GR Shop', description: 'Browse available GV GR products.', color: '#9B5DE5', buttonPosition: 'inside' },
   townjobs: {
     label: 'Town Jobs Panel',
     title: 'GV GR | TOWN JOBS',
     description: 'Choose a Town Job below.',
     color: '#8B63C7',
+    buttonDividerEnabled: true,
     headerImageUrl: 'https://placehold.co/1200x360/2B2D31/8B63C7.png?text=GV+GR+Town+Jobs',
   },
   vehicle: {
@@ -50,11 +48,12 @@ const panelDefinitions = {
     title: '🚘 GV GR VEHICLE REGISTRATION',
     description: 'Register your roleplay vehicle before driving it in Greenville. Applications are reviewed by GV GR staff.',
     color: '#36A765',
+    buttonDividerEnabled: true,
     headerImageUrl: 'https://placehold.co/1200x360/2B2D31/36A765.png?text=GV+GR+Vehicle+Registration',
   },
   atsv: { label: 'ATSV Traffic Test', title: '🚦 GV GR • ATSV TRAFFIC TEST', description: 'Complete the traffic knowledge test to receive ATSV certification.', color: '#4388D1' },
   driver_license: { label: 'Driver Application', title: '🪪 GV GR • DRIVER APPLICATION', description: 'Apply for GV GR driver certification. A real-life driver license is not required.', color: '#4388D1' },
-  welcome: { label: 'Welcome Messages', title: 'WELCOME TO GV GR!', description: 'Welcome to Greenville RP. We are glad you are here.', color: '#36A765' },
+  welcome: { label: 'Welcome Messages', title: 'WELCOME TO GV GR!', description: 'Welcome to Greenville RP. We are glad you are here.', color: '#36A765', buttonDividerEnabled: true },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
 };
 const panelTemplateVariableGuide = {
@@ -146,6 +145,10 @@ function getPanelEditorConfig(db, panelKey) {
     headerImageUrl: row?.header_image_url ?? defaults.headerImageUrl ?? '',
     headerImageAltText: row?.header_image_alt_text ?? '',
     headerImagePosition: row?.header_image_position === 'bottom' ? 'bottom' : 'top',
+    imageDividerEnabled: Boolean(row?.image_divider_enabled),
+    buttonDividerEnabled: row?.button_divider_enabled == null
+      ? Boolean(defaults.buttonDividerEnabled)
+      : Boolean(row.button_divider_enabled),
     buttonPosition: ['inside', 'outside'].includes(row?.button_position) ? row.button_position : defaults.buttonPosition ?? 'auto',
     fields: row ? JSON.parse(row.fields_json ?? '[]') : [],
     fieldsReplace: Boolean(row?.fields_replace),
@@ -242,6 +245,8 @@ function editorButtons(draft) {
     return [
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Title, Description & Footer').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`).setLabel(draft.data.headerImageUrl ? 'Replace / Remove Image' : 'Add Image').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`).setLabel(`Image: ${draft.data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`).setStyle(ButtonStyle.Secondary),
       ),
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`).setLabel('Save & Update Citations').setEmoji('✅').setStyle(ButtonStyle.Success),
@@ -254,6 +259,8 @@ function editorButtons(draft) {
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Title, Description & Footer').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId(`gv:panel_editor:color:${draft.draft_id}`).setLabel('Edit HEX Color').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`).setLabel(draft.data.headerImageUrl ? 'Replace / Remove Image' : 'Add Image').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`).setLabel(`Image: ${draft.data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`).setStyle(ButtonStyle.Secondary),
       ),
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`).setLabel('Save & Update Dashboard').setEmoji('✅').setStyle(ButtonStyle.Success),
@@ -265,7 +272,8 @@ function editorButtons(draft) {
     return [
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Text Display').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`).setLabel('Replace / Remove Top Image').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`).setLabel('Replace / Remove Image').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`).setLabel(`Image: ${draft.data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`).setStyle(ButtonStyle.Secondary),
       ),
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`).setLabel('Save & Update Panel').setEmoji('✅').setStyle(ButtonStyle.Success),
@@ -286,6 +294,19 @@ function editorButtons(draft) {
       new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
     ),
   ];
+}
+
+function panelLayoutMenu(draft) {
+  const data = draft.data;
+  return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+    .setCustomId(`gv:panel_editor:layout:${draft.draft_id}`)
+    .setPlaceholder(`Image divider ${data.imageDividerEnabled ? 'on' : 'off'} • Button divider ${data.buttonDividerEnabled ? 'on' : 'off'}`)
+    .addOptions([
+      { label: 'Show divider after image', value: 'image_divider_on' },
+      { label: 'Hide divider after image', value: 'image_divider_off' },
+      { label: 'Show divider before buttons', value: 'button_divider_on' },
+      { label: 'Hide divider before buttons', value: 'button_divider_off' },
+    ]));
 }
 
 function editorPreview(draft) {
@@ -378,6 +399,14 @@ function editorPreview(draft) {
     name: 'Supported template variables',
     value: [...commonPanelVariables, ...templateVariables].join('\n').slice(0, 1024),
   });
+  embed.addFields({
+    name: 'Image layout',
+    value: [
+      `Image: ${data.headerImageUrl ? `${data.headerImagePosition === 'bottom' ? 'bottom' : 'top'}${data.headerImageAltText ? ' (alt text set)' : ''}` : 'none'}`,
+      `Divider after image: ${data.imageDividerEnabled ? 'On' : 'Off'}`,
+      `Divider before buttons: ${data.buttonDividerEnabled ? 'On' : 'Off'}`,
+    ].join('\n'),
+  });
   const embeds = data.headerImageUrl && isHttpsUrl(data.headerImageUrl)
     ? [embed.setImage(data.headerImageUrl)]
     : [embed];
@@ -389,6 +418,7 @@ function editorPreview(draft) {
       { label: 'Inside the panel', value: 'inside', default: data.buttonPosition === 'inside' },
       { label: 'Outside the panel', value: 'outside', default: data.buttonPosition === 'outside' },
     ])));
+  controls.push(panelLayoutMenu(draft));
   return {
     embeds,
     components: [
@@ -564,8 +594,8 @@ async function removeStoredPanelHeader(client, db, panelKey) {
 
 async function renderPanelPayload(db, key, client) {
   const settings = getPanelEditorConfig(db, key);
-  if (key === 'townjobs') return applyPanelButtonPosition(require('./townJobs').townJobsPanelPayload(db), settings.buttonPosition, settings);
-  if (key === 'police_dashboard') return applyPanelButtonPosition(require('./tickets').policeDashboardPayload(db), settings.buttonPosition, settings);
+  if (key === 'townjobs') return require('./townJobs').townJobsPanelPayload(db);
+  if (key === 'police_dashboard') return require('./tickets').policeDashboardPayload(db);
   let embed;
   let components;
   if (key === 'staff') {
@@ -576,14 +606,14 @@ async function renderPanelPayload(db, key, client) {
   } else if (key === 'economy') {
     const economy = require('./economy');
     const settings = economy.getEconomySettings(db);
-    return applyPanelButtonPosition(economy.economyPanelPayload(settings, db), getPanelEditorConfig(db, key).buttonPosition, getPanelEditorConfig(db, key));
+    return economy.economyPanelPayload(settings, db);
   } else if (key === 'economy_daily') {
     const economy = require('./economy');
     const settings = economy.getEconomySettings(db);
-    return applyPanelButtonPosition(economy.economyDailyPanelPayload(settings, db), getPanelEditorConfig(db, key).buttonPosition, getPanelEditorConfig(db, key));
+    return economy.economyDailyPanelPayload(settings, db);
   } else if (key === 'vehicle') {
     const vehicles = require('./vehicles');
-    return applyPanelButtonPosition(vehicles.vehiclePanelPayload(db), settings.buttonPosition, settings);
+    return vehicles.vehiclePanelPayload(db);
   } else if (key === 'atsv' || key === 'driver_license') {
     const applications = require('./applications');
     const payload = applications.applicationPanelPayload(key);
@@ -644,33 +674,6 @@ async function refreshExistingPanel(client, db, panelKey, data) {
   if ((!payload.flags || data.headerImageUrl) && !permissions.has(PermissionFlagsBits.EmbedLinks)) {
     return { refreshed: false, reason: 'permissions' };
   }
-  if (data.headerImageUrl && panelKey !== 'townjobs') {
-    if (payload.flags & MessageFlags.IsComponentsV2) {
-      const container = payload.components?.find((component) => typeof component.addMediaGalleryComponents === 'function');
-      if (container) {
-        const galleries = container.components.filter((component) => component.data?.type === 12);
-        for (const gallery of galleries) {
-          gallery.data.items = (gallery.data.items ?? [])
-            .filter((item) => item.data?.media?.url !== data.headerImageUrl);
-        }
-        container.components = container.components.filter((component) => component.data?.type !== 12
-          || (component.data.items ?? []).length > 0);
-        const alreadyPresent = container.components.some((component) => component.data?.type === 12
-          && component.data.items?.some((item) => item.data?.media?.url === data.headerImageUrl));
-        if (!alreadyPresent) {
-        const item = new MediaGalleryItemBuilder().setURL(data.headerImageUrl);
-        if (data.headerImageAltText) item.setDescription(data.headerImageAltText);
-        const gallery = new MediaGalleryBuilder().addItems(item);
-        if (panelKey === 'vehicle' && data.headerImagePosition === 'bottom') container.addMediaGalleryComponents(gallery);
-        else container.components.unshift(gallery);
-        }
-      }
-    } else if (!(payload.embeds ?? []).some((embed) => embed.data?.image?.url === data.headerImageUrl)) {
-      payload.embeds = [...(payload.embeds ?? []), new EmbedBuilder()
-        .setColor(parseHex(data.colorHex) ?? config.EMBED_COLORS.info)
-        .setImage(data.headerImageUrl)];
-    }
-  }
   let oldMessage;
   let oldMessageChannel = channel;
   if (validId(target.messageId)) {
@@ -704,18 +707,20 @@ async function saveConfiguration(interaction, ctx, draft) {
   const now = new Date().toISOString();
   ctx.db.prepare(`
     INSERT INTO panel_editor_configs (panel_key, title, description, footer_text, author_text, color_hex,
-      header_image_url, header_image_alt_text, header_image_position, button_position,
+      header_image_url, header_image_alt_text, header_image_position, image_divider_enabled, button_divider_enabled, button_position,
       fields_json, fields_replace, button_labels_json, updated_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(panel_key) DO UPDATE SET title = excluded.title, description = excluded.description,
       footer_text = excluded.footer_text, author_text = excluded.author_text, color_hex = excluded.color_hex,
       header_image_url = excluded.header_image_url, header_image_alt_text = excluded.header_image_alt_text,
-      header_image_position = excluded.header_image_position, button_position = excluded.button_position,
+      header_image_position = excluded.header_image_position, image_divider_enabled = excluded.image_divider_enabled,
+      button_divider_enabled = excluded.button_divider_enabled, button_position = excluded.button_position,
       fields_json = excluded.fields_json, fields_replace = excluded.fields_replace,
       button_labels_json = excluded.button_labels_json,
       updated_by = excluded.updated_by, updated_at = excluded.updated_at
   `).run(draft.panel_key, data.title, data.description, data.footerText, data.authorText, data.colorHex,
     data.headerImageUrl, data.headerImageAltText ?? '', data.headerImagePosition === 'bottom' ? 'bottom' : 'top',
+    Number(Boolean(data.imageDividerEnabled)), Number(Boolean(data.buttonDividerEnabled)),
     data.buttonPosition ?? 'auto', JSON.stringify(data.fields ?? []), data.fieldsReplace ? 1 : 0,
     JSON.stringify(data.buttonLabels), interaction.user.id, now);
   ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
@@ -785,7 +790,7 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
-  if (draft.panel_key === 'townjobs' && ['color', 'position', 'sections'].includes(match[1])) {
+  if (draft.panel_key === 'townjobs' && ['color', 'sections'].includes(match[1])) {
     return interaction.reply({ content: 'Town Jobs only supports editing its display text and top image.', ephemeral: true });
   }
   if (match[1] === 'text') return interaction.showModal(textModal(draft));
@@ -810,8 +815,34 @@ async function handlePanelEditorButton(interaction, ctx) {
 
 async function handlePanelEditorSelect(interaction, ctx) {
   if (interaction.customId !== 'gv:panel_editor:select'
-    && !interaction.customId.startsWith('gv:panel_editor:button_position:')) return null;
+    && !interaction.customId.startsWith('gv:panel_editor:button_position:')
+    && !interaction.customId.startsWith('gv:panel_editor:layout:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const layoutMatch = interaction.customId.match(/^gv:panel_editor:layout:([a-f0-9]{32})$/);
+  if (layoutMatch) {
+    const draft = getDraft(ctx.db, layoutMatch[1], interaction.user.id);
+    if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+    const [option] = interaction.values;
+    const options = {
+      image_divider_on: ['imageDividerEnabled', true],
+      image_divider_off: ['imageDividerEnabled', false],
+      button_divider_on: ['buttonDividerEnabled', true],
+      button_divider_off: ['buttonDividerEnabled', false],
+    };
+    if (!options[option]) {
+      return interaction.reply({ content: 'Choose a valid image or button divider option.', ephemeral: true });
+    }
+    const [key, value] = options[option];
+    draft.data[key] = value;
+    try {
+      const payload = await renderPanelPayload(ctx.db, draft.panel_key, interaction.client);
+      if (payload) applyPanelButtonPosition(payload, draft.data.buttonPosition, draft.data);
+    } catch (error) {
+      return interaction.reply({ content: error.message, ephemeral: true });
+    }
+    saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+    return interaction.update(editorPreview(draft));
+  }
   const positionMatch = interaction.customId.match(/^gv:panel_editor:button_position:([a-f0-9]{32})$/);
   if (positionMatch) {
     const draft = getDraft(ctx.db, positionMatch[1], interaction.user.id);

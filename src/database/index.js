@@ -665,6 +665,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       header_image_url TEXT,
       header_image_alt_text TEXT NOT NULL DEFAULT '',
       header_image_position TEXT NOT NULL DEFAULT 'top' CHECK(header_image_position IN ('top', 'bottom')),
+      image_divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(image_divider_enabled IN (0, 1)),
+      button_divider_enabled INTEGER CHECK(button_divider_enabled IN (0, 1)),
       button_position TEXT NOT NULL DEFAULT 'auto' CHECK(button_position IN ('auto', 'inside', 'outside')),
       fields_json TEXT NOT NULL DEFAULT '[]',
       button_labels_json TEXT NOT NULL DEFAULT '[]',
@@ -1169,6 +1171,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!panelEditorColumns.has('fields_replace')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN fields_replace INTEGER NOT NULL DEFAULT 0');
   if (!panelEditorColumns.has('header_image_alt_text')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_alt_text TEXT NOT NULL DEFAULT ''");
   if (!panelEditorColumns.has('header_image_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_position TEXT NOT NULL DEFAULT 'top'");
+  if (!panelEditorColumns.has('image_divider_enabled')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN image_divider_enabled INTEGER NOT NULL DEFAULT 0');
+  if (!panelEditorColumns.has('button_divider_enabled')) {
+    db.exec('ALTER TABLE panel_editor_configs ADD COLUMN button_divider_enabled INTEGER CHECK(button_divider_enabled IN (0, 1))');
+  }
   if (!panelEditorColumns.has('button_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN button_position TEXT NOT NULL DEFAULT 'auto'");
   if (!customPanelColumns.has('button_position')) {
     db.exec("ALTER TABLE custom_panels ADD COLUMN button_position TEXT NOT NULL DEFAULT 'outside' CHECK(button_position IN ('inside', 'outside'))");
