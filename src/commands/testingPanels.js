@@ -12,6 +12,8 @@ const {
   PermissionFlagsBits,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
+  RadioGroupBuilder,
+  RadioGroupOptionBuilder,
   SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
@@ -274,7 +276,7 @@ function testingPanelDetailsPayload(db, panelId, notice = '') {
   const questions = questionRows(db, panelId);
   const links = db.prepare('SELECT component_id FROM testing_panel_button_links WHERE panel_id = ?').all(panelId);
   const embed = makeEmbed(config.EMBED_COLORS.info, `🧪 ${displayPanelTitle(panel)}`,
-    `${notice ? `${notice}\n\n` : ''}${panel.description || 'No description set.'}\n\n**Panel ID:** \`${panel.panel_id}\`\n**Status:** ${panel.enabled ? 'Enabled' : 'Disabled'}\n**Passing score:** ${panel.passing_score}/${questions.length}\n**Results channel:** ${panel.results_channel_id ? `<#${panel.results_channel_id}>` : 'Not configured'}\n**Pass role:** ${panel.pass_role_id ? `<@&${panel.pass_role_id}>` : 'None'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ') : 'None'}\n\n${questions.length ? questions.map((question, index) => `${index + 1}. **${displayQuestionTitle(question, index)}** • Correct ${String.fromCharCode(65 + question.correct_answer)}`).join('\n') : 'No questions yet.'}`);
+    `${notice ? `${notice}\n\n` : ''}${panel.description || 'No description set.'}\n\n**Auto-grading:** On • Every question requires an answer\n**Panel ID:** \`${panel.panel_id}\`\n**Status:** ${panel.enabled ? 'Enabled' : 'Disabled'}\n**Passing score:** ${panel.passing_score}/${questions.length}\n**Results channel:** ${panel.results_channel_id ? `<#${panel.results_channel_id}>` : 'Not configured'}\n**Pass role:** ${panel.pass_role_id ? `<@&${panel.pass_role_id}>` : 'None'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ') : 'None'}\n\n${questions.length ? questions.map((question, index) => `${index + 1}. **${displayQuestionTitle(question, index)}** • Correct ${String.fromCharCode(65 + question.correct_answer)}`).join('\n') : 'No questions yet.'}`);
   const components = [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`mgmt:testing:add:${panelId}`).setLabel('Add Question').setEmoji('➕').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`mgmt:testing:settings:${panelId}`).setLabel('Test Settings').setStyle(ButtonStyle.Secondary),
@@ -340,14 +342,35 @@ function testingPanelPresentationModal(panel) {
 
 function testingQuestionModal(panelId, question = null) {
   const answers = question?.answers ?? [];
+  const title = new TextInputBuilder().setCustomId('title').setLabel('Question title (optional)')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(45)
+    .setPlaceholder('Leave blank to use Question 1, Question 2, etc.');
+  if (question?.title) title.setValue(question.title);
+  const description = new TextInputBuilder().setCustomId('description').setLabel('Description (optional)')
+    .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000)
+    .setPlaceholder('Add a hint or context for the question.');
+  if (question?.description) description.setValue(question.description);
+  const answerInput = new TextInputBuilder().setCustomId('answers')
+    .setLabel('Required A/B/C/D answer labels')
+    .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000)
+    .setPlaceholder('A|Stop sign||primary\nB|Yield sign||secondary\nC|No entry||success\nD|Speed limit||danger');
+  if (answers.length) {
+    answerInput.setValue(['A', 'B', 'C', 'D'].map((letter, index) =>
+      `${letter}|${answers[index]?.label ?? ''}|${answers[index]?.emoji ?? ''}|${answers[index]?.style ?? ['primary', 'secondary', 'success', 'danger'][index]}`).join('\n'));
+  }
+  const correctAnswerOptions = ['A', 'B', 'C', 'D'].map((letter, index) => {
+    const option = new RadioGroupOptionBuilder().setLabel(`Answer ${letter}`).setValue(letter);
+    if (question?.correct_answer === index) option.setDefault(true);
+    return option;
+  });
   return new ModalBuilder().setCustomId(`mgmt:testing:modal:question:${panelId}:${question?.question_id ?? 'new'}`).setTitle(question ? 'Edit Testing Question' : 'Add Testing Question')
     .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Question title (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(45).setValue(question?.title ?? '')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Description').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000).setValue(question?.description ?? '')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('answers').setLabel('A|option|emoji|style / B / C / D').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000)
-        .setValue(['A', 'B', 'C', 'D'].map((letter, index) => `${letter}|${answers[index]?.label ?? ''}|${answers[index]?.emoji ?? ''}|${answers[index]?.style ?? ['primary', 'secondary', 'success', 'danger'][index]}`).join('\n'))),
-      checkboxGroup('Choose the correct answer', 'correct', [['A', 'A'], ['B', 'B'], ['C', 'C'], ['D', 'D']],
-        [String.fromCharCode(65 + (question?.correct_answer ?? 0))], 1, 1),
+      new ActionRowBuilder().addComponents(title),
+      new ActionRowBuilder().addComponents(description),
+      new ActionRowBuilder().addComponents(answerInput),
+      new LabelBuilder().setLabel('Correct answer (required for auto-grade)').setRadioGroupComponent(
+        new RadioGroupBuilder().setCustomId('correct').setRequired(true).setOptions(correctAnswerOptions),
+      ),
       checkboxGroup('Show dividers', 'dividers', [['title', 'Below question title'], ['description', 'Below description']],
         [question?.divider_after_title ? 'title' : null, question?.divider_after_description ? 'description' : null].filter(Boolean)),
     );
@@ -379,7 +402,7 @@ function testingPanelLinkPickerPayload(db, guildId, panelId) {
     new ButtonBuilder().setCustomId(`mgmt:testing:link_manual:${panelId}`).setLabel('Enter Component ID').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`mgmt:testing:open:${panelId}`).setLabel('Back').setStyle(ButtonStyle.Secondary),
   )];
-  return { embeds: [makeEmbed(config.EMBED_COLORS.management, '🔗 Link Testing Panel', 'Choose a known button or enter a supported component ID.')], components };
+  return { embeds: [makeEmbed(config.EMBED_COLORS.management, '🔗 Link Testing Panel', 'Choose a known button or enter the exact custom ID of any published button. Link-style URL buttons do not have custom IDs and cannot be linked.')], components };
 }
 
 function testingPanelLinkManualModal(panelId) {
@@ -826,13 +849,13 @@ async function handleTestingPanelModal(interaction, ctx) {
     if (answers.some((answer, index) => answer.letter !== String.fromCharCode(65 + index))) {
       return interaction.reply({ content: 'Answer lines must be in A, B, C, D order.', ephemeral: true });
     }
-    const correctAnswer = interaction.fields.getCheckboxGroup('correct');
+    const correctAnswer = interaction.fields.getRadioGroup('correct', true);
     const dividers = interaction.fields.getCheckboxGroup('dividers');
     const result = addOrUpdateTestingQuestion(ctx.db, questionMatch[1], questionMatch[2] === 'new' ? null : questionMatch[2], {
       title: interaction.fields.getTextInputValue('title'),
       description: interaction.fields.getTextInputValue('description'),
       answers,
-      correctAnswer: ['A', 'B', 'C', 'D'].indexOf(correctAnswer[0]),
+      correctAnswer: ['A', 'B', 'C', 'D'].indexOf(correctAnswer),
       dividerAfterTitle: dividers.includes('title'),
       dividerAfterDescription: dividers.includes('description'),
     });

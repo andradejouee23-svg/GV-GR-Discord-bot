@@ -194,7 +194,7 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   assert.match(answerButtons(retake)[0].data.custom_id, /^gv:testing_panel:answer:/);
 });
 
-test('Testing Panel management opens create, settings, and question modals', async (t) => {
+test('Testing Panel add-question modal creates a linked dummy auto-grading test', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [roleId]);
   const dashboard = await handleTestingPanelButton({
@@ -213,7 +213,7 @@ test('Testing Panel management opens create, settings, and question modals', asy
     showModal: async (modal) => modal,
   }, { db });
   assert.equal(create.toJSON().custom_id, 'mgmt:testing:modal:create');
-  const panelId = createTestingPanel(db, guildId, managerId, { title: 'Settings Test', passingScore: 1 });
+  const panelId = createTestingPanel(db, guildId, managerId, { title: 'Dummy Auto-Grade Test', passingScore: 1 });
   const settings = await handleTestingPanelButton({
     customId: `mgmt:testing:settings:${panelId}`,
     guildId,
@@ -231,12 +231,34 @@ test('Testing Panel management opens create, settings, and question modals', asy
   }, { db });
   assert.equal(question.toJSON().custom_id, `mgmt:testing:modal:question:${panelId}:new`);
   const questionInputs = question.toJSON().components;
+  assert.equal(questionInputs[0].components[0].value, undefined);
+  assert.equal(questionInputs[1].components[0].value, undefined);
+  assert.equal(questionInputs[2].components[0].value, undefined);
+  assert.match(questionInputs[2].components[0].placeholder, /A\|Stop sign/);
   const correctAnswers = questionInputs.find((component) => component.type === 18
     && component.component.custom_id === 'correct');
   assert.ok(correctAnswers);
-  assert.equal(correctAnswers.component.min_values, 1);
-  assert.equal(correctAnswers.component.max_values, 1);
+  assert.equal(correctAnswers.component.type, 21);
   assert.deepEqual(correctAnswers.component.options.map((option) => option.value), ['A', 'B', 'C', 'D']);
+  assert.equal(correctAnswers.component.options.some((option) => option.default), false);
+  const savedQuestion = await handleTestingPanelModal({
+    customId: question.toJSON().custom_id,
+    guildId,
+    user: { id: managerId },
+    member: { id: managerId, roles: { cache: new Map([[roleId, {}]]) } },
+    fields: {
+      getTextInputValue: (key) => ({
+        title: 'Which answer is correct?',
+        description: 'Select the correct answer.',
+        answers: 'A|Wrong answer||primary\nB|Correct answer|✅|success\nC|Wrong answer||secondary\nD|Wrong answer||danger',
+      })[key],
+      getRadioGroup: (key) => ({ correct: 'B' })[key],
+      getCheckboxGroup: (key) => ({ dividers: ['title'] })[key] ?? [],
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.match(savedQuestion.embeds[0].data.description, /Question saved/);
+  assert.equal(db.prepare('SELECT correct_answer FROM testing_panel_questions WHERE panel_id = ?').get(panelId).correct_answer, 1);
 
   const presentation = await handleTestingPanelButton({
     customId: `mgmt:testing:presentation:${panelId}`,
@@ -250,6 +272,48 @@ test('Testing Panel management opens create, settings, and question modals', asy
     && component.component.custom_id === 'dividers'));
   assert.equal(presentationInputs.find((component) => component.type === 18).component.type, 22);
   assert.ok(testingPanelDetailsPayload(db, panelId).components.length);
+
+  db.prepare('UPDATE testing_panels SET results_channel_id = ? WHERE panel_id = ?').run(channelId, panelId);
+  assert.deepEqual(setTestingPanelEnabled(db, panelId, guildId, true), { enabled: true });
+  const linkedButtonId = 'custom:join-test';
+  assert.equal(linkTestingPanel(db, guildId, linkedButtonId, panelId, managerId).componentId, linkedButtonId);
+  const started = await handleTestingPanelLinkedButton({
+    customId: linkedButtonId,
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => payload,
+  }, { db });
+  const [draftId, questionId] = answerButtons(started)[0].data.custom_id.split(':').slice(3, 5);
+  const client = {
+    channels: {
+      fetch: async () => ({ isTextBased: () => true, send: async () => ({ id: 'dummy-result' }) }),
+    },
+  };
+  const passed = await handleTestingPanelAnswer({
+    customId: `gv:testing_panel:answer:${draftId}:${questionId}:1`,
+    guildId,
+    user: { id: memberId },
+    client,
+    update: async (payload) => payload,
+  }, { db });
+  assert.match(JSON.stringify(passed.components[0].toJSON()), /Test Passed/);
+  const retake = await handleTestingPanelAnswer({
+    customId: `gv:testing_panel:retake:${panelId}`,
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => payload,
+  }, { db });
+  const [failedDraftId, failedQuestionId] = answerButtons(retake)[0].data.custom_id.split(':').slice(3, 5);
+  const failed = await handleTestingPanelAnswer({
+    customId: `gv:testing_panel:answer:${failedDraftId}:${failedQuestionId}:0`,
+    guildId,
+    user: { id: memberId },
+    client,
+    update: async (payload) => payload,
+  }, { db });
+  assert.match(JSON.stringify(failed.components[0].toJSON()), /Keep Practicing/);
+  assert.deepEqual(db.prepare('SELECT result_status, result_score FROM testing_panel_submissions WHERE panel_id = ? ORDER BY rowid')
+    .all(panelId).map((row) => [row.result_status, row.result_score]), [['passed', 1], ['failed', 0]]);
 });
 
 test('Testing Panel supports optional titles, image URLs, and safe interactive previews', async (t) => {
