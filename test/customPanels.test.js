@@ -207,6 +207,53 @@ test('management can create and edit a custom panel and save validated buttons',
   assert.doesNotMatch(JSON.stringify(blankTitlePreview.components[0].toJSON()), /## Player tools/);
 });
 
+test('published custom-panel Staff Center actions preserve interaction methods and acknowledge clicks', async (t) => {
+  const db = openStore(t);
+  const panelId = 'a'.repeat(32);
+  const staffId = 'panel-staff';
+  const staffRoleId = '1666064708795306161';
+  const actions = [
+    'staff_checkin',
+    'staff_checkout',
+    'staff_stats',
+    'staff_leaderboard',
+    'staff_weekly',
+    'staff_streak',
+  ];
+  insertPanel(db, { panelId });
+  setConfigValue(db, 'role_staff', [staffRoleId]);
+  const parsed = parsePanelButtons(db, guildId,
+    actions.map((action, index) => `Staff action ${index}||primary|${action}`).join('\n'));
+  assert.equal(parsed.error, undefined);
+  for (const button of parsed.buttons) {
+    db.prepare(`
+      INSERT INTO custom_panel_buttons
+        (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run('b'.repeat(31) + button.position, panelId, button.position, button.label, button.emoji,
+      button.style, button.type, button.value);
+  }
+
+  for (const button of db.prepare('SELECT button_id FROM custom_panel_buttons ORDER BY position').all()) {
+    let response;
+    const interaction = {
+      customId: `gv:custom_panel:button:${button.button_id}`,
+      guildId,
+      guild: { ownerId: 'server-owner' },
+      member: { id: staffId, roles: { cache: new Map([[staffRoleId, { name: 'Staff' }]]) } },
+      user: { id: staffId, username: 'Panel Staff' },
+      client: { channels: { fetch: async () => null } },
+      deferred: false,
+      deferReply: async () => { interaction.deferred = true; },
+      editReply: async (payload) => { response = payload; return payload; },
+    };
+
+    await handleCustomPanelButton(interaction, { db });
+    assert.equal(interaction.deferred, true);
+    assert.ok(response, `Custom panel action ${button.button_id} should respond.`);
+  }
+});
+
 test('all custom panels render Discord headings and custom emoji in titles, buttons, and dropdowns', (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [managerRoleId]);

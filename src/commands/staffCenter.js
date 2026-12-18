@@ -105,8 +105,8 @@ async function handleStaffCenterCommand(interaction, ctx) {
   return null;
 }
 
-async function handleStaffCenterButton(interaction, ctx) {
-  const id = interaction.customId;
+async function handleStaffCenterButton(interaction, ctx, routedCustomId = interaction.customId) {
+  const id = routedCustomId;
   if (!id.startsWith('gv:center:')) return null;
   await interaction.deferReply({ ephemeral: true });
   const member = await getInteractionMember(interaction);

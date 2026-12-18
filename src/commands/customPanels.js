@@ -1045,8 +1045,9 @@ async function executePanelAction(interaction, ctx, actionType, actionValue, act
   if (staffRoutes[actionValue]) {
     const staffCenter = require('./staffCenter');
     return staffCenter.handleStaffCenterButton(
-      { ...interaction, customId: staffRoutes[actionValue] },
+      interaction,
       ctx,
+      staffRoutes[actionValue],
     );
   }
   if (actionValue === 'announcement') {
