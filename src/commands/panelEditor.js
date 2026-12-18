@@ -322,7 +322,8 @@ function editorPreview(draft) {
   if (draft.panel_key === 'session_quick_start') {
     const color = data.color;
     const operations = require('./operations');
-    const embed = makeEmbed(color, `Preview • ${operations.sessionQuickStartTitle(data.name)}`, data.description || ' ')
+    const title = operations.sessionQuickStartTitle(data.name);
+    const embed = makeEmbed(color, title ? `Preview • ${title}` : 'Preview • No title', data.description || ' ')
       .setFooter({ text: operations.sessionFooterText(data.footer, 0, null) });
     if (data.imageUrl && isHttpsUrl(data.imageUrl)) embed.setImage(data.imageUrl);
     embed.addFields(
@@ -511,6 +512,10 @@ function textModal(draft) {
 
 function sessionContentModal(draft) {
   const data = draft.data;
+  const name = new TextInputBuilder().setCustomId('name').setLabel('Default session title (blank removes it)')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(100)
+    .setPlaceholder('Leave blank to remove the title.');
+  if (data.name) name.setValue(data.name);
   const description = new TextInputBuilder().setCustomId('description').setLabel('Default description (blank clears it)')
     .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000);
   if (data.description) description.setValue(data.description);
@@ -522,8 +527,7 @@ function sessionContentModal(draft) {
   if (data.footer) footer.setValue(data.footer);
   return new ModalBuilder().setCustomId(`gv:panel_editor:modal:session_content:${draft.draft_id}`).setTitle('Quick Start Announcement')
     .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('name').setLabel('Default session name')
-        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100).setValue(data.name)),
+      new ActionRowBuilder().addComponents(name),
       new ActionRowBuilder().addComponents(description),
       new ActionRowBuilder().addComponents(image),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('color').setLabel('HEX color (#RRGGBB)')
@@ -945,9 +949,9 @@ async function handlePanelEditorModal(interaction, ctx) {
       const imageUrl = interaction.fields.getTextInputValue('image').trim();
       const color = interaction.fields.getTextInputValue('color').trim();
       const footer = interaction.fields.getTextInputValue('footer').trim();
-      if (!name || name.length > 100 || description.length > 1000 || footer.length > 200
+      if (name.length > 100 || description.length > 1000 || footer.length > 200
         || !parseHex(color) || !isHttpsUrl(imageUrl)) {
-        return interaction.reply({ content: 'Check the session name, description, HTTPS image URL, HEX color, and footer lengths.', ephemeral: true });
+        return interaction.reply({ content: 'Check the session title, description, HTTPS image URL, HEX color, and footer lengths.', ephemeral: true });
       }
       setConfigValue(ctx.db, 'SESSION_QUICK_START_NAME', name);
       setConfigValue(ctx.db, 'SESSION_QUICK_START_DESCRIPTION', description);

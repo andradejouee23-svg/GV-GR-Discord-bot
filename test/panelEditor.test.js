@@ -322,6 +322,37 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
   assert.deepEqual(operations.getSessionQuickStartDefaults(env.db).extraButtons, []);
 });
 
+test('Quick Start Panel Editor clears its optional title when the title field is blank', async (t) => {
+  const env = setup(t);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['session_quick_start'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const contentButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':session_content:'));
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: contentButton.data.custom_id,
+    showModal: async (value) => value,
+  }), { db: env.db });
+  assert.equal(modal.toJSON().components[0].components[0].required, false);
+
+  const updated = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      name: '',
+      description: '',
+      image: '',
+      color: '#4388D1',
+      footer: '',
+    }[key]) },
+    update: async (payload) => payload,
+  }), { db: env.db });
+
+  assert.equal(require('../src/commands/operations').getSessionQuickStartDefaults(env.db).name, '');
+  assert.match(updated.embeds[0].data.title, /Preview • No title/);
+});
+
 test('Quick Start editor saves image, dividers, and in-panel button placement', async (t) => {
   const env = setup(t);
   let preview = await handlePanelEditorSelect(managerInteraction(env, {

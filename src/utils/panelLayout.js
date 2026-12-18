@@ -42,7 +42,7 @@ function addGallery(container, images, headerImageUrl, headerImageAltText) {
   return gallery;
 }
 
-function embedText(embed) {
+function embedText(embed, compactText = false) {
   const data = embed.data ?? {};
   return [
     data.author?.name ? `-# ${data.author.name}` : '',
@@ -50,7 +50,7 @@ function embedText(embed) {
     data.description ?? '',
     ...(data.fields ?? []).map((field) => `**${field.name}**\n${field.value}`),
     data.footer?.text ? `-# ${data.footer.text}` : '',
-  ].filter(Boolean).join('\n\n');
+  ].filter(Boolean).join(compactText ? '\n' : '\n\n');
 }
 
 function convertEmbedPayload(payload, position, data) {
@@ -64,7 +64,7 @@ function convertEmbedPayload(payload, position, data) {
     for (const url of [embedData.image?.url, embedData.thumbnail?.url]) {
       if (url && !images.includes(url)) images.push(url);
     }
-    texts.push(...displayParts(embedText(embed)));
+    texts.push(...displayParts(embedText(embed, data.compactText)));
   }
   const headerImageUrl = data.headerImageUrl || '';
   if (headerImageUrl) {

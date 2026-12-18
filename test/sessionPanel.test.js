@@ -8,12 +8,14 @@ const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
 const { createPanelComponents } = require('../src/commands/clock');
+const { applyPanelButtonPosition } = require('../src/utils/panelLayout');
 const {
   getSessionQuickStartDefaults,
   handleOperationsCommand,
   handleSessionPanelModal,
   makeSessionButtons,
   normalizeSessionQuickStartName,
+  sessionFooterText,
   sessionQuickStartTitle,
 } = require('../src/commands/operations');
 const { setConfigValue } = require('../src/utils/discord');
@@ -99,7 +101,7 @@ test('staff panel starts and ends a branded RP session announcement through butt
     reply: async (payload) => { startedReply = payload; return payload; },
   }, { db, client });
   assert.match(startedReply.content, /Session #1 started/);
-  assert.match(sessionPanelText(sent[0]), /GV GR.*Friday Cruise Night/);
+  assert.match(sessionPanelText(sent[0]), /## Friday Cruise Night/);
   assert.match(sessionPanelText(sent[0]), /SESSION LIVE/);
   assert.ok(sessionButtons(sent[0]).some((button) => button.custom_id === 'gv:session_checkin_reward:1'));
   assert.ok(!sessionButtons(sent[0]).some((button) => button.custom_id === 'gv:session_join:1'));
@@ -243,7 +245,9 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   assert.equal(buttons[0].style, 5);
   assert.equal(buttons[0].url, 'https://example.com/join');
   assert.equal(buttons[1].custom_id, 'gv:session_checkin_reward:1');
-  assert.equal(buttons[1].label, 'Check In & Claim $50');
+  assert.equal(buttons[1].label, 'Check in');
+  assert.equal(buttons[1].emoji.name, '💵');
+  assert.equal(buttons[1].style, 3);
   assert.equal(db.prepare('SELECT reward_amount FROM sessions WHERE id = 1').get().reward_amount, 50);
 
   let firstClaim;
@@ -335,6 +339,7 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   db = createDatabase(databasePath);
   const defaults = getSessionQuickStartDefaults(db);
   assert.equal(defaults.name, values.name);
+  assert.equal(defaults.compactText, true);
   assert.equal(defaults.description, values.description);
   assert.equal(defaults.imageUrl, values['image-url']);
   assert.equal(defaults.color, 0x36a765);
@@ -342,6 +347,22 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   assert.equal(defaults.rewardAmount, 50);
   assert.equal(defaults.extraButtons[0].action_value, 'checkin');
   assert.equal(defaults.extraButtons[0].emoji, '<:gvcheck:12345678901234567>');
+  let removeTitleReply;
+  await handleOperationsCommand({
+    commandName: 'session',
+    guild,
+    user: { id: managerId },
+    options: {
+      getSubcommand: () => 'configure',
+      getString: () => null,
+      getBoolean: (key) => key === 'remove-title',
+      getInteger: () => null,
+    },
+    reply: async (payload) => { removeTitleReply = payload; return payload; },
+  }, { db });
+  assert.match(removeTitleReply.content, /name/);
+  assert.equal(getSessionQuickStartDefaults(db).name, '');
+
   const quickStartButtons = makeSessionButtons(42, defaults)
     .flatMap((row) => row.components.map((button) => button.toJSON()));
   assert.ok(!quickStartButtons.some((button) => button.custom_id === 'gv:session_join:42'));
@@ -350,7 +371,8 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   assert.equal(linkButton.emoji.name, '🎮');
   assert.equal(linkButton.url, 'https://example.com/greenville');
   const rewardButton = quickStartButtons[1];
-  assert.equal(rewardButton.label, 'Check In & Claim $50');
+  assert.equal(rewardButton.label, 'Check in');
+  assert.equal(rewardButton.emoji.name, '💵');
   assert.equal(rewardButton.custom_id, 'gv:session_checkin_reward:42');
   const rewardWithoutLink = makeSessionButtons(42, { ...defaults, buttonUrl: null })[0].components
     .map((button) => button.toJSON()).find((button) => button.custom_id === 'gv:session_checkin_reward:42');
@@ -467,7 +489,38 @@ test('Quick Start check-in actions persist the counter and refresh the active se
   assert.match(message.embeds[0].data.footer.text, /Check-ins: 1/);
 });
 
-test('Quick Start titles normalize existing branding to exactly one GV GR prefix', () => {
+test('Quick Start titles remove legacy branding and allow an empty title', () => {
   assert.equal(normalizeSessionQuickStartName('🎙️ GV GR • 🎙️ GV GR • Friday Cruise'), 'Friday Cruise');
-  assert.equal(sessionQuickStartTitle('🎙️ GV GR • Friday Cruise'), '🎙️ GV GR • Friday Cruise');
+  assert.equal(sessionQuickStartTitle('🎙️ GV GR • Friday Cruise'), 'Friday Cruise');
+  assert.equal(sessionQuickStartTitle(''), '');
+  assert.match(sessionFooterText('', 1, '2026-01-15T17:05:00.000Z'), /Last check-in: Jan 15, 2026, 12:05 PM EST/);
+});
+
+test('session panels keep compact text around the image divider and use a short check-in button', () => {
+  const embed = new EmbedBuilder()
+    .setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY' })
+    .setTitle('Friday Cruise')
+    .setDescription('Meet at the dealership.')
+    .setFooter({ text: 'Greenville Roleplay' });
+  const payload = applyPanelButtonPosition({
+    embeds: [embed],
+    components: makeSessionButtons(7, { buttonUrl: null, rewardAmount: 50 }),
+  }, 'inside', {
+    headerImageUrl: 'https://example.com/session.png',
+    headerImagePosition: 'top',
+    imageDividerEnabled: true,
+    buttonDividerEnabled: true,
+    compactText: true,
+  });
+  const parts = payload.components[0].components.map((component) => component.toJSON());
+  const text = parts.find((component) => component.type === 10).content;
+  assert.match(text, /-# GV GR • GREENVILLE ROLEPLAY\n## Friday Cruise/);
+  assert.doesNotMatch(text, /\n\n/);
+  assert.equal(parts[0].type, 12);
+  assert.equal(parts[1].type, 14);
+  const checkin = parts.flatMap((component) => component.components ?? [])
+    .find((button) => button.custom_id === 'gv:session_checkin_reward:7');
+  assert.equal(checkin.label, 'Check in');
+  assert.equal(checkin.emoji.name, '💵');
+  assert.equal(checkin.style, 3);
 });

@@ -3,6 +3,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  EmbedBuilder,
   ChannelSelectMenuBuilder,
   ChannelType,
   ModalBuilder,
@@ -207,7 +208,7 @@ function emojiIsValid(value) {
 
 function validateDraft(data) {
   const errors = [];
-  if (!data.title.trim()) errors.push('Add an embed title before publishing.');
+  if (!data.title.trim() && data.template !== 'session_started') errors.push('Add an embed title before publishing.');
   if (data.title.length > 256) errors.push('Embed titles must be 256 characters or fewer.');
   if (data.description.length > 4096) errors.push('Descriptions must be 4,096 characters or fewer.');
   if (data.imageUrl && !isHttpsUrl(data.imageUrl)) errors.push('Header images must use a valid HTTPS URL.');
@@ -254,8 +255,10 @@ function setButtonEmoji(button, emoji) {
 }
 
 function buildAnnouncementEmbed(data, { guildId, sessionId, startedAt } = {}) {
-  const embed = makeEmbed(parseColor(data.color) ?? config.EMBED_COLORS.info,
-    data.title || 'Untitled Announcement', data.description || ' ');
+  const embed = data.template === 'session_started' && !data.title.trim()
+    ? new EmbedBuilder().setColor(parseColor(data.color) ?? config.EMBED_COLORS.info).setDescription(data.description || ' ')
+    : makeEmbed(parseColor(data.color) ?? config.EMBED_COLORS.info,
+      data.title || 'Untitled Announcement', data.description || ' ');
   if (data.imageUrl && isHttpsUrl(data.imageUrl)) embed.setImage(data.imageUrl);
   if (data.template === 'session_started') {
     const hostValue = data.hostId ? `<@${data.hostId}>` : 'Host not selected';
@@ -304,13 +307,10 @@ function buildCustomButtons(data, draftId, guildId) {
 function buildAnnouncementComponents(data, draftId, guildId, { preview = false, sessionId = null } = {}) {
   const buttons = buildCustomButtons(data, draftId, guildId);
   if (data.template === 'session_started') {
-    const reward = Number.isSafeInteger(data.sessionRewardAmount) && data.sessionRewardAmount > 0
-      ? data.sessionRewardAmount
-      : 0;
     const checkin = new ButtonBuilder()
       .setCustomId(preview ? 'gv:ann:preview_checkin' : `gv:session_checkin_reward:${sessionId}`)
-      .setLabel(reward ? `Check In & Claim $${new Intl.NumberFormat('en-US').format(reward)}` : 'Check In')
-      .setEmoji(reward ? '💵' : '✅')
+      .setLabel('Check in')
+      .setEmoji('💵')
       .setStyle(ButtonStyle.Success)
       .setDisabled(preview);
     buttons.push(checkin);
@@ -734,7 +734,7 @@ async function publishAnnouncement(interaction, ctx, draft) {
         const result = ctx.db.prepare(`
           INSERT INTO sessions (name, description, host_id, host_name, started_at, reward_amount)
           VALUES (?, ?, ?, ?, ?, ?)
-        `).run(draft.data.title, draft.data.description, host.id, host.user.username, startedAt, rewardAmount);
+        `).run(draft.data.title.trim() || 'Greenville RP Session', draft.data.description, host.id, host.user.username, startedAt, rewardAmount);
         const id = Number(result.lastInsertRowid);
         ctx.db.prepare('INSERT INTO session_participants (session_id, user_id, username, joined_at) VALUES (?, ?, ?, ?)')
           .run(id, host.id, host.user.username, startedAt);
@@ -766,6 +766,7 @@ async function publishAnnouncement(interaction, ctx, draft) {
       headerImagePosition: defaults.headerImagePosition,
       imageDividerEnabled: defaults.imageDividerEnabled,
       buttonDividerEnabled: defaults.buttonDividerEnabled,
+      compactText: defaults.compactText,
     });
   }
   let message;

@@ -190,7 +190,8 @@ test('Session Started template uses configured Quick Start defaults', (t) => {
   assert.match(embed.data.footer.text, /^Join the community session\n\nCheck-ins: 0/);
   assert.equal(embed.data.image.url, 'https://example.com/session.png');
   const buttons = buildAnnouncementComponents(data, 'a'.repeat(32), config.SERVER_ID, { sessionId: 7 })[0].components;
-  assert.deepEqual(buttons.map((button) => button.data.label), ['Open the game', 'Check In & Claim $250']);
+  assert.deepEqual(buttons.map((button) => button.data.label), ['Open the game', 'Check in']);
+  assert.equal(buttons[1].data.emoji.name, '💵');
   assert.equal(buttons[1].data.custom_id, 'gv:session_checkin_reward:7');
   assert.ok(!buttons.some((button) => button.data.custom_id === 'gv:session_join:7'));
 });
