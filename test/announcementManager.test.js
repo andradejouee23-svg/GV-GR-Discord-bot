@@ -173,8 +173,6 @@ test('Session Started template uses configured Quick Start defaults', (t) => {
     ['SESSION_QUICK_START_IMAGE_URL', 'https://example.com/session.png'],
     ['SESSION_QUICK_START_COLOR', '#123456'],
     ['SESSION_QUICK_START_FOOTER', 'Join the community session'],
-    ['SESSION_QUICK_START_BUTTON_LABEL', 'Join Greenville'],
-    ['SESSION_QUICK_START_BUTTON_EMOJI', '🎮'],
     ['SESSION_QUICK_START_BUTTON_URL', 'https://example.com/game'],
     ['SESSION_QUICK_START_BUTTON_URL_LABEL', 'Open the game'],
     ['SESSION_QUICK_START_BUTTON_URL_EMOJI', '🚗'],
@@ -189,11 +187,12 @@ test('Session Started template uses configured Quick Start defaults', (t) => {
   assert.equal(data.destinationChannelId, config.SESSION_CHANNEL_ID);
   assert.equal(data.sessionRewardAmount, 250);
   const embed = buildAnnouncementEmbed(data, { guildId: config.SERVER_ID, sessionId: 7 });
-  assert.equal(embed.data.footer.text, 'Join the community session');
+  assert.match(embed.data.footer.text, /^Join the community session\n\nCheck-ins: 0/);
   assert.equal(embed.data.image.url, 'https://example.com/session.png');
   const buttons = buildAnnouncementComponents(data, 'a'.repeat(32), config.SERVER_ID, { sessionId: 7 })[0].components;
-  assert.deepEqual(buttons.map((button) => button.data.label), ['Join Greenville', 'Open the game', 'Claim $250']);
-  assert.equal(buttons[2].data.custom_id, 'gv:session_reward:7');
+  assert.deepEqual(buttons.map((button) => button.data.label), ['Open the game', 'Check In & Claim $250']);
+  assert.equal(buttons[1].data.custom_id, 'gv:session_checkin_reward:7');
+  assert.ok(!buttons.some((button) => button.data.custom_id === 'gv:session_join:7'));
 });
 
 test('Session Started announcement editor saves its current content as future defaults', async (t) => {
@@ -217,8 +216,6 @@ test('Session Started announcement editor saves its current content as future de
     imageUrl: 'https://example.com/default-session.png',
     color: '#12AB34',
     sessionFooter: 'See you in Greenville.',
-    sessionJoinButtonLabel: 'Join GV GR',
-    sessionJoinButtonEmoji: '🎙️',
     sessionRewardAmount: 300,
     buttons: [{ type: 'link', label: 'Launch Server', emoji: '🎮', target: 'https://example.com/game', optional: true }],
   };
@@ -237,7 +234,6 @@ test('Session Started announcement editor saves its current content as future de
   assert.equal(getConfigValue(db, 'SESSION_QUICK_START_IMAGE_URL'), 'https://example.com/default-session.png');
   assert.equal(getConfigValue(db, 'SESSION_QUICK_START_COLOR'), '#12AB34');
   assert.equal(getConfigValue(db, 'SESSION_QUICK_START_FOOTER'), 'See you in Greenville.');
-  assert.equal(getConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL'), 'Join GV GR');
   assert.equal(getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL'), 'https://example.com/game');
   assert.equal(getConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT'), 300);
   const nextDraft = templateData('session_started', { hostId, sections: [] }, { db });

@@ -5,6 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 const Database = require('better-sqlite3');
 const { createDatabase } = require('../src/database');
+const { MessageFlags } = require('discord.js');
 const { setConfigValue } = require('../src/utils/discord');
 const {
   addOrUpdateTestingQuestion,
@@ -63,6 +64,12 @@ function managerGuild() {
       fetch: async () => ({ id: managerId, roles: { cache: new Map([[roleId, {}]]) } }),
     },
   };
+}
+
+function answerButtons(payload) {
+  return payload.components[0].components
+    .flatMap((component) => component.components ?? [])
+    .filter((component) => component.data?.custom_id?.startsWith('gv:testing_panel:answer:'));
 }
 
 test('dedicated Testing Panel validates enablement, links, grades, and persists submissions', async (t) => {
@@ -125,9 +132,10 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
     user: { id: memberId },
     reply: async (payload) => payload,
   }, { db }, panelId);
-  assert.equal(opened.components[0].components.length, 4);
-  const draftId = opened.components[0].components[0].data.custom_id.split(':')[3];
-  const firstQuestionId = opened.components[0].components[0].data.custom_id.split(':')[4];
+  assert.equal(opened.flags, MessageFlags.IsComponentsV2);
+  assert.equal(answerButtons(opened).length, 4);
+  const draftId = answerButtons(opened)[0].data.custom_id.split(':')[3];
+  const firstQuestionId = answerButtons(opened)[0].data.custom_id.split(':')[4];
   const first = await handleTestingPanelAnswer({
     customId: `gv:testing_panel:answer:${draftId}:${firstQuestionId}:1`,
     guildId,
@@ -135,11 +143,12 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
     update: async (payload) => payload,
     reply: async (payload) => payload,
   }, { db });
-  assert.match(first.embeds[0].data.description, /Question 2 of 2/);
-  const secondQuestionId = first.components[0].components[0].data.custom_id.split(':')[4];
+  assert.match(JSON.stringify(first.components[0].toJSON()), /Question 2 of 2/);
+  const secondQuestionId = answerButtons(first)[0].data.custom_id.split(':')[4];
   const sent = [];
   const grantedRoles = [];
-  const completed = await handleTestingPanelAnswer({
+  const events = [];
+  const completedInteraction = {
     customId: `gv:testing_panel:answer:${draftId}:${secondQuestionId}:0`,
     guildId,
     user: { id: memberId },
@@ -154,17 +163,35 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
       },
     },
     client: { channels: { fetch: async () => ({ isTextBased: () => true, send: async (payload) => { sent.push(payload); return { id: 'result-message' }; } }) } },
-    update: async (payload) => payload,
+    deferred: false,
+    deferUpdate: async () => { completedInteraction.deferred = true; events.push('defer'); },
+    editReply: async (payload) => { events.push('editReply'); return payload; },
+    update: async (payload) => { events.push('update'); return payload; },
     reply: async (payload) => payload,
-  }, { db });
-  assert.match(completed.content, /PASSED/);
-  assert.match(completed.content, /Great job!/);
+  };
+  const completed = await handleTestingPanelAnswer(completedInteraction, { db });
+  assert.equal(completed.flags, MessageFlags.IsComponentsV2);
+  const completedPanel = completed.components[0].toJSON();
+  assert.match(JSON.stringify(completedPanel), /Test Passed|PASSED/);
+  assert.match(JSON.stringify(completedPanel), /Great job!/);
+  assert.match(JSON.stringify(completedPanel), /Retake Test/);
+  assert.ok(completedPanel.components.filter((component) => component.type === 14).length >= 2);
+  assert.equal(completedPanel.components.at(-1).type, 1);
+  assert.deepEqual(events, ['defer', 'editReply']);
   const submission = db.prepare('SELECT * FROM testing_panel_submissions WHERE panel_id = ?').get(panelId);
   assert.equal(submission.result_score, 2);
   assert.equal(submission.result_status, 'passed');
   assert.equal(sent.length, 1);
   assert.match(sent[0].embeds[0].data.description, /Score:/);
   assert.deepEqual(grantedRoles, [roleId]);
+
+  const retake = await handleTestingPanelAnswer({
+    customId: `gv:testing_panel:retake:${panelId}`,
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.match(answerButtons(retake)[0].data.custom_id, /^gv:testing_panel:answer:/);
 });
 
 test('Testing Panel management opens create, settings, and question modals', async (t) => {
@@ -267,10 +294,11 @@ test('Testing Panel supports optional titles, image URLs, and safe interactive p
     reply: async (payload) => payload,
   }, { db });
   assert.equal(opened.ephemeral, true);
-  assert.deepEqual(opened.components[0].components.map((button) => button.data.label), ['A', 'B', 'C', 'D']);
-  assert.equal(opened.embeds[0].data.thumbnail.url, 'https://cdn.example.com/title.png');
-  assert.equal(opened.embeds[0].data.image.url, 'https://cdn.example.com/road-sign.png');
-  const [draftId, questionId] = opened.components[0].components[0].data.custom_id.split(':').slice(3, 5);
+  assert.deepEqual(answerButtons(opened).map((button) => button.data.label), ['A', 'B', 'C', 'D']);
+  const questionPanelJson = JSON.stringify(opened.components[0].toJSON());
+  assert.match(questionPanelJson, /https:\/\/cdn\.example\.com\/road-sign\.png/);
+  assert.match(questionPanelJson, /https:\/\/cdn\.example\.com\/sign\.png/);
+  const [draftId, questionId] = answerButtons(opened)[0].data.custom_id.split(':').slice(3, 5);
   assert.equal(db.prepare('SELECT is_preview FROM testing_panel_drafts WHERE draft_id = ?').get(draftId).is_preview, 1);
   const completed = await handleTestingPanelAnswer({
     customId: `gv:testing_panel:answer:${draftId}:${questionId}:0`,
@@ -278,9 +306,49 @@ test('Testing Panel supports optional titles, image URLs, and safe interactive p
     user: { id: managerId },
     update: async (payload) => payload,
   }, { db });
-  assert.match(completed.content, /Preview complete.*PASS/);
-  assert.match(completed.content, /No result was recorded/);
+  assert.match(JSON.stringify(completed.components[0].toJSON()), /Preview complete: PASS/);
+  assert.match(JSON.stringify(completed.components[0].toJSON()), /No result was recorded/);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM testing_panel_submissions WHERE panel_id = ?').get(panelId).count, 0);
+});
+
+test('Testing Panel displays an editable failure result with a retry button', async (t) => {
+  const db = openStore(t);
+  const panelId = createTestingPanel(db, guildId, managerId, {
+    title: 'Road Rules',
+    description: 'Choose carefully.',
+    passingScore: 1,
+  });
+  const question = addOrUpdateTestingQuestion(db, panelId, null, {
+    title: 'What does this sign mean?',
+    description: '',
+    answers: ['Stop', 'Yield', 'No entry', 'Speed limit'].map((label) => ({
+      label, emoji: '', style: 'primary',
+    })),
+    correctAnswer: 0,
+  });
+  assert.ok(question.questionId);
+  db.prepare('UPDATE testing_panels SET enabled = 1 WHERE panel_id = ?').run(panelId);
+  const opened = await openTestingPanelById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => payload,
+  }, { db }, panelId);
+  const [draftId, questionId] = answerButtons(opened)[0].data.custom_id.split(':').slice(3, 5);
+  const completedInteraction = {
+    customId: `gv:testing_panel:answer:${draftId}:${questionId}:1`,
+    guildId,
+    user: { id: memberId },
+    deferred: false,
+    deferUpdate: async () => { completedInteraction.deferred = true; },
+    editReply: async (payload) => payload,
+    update: async (payload) => payload,
+  };
+  const completed = await handleTestingPanelAnswer(completedInteraction, { db });
+  const resultPanel = JSON.stringify(completed.components[0].toJSON());
+  assert.match(resultPanel, /Keep Practicing/);
+  assert.match(resultPanel, /0\/1/);
+  assert.match(resultPanel, /Retake Test/);
+  assert.equal(db.prepare('SELECT result_status FROM testing_panel_submissions WHERE panel_id = ?').get(panelId).result_status, 'failed');
 });
 
 test('Testing Panel enabled state survives database reopen', (t) => {

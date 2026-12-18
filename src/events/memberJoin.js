@@ -19,24 +19,24 @@ const { applyPanelCustomization, getPanelEditorConfig } = require('../commands/p
 
 function buildWelcomeEmbed(member) {
   return makeEmbed(config.EMBED_COLORS.active, 'WELCOME TO GV GR!',
-    `Welcome to **${member.guild.name}**, <@${member.id}>! We are glad you are here.\n\nUse the buttons below to learn how to join Greenville and review the server rules.`)
+    `Welcome to **${member.guild.name}**, <@${member.id}>! We are glad you are here.\n\nUse the button below to review the server rules.`)
     .setThumbnail(member.user.displayAvatarURL({ extension: 'png', size: 256 }))
     .setFooter({ text: `${member.guild.name} • Member ${member.guild.memberCount}` });
 }
 
-function buildWelcomeComponents(guildId, howToJoinChannelId, rulesChannelId) {
+function buildWelcomeComponents(guildId, howToJoinChannelId, rulesChannelId, buttonSettings = {}) {
   const buttons = [];
-  if (validId(howToJoinChannelId)) {
+  if (buttonSettings.howToJoinEnabled && validId(howToJoinChannelId)) {
     buttons.push(new ButtonBuilder()
-      .setLabel('How to Join')
-      .setEmoji('📘')
+      .setLabel(buttonSettings.howToJoinLabel || 'How to Join')
+      .setEmoji(buttonSettings.howToJoinEmoji || '📘')
       .setStyle(ButtonStyle.Link)
       .setURL(`https://discord.com/channels/${guildId}/${howToJoinChannelId}`));
   }
-  if (validId(rulesChannelId)) {
+  if (buttonSettings.rulesEnabled !== false && validId(rulesChannelId)) {
     buttons.push(new ButtonBuilder()
-      .setLabel('Server Rules')
-      .setEmoji('📜')
+      .setLabel(buttonSettings.rulesLabel || 'Server Rules')
+      .setEmoji(buttonSettings.rulesEmoji || '📜')
       .setStyle(ButtonStyle.Link)
       .setURL(`https://discord.com/channels/${guildId}/${rulesChannelId}`));
   }
@@ -48,6 +48,14 @@ async function welcomeNewMember(member, db, client) {
   const channelId = getConfigValue(db, 'WELCOME_CHANNEL_ID');
   const howToJoinChannelId = getConfigValue(db, 'HOW_TO_JOIN_CHANNEL_ID');
   const rulesChannelId = getConfigValue(db, 'SERVER_RULES_CHANNEL_ID');
+  const buttonSettings = {
+    howToJoinEnabled: getConfigValue(db, 'WELCOME_HOW_TO_JOIN_BUTTON_ENABLED') === true,
+    howToJoinLabel: getConfigValue(db, 'WELCOME_HOW_TO_JOIN_BUTTON_LABEL'),
+    howToJoinEmoji: getConfigValue(db, 'WELCOME_HOW_TO_JOIN_BUTTON_EMOJI'),
+    rulesEnabled: getConfigValue(db, 'WELCOME_RULES_BUTTON_ENABLED') !== false,
+    rulesLabel: getConfigValue(db, 'WELCOME_RULES_BUTTON_LABEL'),
+    rulesEmoji: getConfigValue(db, 'WELCOME_RULES_BUTTON_EMOJI'),
+  };
   if (!validId(channelId)) {
     console.warn('Welcome message skipped: configure the welcome channel with /staffconfig channel.');
     return null;
@@ -73,7 +81,7 @@ async function welcomeNewMember(member, db, client) {
     return null;
   }
 
-  const customized = applyPanelCustomization(db, 'welcome', buildWelcomeEmbed(member), buildWelcomeComponents(member.guild.id, howToJoinChannelId, rulesChannelId), {
+  const customized = applyPanelCustomization(db, 'welcome', buildWelcomeEmbed(member), [], {
     member: `<@${member.id}>`,
     member_id: member.id,
     member_name: member.user.username ?? member.user.globalName ?? member.id,
@@ -81,6 +89,7 @@ async function welcomeNewMember(member, db, client) {
     server_name: member.guild.name,
     server_id: member.guild.id,
   });
+  customized.components = buildWelcomeComponents(member.guild.id, howToJoinChannelId, rulesChannelId, buttonSettings);
   const panel = getPanelEditorConfig(db, 'welcome');
   const container = new ContainerBuilder().setAccentColor(customized.embed.data.color ?? config.EMBED_COLORS.active);
   if (panel.headerImageUrl && panel.headerImagePosition === 'top') {

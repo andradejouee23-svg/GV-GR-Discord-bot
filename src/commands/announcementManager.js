@@ -24,6 +24,7 @@ const {
   unixTime,
   validId,
 } = require('../utils/discord');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const { ensureManagement } = require('./staff');
 
 const draftLifetimeMs = 15 * 60 * 1000;
@@ -118,9 +119,7 @@ function templateData(template, data, ctx) {
       destinationChannelId: sessionChannel,
       buttons: [launch],
       sessionFooter: defaults.footer,
-      sessionJoinButtonLabel: defaults.buttonLabel,
-      sessionJoinButtonEmoji: defaults.buttonEmoji,
-      sessionRewardAmount: defaults.buttonUrl && defaults.rewardAmount > 0 ? defaults.rewardAmount : 0,
+      sessionRewardAmount: defaults.rewardAmount,
     };
   }
   const launch = { type: 'link', label: 'Launch Greenville RP', emoji: '🎮', target: '', optional: true };
@@ -196,8 +195,7 @@ function parseSections(value) {
 
 function customButtonLimit(data) {
   if (data.template !== 'session_started') return 5;
-  const fixedButtons = 1 + (Number.isSafeInteger(data.sessionRewardAmount) && data.sessionRewardAmount > 0 ? 1 : 0);
-  return 5 - fixedButtons;
+  return 4;
 }
 
 function emojiIsValid(value) {
@@ -271,6 +269,11 @@ function buildAnnouncementEmbed(data, { guildId, sessionId, startedAt } = {}) {
   embed.setFooter({ text: data.template === 'session_started' && data.sessionFooter
     ? data.sessionFooter
     : `GV GR • ${templateLabels[data.template] ?? 'Custom Announcement'}` });
+  if (data.template === 'session_started' && sessionId) {
+    embed.setFooter({
+      text: require('./operations').sessionFooterText(data.sessionFooter, 0, null, startedAt),
+    });
+  }
   return embed;
 }
 
@@ -301,20 +304,16 @@ function buildCustomButtons(data, draftId, guildId) {
 function buildAnnouncementComponents(data, draftId, guildId, { preview = false, sessionId = null } = {}) {
   const buttons = buildCustomButtons(data, draftId, guildId);
   if (data.template === 'session_started') {
-    const join = new ButtonBuilder()
-      .setCustomId(preview ? 'gv:ann:preview_join' : `gv:session_join:${sessionId}`)
-      .setLabel(data.sessionJoinButtonLabel || 'Join Session')
-      .setEmoji(data.sessionJoinButtonEmoji || '🎙️')
-      .setStyle(ButtonStyle.Primary)
+    const reward = Number.isSafeInteger(data.sessionRewardAmount) && data.sessionRewardAmount > 0
+      ? data.sessionRewardAmount
+      : 0;
+    const checkin = new ButtonBuilder()
+      .setCustomId(preview ? 'gv:ann:preview_checkin' : `gv:session_checkin_reward:${sessionId}`)
+      .setLabel(reward ? `Check In & Claim $${new Intl.NumberFormat('en-US').format(reward)}` : 'Check In')
+      .setEmoji(reward ? '💵' : '✅')
+      .setStyle(ButtonStyle.Success)
       .setDisabled(preview);
-    buttons.unshift(join);
-    if (!preview && sessionId && Number.isSafeInteger(data.sessionRewardAmount) && data.sessionRewardAmount > 0) {
-      buttons.push(new ButtonBuilder()
-        .setCustomId(`gv:session_reward:${sessionId}`)
-        .setLabel(`Claim $${new Intl.NumberFormat('en-US').format(data.sessionRewardAmount)}`)
-        .setEmoji('💵')
-        .setStyle(ButtonStyle.Success));
-    }
+    buttons.push(checkin);
   }
   return buttons.length ? [new ActionRowBuilder().addComponents(...buttons.slice(0, 5))] : [];
 }
@@ -536,10 +535,8 @@ function saveSessionStartedDefaults(db, data) {
   const errors = validateDraft(data);
   const launch = data.buttons.find((button) => button.type === 'link');
   const rewardAmount = Number(data.sessionRewardAmount ?? 0);
-  if (!emojiIsValid(data.sessionJoinButtonEmoji ?? '')
-    || !String(data.sessionJoinButtonLabel ?? '').trim()
-    || !Number.isSafeInteger(rewardAmount) || rewardAmount < 0 || rewardAmount > 1_000_000_000) {
-    errors.push('The saved session join button or reward settings are invalid.');
+  if (!Number.isSafeInteger(rewardAmount) || rewardAmount < 0 || rewardAmount > 1_000_000_000) {
+    errors.push('The saved session join reward is invalid.');
   }
   if (errors.length) throw new Error(errors.join('\n'));
 
@@ -549,8 +546,7 @@ function saveSessionStartedDefaults(db, data) {
     ['SESSION_QUICK_START_IMAGE_URL', data.imageUrl || null],
     ['SESSION_QUICK_START_COLOR', data.color.startsWith('#') ? data.color.toUpperCase() : `#${data.color.toUpperCase()}`],
     ['SESSION_QUICK_START_FOOTER', data.sessionFooter ?? ''],
-    ['SESSION_QUICK_START_BUTTON_LABEL', data.sessionJoinButtonLabel.trim()],
-    ['SESSION_QUICK_START_BUTTON_EMOJI', data.sessionJoinButtonEmoji ?? ''],
+    ['SESSION_QUICK_START_IMAGE_ALT_TEXT', ''],
     ['SESSION_QUICK_START_BUTTON_URL', launch?.target || null],
     ['SESSION_QUICK_START_BUTTON_URL_LABEL', launch?.label ?? 'Open Greenville RP'],
     ['SESSION_QUICK_START_BUTTON_URL_EMOJI', launch?.emoji ?? '🎮'],
@@ -751,12 +747,27 @@ async function publishAnnouncement(interaction, ctx, draft) {
     }
   }
 
-  const payload = {
+  let payload = {
     content: draft.data.mentionEveryone ? '@everyone' : undefined,
     allowedMentions: { parse: draft.data.mentionEveryone ? ['everyone'] : [] },
     embeds: [buildAnnouncementEmbed(draft.data, { guildId: interaction.guild.id, sessionId, startedAt })],
     components: buildAnnouncementComponents(draft.data, draft.id, interaction.guild.id, { sessionId }),
   };
+  if (sessionId) {
+    if (payload.content) {
+      const embed = payload.embeds[0];
+      embed.setDescription(`@everyone\n\n${embed.data.description ?? ''}`);
+      payload.content = undefined;
+    }
+    const defaults = require('./operations').getSessionQuickStartDefaults(ctx.db);
+    payload = applyPanelButtonPosition(payload, defaults.buttonPosition, {
+      headerImageUrl: draft.data.imageUrl ?? '',
+      headerImageAltText: defaults.imageUrl === draft.data.imageUrl ? defaults.headerImageAltText : '',
+      headerImagePosition: defaults.headerImagePosition,
+      imageDividerEnabled: defaults.imageDividerEnabled,
+      buttonDividerEnabled: defaults.buttonDividerEnabled,
+    });
+  }
   let message;
   try {
     message = await destination.channel.send(payload);

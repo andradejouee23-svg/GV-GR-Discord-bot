@@ -251,6 +251,9 @@ if (requireSetup()) {
           const abcdResult = await handleButtonChoiceAnswer(interaction, context);
           if (abcdResult !== null && abcdResult !== undefined) return abcdResult;
         }
+        if (interaction.customId.startsWith('gv:testing_panel:')) {
+          return handleTestingPanelAnswer(interaction, context);
+        }
         const linkedFormResult = await handleLinkedFormButton(interaction, context);
         if (linkedFormResult !== null) return linkedFormResult;
         if (interaction.customId.startsWith('gv:custom_panel:') || interaction.customId.startsWith('gv:support_ticket:')) {

@@ -23,12 +23,17 @@ function makeTempDatabase(t) {
   return db;
 }
 
-test('welcome embed preserves the avatar while panel editor customizes buttons linked to configured channels', async (t) => {
+test('welcome panel preserves its avatar and staff settings control its buttons', async (t) => {
   const db = makeTempDatabase(t);
   for (const [key, value] of [
     ['WELCOME_CHANNEL_ID', welcomeId],
     ['HOW_TO_JOIN_CHANNEL_ID', howToJoinId],
     ['SERVER_RULES_CHANNEL_ID', rulesId],
+    ['WELCOME_HOW_TO_JOIN_BUTTON_ENABLED', true],
+    ['WELCOME_HOW_TO_JOIN_BUTTON_LABEL', 'Join Guide'],
+    ['WELCOME_HOW_TO_JOIN_BUTTON_EMOJI', '🚀'],
+    ['WELCOME_RULES_BUTTON_LABEL', 'Community Rules'],
+    ['WELCOME_RULES_BUTTON_EMOJI', '🛡️'],
   ]) setConfigValue(db, key, value);
   db.prepare(`
     INSERT INTO panel_editor_configs (panel_key, button_labels_json, header_image_url, header_image_position, updated_by, updated_at)
@@ -75,7 +80,7 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
   const customizedButtons = customized.components[0].components
     .flatMap((component) => component.components ?? [])
     .filter((button) => button.data?.style === 5);
-  assert.deepEqual(customizedButtons.map((button) => button.data.label), ['Start Here', 'Community Rules']);
+  assert.deepEqual(customizedButtons.map((button) => button.data.label), ['Join Guide', 'Community Rules']);
   assert.deepEqual(customizedButtons.map((button) => button.data.emoji.name), ['🚀', '🛡️']);
   assert.deepEqual(customizedButtons.map((button) => button.data.url), [
     `https://discord.com/channels/${guild.id}/${howToJoinId}`,
@@ -91,7 +96,7 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
   assert.ok(welcomePanel.components.some((component) => component.type === 14 && component.divider));
   assert.ok(welcomePanel.components.findIndex((component) => component.type === 12)
     > welcomePanel.components.findIndex((component) => component.type === 9));
-  assert.deepEqual(customizedButtons.map((button) => button.data.label), ['Start Here', 'Community Rules']);
+  assert.deepEqual(customizedButtons.map((button) => button.data.label), ['Join Guide', 'Community Rules']);
 
   db.prepare("UPDATE panel_editor_configs SET header_image_position = 'top' WHERE panel_key = 'welcome'").run();
   await welcomeNewMember(member, db, client);
@@ -103,7 +108,11 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
 
 test('welcome delivery works with only the welcome channel configured', async (t) => {
   const db = makeTempDatabase(t);
-  setConfigValue(db, 'WELCOME_CHANNEL_ID', welcomeId);
+  for (const [key, value] of [
+    ['WELCOME_CHANNEL_ID', welcomeId],
+    ['HOW_TO_JOIN_CHANNEL_ID', howToJoinId],
+    ['SERVER_RULES_CHANNEL_ID', rulesId],
+  ]) setConfigValue(db, key, value);
   const guild = {
     id: config.SERVER_ID,
     name: 'Greenville Roleplay',
@@ -131,5 +140,11 @@ test('welcome delivery works with only the welcome channel configured', async (t
   assert.ok(result);
   assert.equal(result.flags, MessageFlags.IsComponentsV2);
   assert.equal(result.components.length, 1);
+  const welcomeButtons = result.components[0].components
+    .flatMap((component) => component.components ?? [])
+    .filter((button) => button.data?.style === 5);
+  assert.equal(welcomeButtons.length, 1);
+  assert.equal(welcomeButtons[0].data.label, 'Server Rules');
+  assert.equal(welcomeButtons[0].data.url, `https://discord.com/channels/${guild.id}/${rulesId}`);
   assert.equal(sent.length, 1);
 });

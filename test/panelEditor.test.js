@@ -232,23 +232,29 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
   assert.equal(defaults.footer, '');
   assert.match(contentPreview.embeds[0].data.title, /Community Session/);
 
-  const joinButton = contentPreview.components[0].components.find((button) => button.data.custom_id.includes(':session_join:'));
-  const joinModal = await handlePanelEditorButton(managerInteraction(env, {
-    customId: joinButton.data.custom_id,
+  assert.ok(contentPreview.components.flatMap((row) => row.components)
+    .some((button) => button.data.custom_id.includes(':session_reward:')));
+  assert.ok(!contentPreview.components.flatMap((row) => row.components)
+    .some((button) => button.data.custom_id.includes(':session_join:')));
+  const rewardButton = contentPreview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':session_reward:'));
+  const rewardModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: rewardButton.data.custom_id,
     showModal: async (modal) => modal,
   }), { db: env.db });
-  const joinPreview = await handlePanelEditorModal(managerInteraction(env, {
-    customId: joinModal.data.custom_id,
-    fields: { getTextInputValue: (key) => ({ label: 'Join Now', emoji: '', reward: '75' }[key]) },
+  const rewardPreview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: rewardModal.data.custom_id,
+    fields: { getTextInputValue: () => '75' },
     update: async (payload) => payload,
   }), { db: env.db });
   defaults = operations.getSessionQuickStartDefaults(env.db);
-  assert.equal(defaults.buttonLabel, 'Join Now');
-  assert.equal(defaults.buttonEmoji, '');
   assert.equal(defaults.rewardAmount, 75);
-  assert.doesNotThrow(() => operations.makeSessionButtons(1, defaults)[0].toJSON());
+  const sessionButtons = operations.makeSessionButtons(1, defaults).flatMap((row) => row.components);
+  assert.equal(sessionButtons.filter((button) => button.data.custom_id === 'gv:session_checkin_reward:1').length, 1);
+  assert.ok(!sessionButtons.some((button) => button.data.custom_id === 'gv:session_join:1'));
 
-  const linkButton = joinPreview.components[0].components.find((button) => button.data.custom_id.includes(':session_link:'));
+  const linkButton = rewardPreview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':session_link:'));
   const linkModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: linkButton.data.custom_id,
     showModal: async (modal) => modal,
@@ -265,7 +271,8 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
     update: async (payload) => payload,
   }), { db: env.db });
   const removeLinkModal = await handlePanelEditorButton(managerInteraction(env, {
-    customId: updated.components[0].components.find((button) => button.data.custom_id.includes(':session_link:')).data.custom_id,
+    customId: updated.components.flatMap((row) => row.components)
+      .find((button) => button.data.custom_id.includes(':session_link:')).data.custom_id,
     showModal: async (modal) => modal,
   }), { db: env.db });
   await handlePanelEditorModal(managerInteraction(env, {
@@ -313,6 +320,79 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
     update: async (payload) => payload,
   }), { db: env.db });
   assert.deepEqual(operations.getSessionQuickStartDefaults(env.db).extraButtons, []);
+});
+
+test('Quick Start editor saves image, dividers, and in-panel button placement', async (t) => {
+  const env = setup(t);
+  let preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['session_quick_start'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+
+  const imageButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:image:'));
+  const imageModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: imageButton.data.custom_id,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  preview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: imageModal.data.custom_id,
+    fields: { getTextInputValue: (key) => key === 'image' ? 'https://example.com/session.png' : 'Session banner' },
+    update: async (payload) => payload,
+  }), { db: env.db });
+
+  const positionButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:position:'));
+  preview = await handlePanelEditorButton(managerInteraction(env, {
+    customId: positionButton.data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const layoutId = preview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:layout:')).data.custom_id;
+  preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutId,
+    values: ['image_divider_on'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutId,
+    values: ['button_divider_on'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const buttonPositionId = preview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:button_position:')).data.custom_id;
+  preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: buttonPositionId,
+    values: ['inside'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const saveButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'));
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: saveButton.data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+
+  const defaults = require('../src/commands/operations').getSessionQuickStartDefaults(env.db);
+  assert.equal(defaults.imageUrl, 'https://example.com/session.png');
+  assert.equal(defaults.headerImageAltText, 'Session banner');
+  assert.equal(defaults.headerImagePosition, 'bottom');
+  assert.equal(defaults.imageDividerEnabled, true);
+  assert.equal(defaults.buttonDividerEnabled, true);
+  assert.equal(defaults.buttonPosition, 'inside');
+
+  const payload = applyPanelButtonPosition({
+    embeds: [new EmbedBuilder().setTitle('Session').setImage(defaults.imageUrl)],
+    components: require('../src/commands/operations').makeSessionButtons(1, defaults),
+  }, defaults.buttonPosition, { ...defaults, headerImageUrl: defaults.imageUrl });
+  assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+  const container = payload.components[0].toJSON();
+  const galleryIndex = container.components.findIndex((component) => component.type === 12);
+  assert.equal(container.components[galleryIndex].items[0].description, 'Session banner');
+  assert.equal(container.components[galleryIndex + 1].type, 14);
+  const actionRowIndex = container.components.findIndex((component) => component.type === 1);
+  assert.equal(container.components[actionRowIndex - 1].type, 14);
 });
 
 test('built-in panel editor moves Economy buttons inside or outside its Components V2 container', async (t) => {
@@ -449,7 +529,7 @@ test('panel editor turns available server sticker IDs into panel images and reje
 
 test('panel editor exposes editable arcade and game-result templates while citation facts remain separate', async (t) => {
   const env = setup(t);
-  for (const key of ['economy_games', 'economy_game_result', 'connect_four_challenge', 'connect_four_active', 'connect_four_completed', 'ticket_citation']) {
+  for (const key of ['economy_games', 'economy_game_result', 'connect_four_challenge', 'connect_four_active', 'connect_four_completed', 'ticket_citation', 'testing_pass_result', 'testing_fail_result']) {
     assert.ok(panelDefinitions[key], `Missing panel editor template: ${key}`);
   }
   const activePreview = await handlePanelEditorSelect(managerInteraction(env, {
@@ -474,6 +554,18 @@ test('panel editor exposes editable arcade and game-result templates while citat
   assert.match(gameResult.data.title, /Blackjack Result/);
   assert.match(gameResult.data.description, /won a Blackjack hand/);
   assert.match(gameResult.data.description, /\$100 Dollars/);
+
+  const passResult = renderPanelEmbed(env.db, 'testing_pass_result', {
+    player: '<@player>',
+    score: 8,
+    total: 10,
+    passing_score: 7,
+    result: 'passed',
+  });
+  assert.match(passResult.data.title, /Passed/);
+  assert.match(passResult.data.description, /<@player>/);
+  assert.match(passResult.data.description, /8\/10/);
+  assert.match(passResult.data.description, /7 required/);
 
   const citation = renderPanelEmbed(env.db, 'ticket_citation', {
     ticket_id: 1234,

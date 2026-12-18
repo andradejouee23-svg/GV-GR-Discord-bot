@@ -64,12 +64,10 @@ const commandBuilders = [
       .addBooleanOption((option) => option.setName('remove-image').setDescription('Remove the saved image'))
       .addStringOption((option) => option.setName('color').setDescription('Embed HEX color, such as #36A765').setMaxLength(7))
       .addStringOption((option) => option.setName('footer').setDescription('Announcement footer text').setMaxLength(200))
-      .addStringOption((option) => option.setName('button-label').setDescription('Join button label').setMaxLength(80))
-      .addStringOption((option) => option.setName('button-emoji').setDescription('Join button emoji').setMaxLength(100))
       .addStringOption((option) => option.setName('button-url').setDescription('Optional HTTPS link button URL').setMaxLength(512))
       .addStringOption((option) => option.setName('button-url-label').setDescription('Link button label').setMaxLength(80))
       .addStringOption((option) => option.setName('button-url-emoji').setDescription('Link button emoji').setMaxLength(100))
-      .addIntegerOption((option) => option.setName('reward-amount').setDescription('Dollars per link reward; default 50, 0 disables it').setMinValue(0).setMaxValue(1_000_000_000))
+      .addIntegerOption((option) => option.setName('reward-amount').setDescription('Join reward in dollars; default 50, 0 disables it').setMinValue(0).setMaxValue(1_000_000_000))
       .addBooleanOption((option) => option.setName('remove-button-url').setDescription('Remove the optional link button'))
       .addStringOption((option) => option.setName('custom-actions').setDescription('Custom buttons: label|emoji|style|action per line; blank clears all').setMaxLength(4000)))
     .addSubcommand((subcommand) => subcommand.setName('players').setDescription('Set the displayed in-game player count (management).')
@@ -149,7 +147,10 @@ const commandBuilders = [
           { name: 'How to Join channel', value: 'HOW_TO_JOIN_CHANNEL_ID' },
           { name: 'Server Rules channel', value: 'SERVER_RULES_CHANNEL_ID' },
         ))
-      .addChannelOption((option) => option.setName('channel').setDescription('Text channel').setRequired(true).addChannelTypes(ChannelType.GuildText)))
+      .addChannelOption((option) => option.setName('channel').setDescription('Text channel or button destination').setRequired(true).addChannelTypes(ChannelType.GuildText))
+      .addStringOption((option) => option.setName('button-label').setDescription('Welcome button label (How to Join / Server Rules only)').setMaxLength(80))
+      .addStringOption((option) => option.setName('button-emoji').setDescription('Welcome button emoji (How to Join / Server Rules only)').setMaxLength(100))
+      .addBooleanOption((option) => option.setName('button-enabled').setDescription('Show this button in welcome messages (defaults off for How to Join)')))
     .addSubcommand((subcommand) => subcommand.setName('role').setDescription('Add or remove a configured role.')
       .addStringOption((option) => option.setName('group').setDescription('Role group').setRequired(true)
         .addChoices(

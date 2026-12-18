@@ -1,4 +1,5 @@
 const config = require('../../config');
+const { ButtonBuilder } = require('discord.js');
 const { getShiftSummary } = require('../services/activity');
 const { logAudit } = require('../services/staffRewards');
 const { formatDuration } = require('../utils/format');
@@ -147,11 +148,71 @@ async function staffConfig(interaction, ctx) {
     const setting = interaction.options.getString('setting', true);
     const channel = interaction.options.getChannel('channel', true);
     const previous = getConfigValue(ctx.db, setting);
+    const welcomeButtonKeys = {
+      HOW_TO_JOIN_CHANNEL_ID: {
+        enabled: 'WELCOME_HOW_TO_JOIN_BUTTON_ENABLED',
+        label: 'WELCOME_HOW_TO_JOIN_BUTTON_LABEL',
+        emoji: 'WELCOME_HOW_TO_JOIN_BUTTON_EMOJI',
+      },
+      SERVER_RULES_CHANNEL_ID: {
+        enabled: 'WELCOME_RULES_BUTTON_ENABLED',
+        label: 'WELCOME_RULES_BUTTON_LABEL',
+        emoji: 'WELCOME_RULES_BUTTON_EMOJI',
+      },
+    }[setting];
+    const buttonEnabled = interaction.options.getBoolean('button-enabled') ?? null;
+    const buttonLabel = interaction.options.getString('button-label') ?? null;
+    const buttonEmoji = interaction.options.getString('button-emoji') ?? null;
+    if (!welcomeButtonKeys && (buttonEnabled !== null || buttonLabel !== null || buttonEmoji !== null)) {
+      return interaction.reply({
+        content: 'Welcome button options can only be used with the How to Join or Server Rules channel setting.',
+        ephemeral: true,
+      });
+    }
+    const updates = [];
+    if (welcomeButtonKeys) {
+      if (buttonEnabled !== null) updates.push([welcomeButtonKeys.enabled, buttonEnabled]);
+      if (buttonLabel !== null) {
+        const label = buttonLabel.trim();
+        if (!label || label.length > 80) {
+          return interaction.reply({ content: 'Welcome button labels must contain 1–80 characters.', ephemeral: true });
+        }
+        updates.push([welcomeButtonKeys.label, label]);
+      }
+      if (buttonEmoji !== null) {
+        const emoji = buttonEmoji.trim();
+        try {
+          new ButtonBuilder().setEmoji(emoji);
+        } catch {
+          return interaction.reply({ content: 'Enter a valid Unicode or custom Discord emoji.', ephemeral: true });
+        }
+        updates.push([welcomeButtonKeys.emoji, emoji]);
+      }
+    }
     setConfigValue(ctx.db, setting, channel.id);
     logAudit(ctx.db, {
       action: 'permission_change', targetId: interaction.guildId, actorId: interaction.user.id,
       reason: `Updated ${setting}`, previousValue: previous ?? 'not configured', newValue: channel.id,
     });
+    for (const [key, value] of updates) {
+      const previousValue = getConfigValue(ctx.db, key);
+      setConfigValue(ctx.db, key, value);
+      logAudit(ctx.db, {
+        action: 'permission_change', targetId: interaction.guildId, actorId: interaction.user.id,
+        reason: `Updated ${key}`, previousValue: String(previousValue), newValue: String(value),
+      });
+    }
+    if (welcomeButtonKeys) {
+      const buttonChanges = [];
+      if (buttonEnabled !== null) buttonChanges.push(buttonEnabled ? 'enabled' : 'disabled');
+      if (buttonLabel !== null) buttonChanges.push(`label set to **${buttonLabel.trim()}**`);
+      if (buttonEmoji !== null) buttonChanges.push(`emoji set to ${buttonEmoji.trim()}`);
+      const buttonSummary = buttonChanges.length ? ` Welcome button ${buttonChanges.join(', ')}.` : '';
+      return interaction.reply({
+        content: `Updated <#${channel.id}> as the ${setting === 'HOW_TO_JOIN_CHANNEL_ID' ? 'How to Join' : 'Server Rules'} destination.${buttonSummary} Changes are saved in SQLite.`,
+        ephemeral: true,
+      });
+    }
     return interaction.reply({ content: `Updated **${setting}** to <#${channel.id}>. The change is saved in SQLite.`, ephemeral: true });
   }
   if (subcommand === 'toggle') {

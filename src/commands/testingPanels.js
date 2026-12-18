@@ -5,16 +5,26 @@ const {
   ButtonStyle,
   CheckboxGroupBuilder,
   EmbedBuilder,
+  ContainerBuilder,
   LabelBuilder,
+  MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  SectionBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   StringSelectMenuBuilder,
+  TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
+  ThumbnailBuilder,
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { makeEmbed, validId } = require('../utils/discord');
+const { getPanelEditorConfig, renderPanelEmbed } = require('./panelEditor');
 
 const draftLifetimeMs = 30 * 60_000;
 
@@ -399,21 +409,62 @@ function linkTestingPanel(db, guildId, componentId, panelId, actorId) {
 function testingQuestionPayload(panel, questions, draft) {
   const question = questions[draft.question_index];
   if (!question) return null;
-  const divider = '━━━━━━━━━━━━━━━━━━━━━━━━━━';
-  const parts = [];
-  if (panel.title_divider) parts.push(divider);
-  if (panel.description) parts.push(panel.description);
-  if (panel.description_divider) parts.push(divider);
-  parts.push(`**Question ${draft.question_index + 1} of ${questions.length}**`);
-  parts.push(`## ${displayQuestionTitle(question, draft.question_index)}`);
-  if (question.divider_after_title) parts.push(divider);
-  if (question.description) parts.push(question.description);
-  if (question.divider_after_description) parts.push(divider);
-  parts.push(question.answers.map((answer, index) => `**${String.fromCharCode(65 + index)}.** ${answer.label}`).join('\n'));
-  const embed = makeEmbed(config.EMBED_COLORS.info, `🧪 ${displayPanelTitle(panel)}`, parts.join('\n'));
-  if (panel.title_image_url) embed.setThumbnail(panel.title_image_url);
-  const questionImage = question.image_url || panel.description_image_url;
-  if (questionImage) embed.setImage(questionImage);
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info);
+  if (panel.title_image_url) {
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(panel.title_image_url),
+    ));
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder()
+    .setContent(`## 🧪 ${displayPanelTitle(panel)}`));
+  if (panel.title_divider) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
+  if (panel.description) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(panel.description));
+  }
+  if (panel.description_divider) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
+  const thumbnailUrl = question.image_url;
+  if (thumbnailUrl) {
+    container.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder()
+        .setContent(`## ${displayQuestionTitle(question, draft.question_index)}`))
+      .setThumbnailAccessory(new ThumbnailBuilder()
+        .setURL(thumbnailUrl)
+        .setDescription(`${displayQuestionTitle(question, draft.question_index)} image`)));
+  } else {
+    container.addTextDisplayComponents(new TextDisplayBuilder()
+      .setContent(`## ${displayQuestionTitle(question, draft.question_index)}`));
+  }
+  if (question.divider_after_title) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder()
+    .setContent(`**Question ${draft.question_index + 1} of ${questions.length}**`));
+  if (question.description) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(question.description));
+  }
+  if (question.divider_after_description) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
+  if (panel.description_image_url) {
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(panel.description_image_url),
+    ));
+  }
+  container.addSeparatorComponents(new SeparatorBuilder()
+    .setDivider(true)
+    .setSpacing(SeparatorSpacingSize.Small));
   const buttons = question.answers.map((answer, index) => {
     const button = new ButtonBuilder()
       .setCustomId(`gv:testing_panel:answer:${draft.draft_id}:${question.question_id}:${index}`)
@@ -424,7 +475,92 @@ function testingQuestionPayload(panel, questions, draft) {
     }
     return button;
   });
-  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(buttons)], ephemeral: true };
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(buttons));
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
+    ephemeral: true,
+  };
+}
+
+function testingResultPayload(db, panel, userId, passed, score, total) {
+  const resultPanelKey = passed ? 'testing_pass_result' : 'testing_fail_result';
+  const resultEmbed = renderPanelEmbed(db, resultPanelKey, {
+    player: `<@${userId}>`,
+    score,
+    total,
+    passing_score: panel.passing_score,
+    result: passed ? 'passed' : 'failed',
+  });
+  const settings = getPanelEditorConfig(db, resultPanelKey);
+  const savedMessage = passed
+    ? panel.pass_message || panel.confirmation_message
+    : panel.fail_message;
+  const container = new ContainerBuilder().setAccentColor(resultEmbed.data.color ?? config.EMBED_COLORS.info);
+  const headerImage = resultEmbed.data.image?.url;
+  if (headerImage && settings.headerImagePosition === 'top') {
+    const image = new MediaGalleryItemBuilder().setURL(headerImage);
+    if (settings.headerImageAltText) image.setDescription(settings.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+    if (settings.imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true)
+        .setSpacing(SeparatorSpacingSize.Small));
+    }
+  }
+  if (resultEmbed.data.author?.name) {
+    container.addTextDisplayComponents(new TextDisplayBuilder()
+      .setContent(`*${resultEmbed.data.author.name}*`));
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder()
+    .setContent(`## ${resultEmbed.data.title ?? (passed ? '🎉 Test Passed!' : '📝 Keep Practicing')}`));
+  container.addSeparatorComponents(new SeparatorBuilder()
+    .setDivider(true)
+    .setSpacing(SeparatorSpacingSize.Small));
+  if (resultEmbed.data.description) {
+    for (let offset = 0; offset < resultEmbed.data.description.length; offset += 4000) {
+      container.addTextDisplayComponents(new TextDisplayBuilder()
+        .setContent(resultEmbed.data.description.slice(offset, offset + 4000)));
+    }
+  }
+  if (savedMessage) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(savedMessage.slice(0, 4000)));
+  }
+  for (const field of resultEmbed.data.fields ?? []) {
+    container.addTextDisplayComponents(new TextDisplayBuilder()
+      .setContent(`**${field.name}**\n${field.value}`));
+  }
+  if (resultEmbed.data.footer?.text) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${resultEmbed.data.footer.text}`));
+  }
+  if (headerImage && settings.headerImagePosition === 'bottom') {
+    const image = new MediaGalleryItemBuilder().setURL(headerImage);
+    if (settings.headerImageAltText) image.setDescription(settings.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+    if (settings.imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true)
+        .setSpacing(SeparatorSpacingSize.Small));
+    }
+  }
+  if (settings.buttonDividerEnabled) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
+  const button = new ButtonBuilder()
+    .setCustomId(`gv:testing_panel:retake:${panel.panel_id}`)
+    .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')
+    .setStyle(passed ? ButtonStyle.Success : ButtonStyle.Primary);
+  if (settings.buttonLabels[0]?.emoji) button.setEmoji(settings.buttonLabels[0].emoji);
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(button));
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
 }
 
 async function openTestingPanelById(interaction, ctx, panelId, { preview = false } = {}) {
@@ -459,6 +595,8 @@ async function handleTestingPanelLinkedButton(interaction, ctx) {
 }
 
 async function handleTestingPanelAnswer(interaction, ctx) {
+  const retakeMatch = interaction.customId.match(/^gv:testing_panel:retake:([a-f0-9]{32})$/);
+  if (retakeMatch) return openTestingPanelById(interaction, ctx, retakeMatch[1]);
   const match = interaction.customId.match(/^gv:testing_panel:answer:([a-f0-9]{32}):([a-f0-9]{32}):([0-3])$/);
   if (!match) return null;
   const [, draftId, questionId, rawAnswer] = match;
@@ -489,7 +627,13 @@ async function handleTestingPanelAnswer(interaction, ctx) {
   const panel = ctx.db.prepare('SELECT * FROM testing_panels WHERE panel_id = ? AND deleted_at IS NULL').get(draft.panel_id);
   if (!panel || (!draft.is_preview && !panel.enabled)) {
     ctx.db.prepare('DELETE FROM testing_panel_drafts WHERE draft_id = ?').run(draftId);
-    return interaction.update({ content: 'This Testing Panel is no longer available.', embeds: [], components: [] });
+    return interaction.update({
+      flags: MessageFlags.IsComponentsV2,
+      embeds: [],
+      components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.warning)
+        .addTextDisplayComponents(new TextDisplayBuilder()
+          .setContent('## This Testing Panel is no longer available.'))],
+    });
   }
   const score = answers.reduce((total, answer) => {
     const current = questions.find((item) => item.question_id === answer.question_id);
@@ -499,10 +643,16 @@ async function handleTestingPanelAnswer(interaction, ctx) {
   if (draft.is_preview) {
     ctx.db.prepare('DELETE FROM testing_panel_drafts WHERE draft_id = ?').run(draftId);
     return interaction.update({
-      content: `Preview complete. **${passed ? 'PASS' : 'FAIL'}** • Score ${score}/${questions.length} • Passing score ${panel.passing_score}. No result was recorded and no role was granted.`,
+      flags: MessageFlags.IsComponentsV2,
       embeds: [],
-      components: [],
+      components: [new ContainerBuilder().setAccentColor(passed ? config.EMBED_COLORS.active : config.EMBED_COLORS.error)
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+          `## Preview complete: ${passed ? 'PASS' : 'FAIL'}\n\nScore ${score}/${questions.length} • Passing score ${panel.passing_score}. No result was recorded and no role was granted.`,
+        ))],
     });
+  }
+  if (typeof interaction.deferUpdate === 'function' && !interaction.deferred && !interaction.replied) {
+    await interaction.deferUpdate();
   }
   const submissionId = makeId();
   const now = new Date().toISOString();
@@ -547,15 +697,10 @@ async function handleTestingPanelAnswer(interaction, ctx) {
       console.error(`Could not deliver Testing Panel result ${submissionId}:`, error.message);
     }
   }
-  const resultMessage = passed
-    ? panel.pass_message || panel.confirmation_message || 'Testing complete.'
-    : panel.fail_message || 'Testing complete.';
-  return interaction.update({
-    content: `${resultMessage}\n**Result:** ${passed ? 'PASSED' : 'FAILED'} • Score ${score}/${questions.length}.`,
-    embeds: [],
-    components: [],
-    allowedMentions: { parse: [] },
-  });
+  const result = testingResultPayload(ctx.db, panel, interaction.user.id, passed, score, questions.length);
+  return interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(result)
+    : interaction.update(result);
 }
 
 async function handleTestingPanelButton(interaction, ctx) {

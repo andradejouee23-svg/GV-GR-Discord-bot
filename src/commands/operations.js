@@ -9,6 +9,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { formatDuration } = require('../utils/format');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const {
   fetchGuildMember,
   getConfigValue,
@@ -57,10 +58,7 @@ function makeSessionPanelModal(hostId, db) {
 }
 
 function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFromConfig()) {
-  const joinButton = new ButtonBuilder().setCustomId(`gv:session_join:${sessionId}`)
-    .setLabel(defaults.buttonLabel).setStyle(ButtonStyle.Primary);
-  if (defaults.buttonEmoji) joinButton.setEmoji(defaults.buttonEmoji);
-  const buttons = [joinButton];
+  const buttons = [];
   if (defaults.buttonUrl) {
     const linkButton = new ButtonBuilder().setLabel(defaults.buttonUrlLabel).setStyle(ButtonStyle.Link).setURL(defaults.buttonUrl);
     if (defaults.buttonUrlEmoji) linkButton.setEmoji(defaults.buttonUrlEmoji);
@@ -187,15 +185,52 @@ function updateSessionCheckinFooter(embed, count, lastCheckinAt, sentAt) {
   return embed;
 }
 
+function isComponentsV2Message(message) {
+  return message.components?.some((component) => (component.data?.type ?? component.type ?? component.toJSON?.().type) === 17);
+}
+
+function editComponentsV2Container(message, update) {
+  const components = message.components.map((component) => component.toJSON?.() ?? component);
+  const container = components.find((component) => component.type === 17);
+  if (!container) throw new Error('The active session panel container could not be found.');
+  update(container);
+  return message.edit({ components });
+}
+
+function updateComponentsV2CheckinFooter(message, count, lastCheckinAt, sentAt) {
+  return editComponentsV2Container(message, (container) => {
+    const text = container.components.find((component) => component.type === 10
+      && component.content.includes('\n\nCheck-ins:'));
+    if (!text) throw new Error('The active session check-in counter could not be found.');
+    const marker = text.content.lastIndexOf('\n\nCheck-ins:');
+    const footerStart = text.content.lastIndexOf('-# ', marker);
+    if (footerStart < 0) throw new Error('The active session footer could not be found.');
+    const baseFooter = text.content.slice(footerStart + 3, marker);
+    text.content = `${text.content.slice(0, footerStart)}-# ${sessionFooterText(baseFooter, count, lastCheckinAt, sentAt)}`;
+  });
+}
+
+function updateComponentsV2PlayerCount(message, count) {
+  return editComponentsV2Container(message, (container) => {
+    const text = container.components.find((component) => component.type === 10
+      && component.content.includes('**Players in game**'));
+    if (text) {
+      text.content = text.content.replace(/\*\*Players in game\*\*\n[^\n]*/, `**Players in game**\n${count}`);
+      return;
+    }
+    const buttonIndex = container.components.findIndex((component) => component.type === 1);
+    const insertIndex = buttonIndex === -1 ? container.components.length : buttonIndex;
+    container.components.splice(insertIndex, 0, { type: 10, content: `**Players in game**\n${count}` });
+  });
+}
+
 function getSessionQuickStartDefaultsFromConfig() {
   return {
     name: config.SESSION_QUICK_START_NAME ?? 'Greenville RP Session',
-    description: config.SESSION_QUICK_START_DESCRIPTION ?? 'A new Greenville RP session is now live. Staff can join using the button below.',
+    description: config.SESSION_QUICK_START_DESCRIPTION ?? 'A new Greenville RP session is now live. Staff can check in using the button below.',
     imageUrl: null,
     color: config.EMBED_COLORS.info,
     footer: 'GREENVILLE ROLEPLAY • Staff can join this active session below',
-    buttonLabel: 'Join Session',
-    buttonEmoji: '🎙️',
     buttonUrl: null,
     buttonUrlLabel: 'Open Greenville RP',
     buttonUrlEmoji: '🎮',
@@ -204,6 +239,11 @@ function getSessionQuickStartDefaultsFromConfig() {
     titleTemplate: '{{name}}',
     dividerEnabled: false,
     joinEnabled: true,
+    headerImageAltText: '',
+    headerImagePosition: 'top',
+    imageDividerEnabled: false,
+    buttonDividerEnabled: true,
+    buttonPosition: 'inside',
   };
 }
 
@@ -215,8 +255,6 @@ function getSessionQuickStartDefaults(db) {
     imageUrl: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_URL'),
     colorHex: getConfigValue(db, 'SESSION_QUICK_START_COLOR'),
     footer: getConfigValue(db, 'SESSION_QUICK_START_FOOTER'),
-    buttonLabel: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL'),
-    buttonEmoji: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_EMOJI'),
     buttonUrl: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL'),
     buttonUrlLabel: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_LABEL'),
     buttonUrlEmoji: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_EMOJI'),
@@ -225,6 +263,11 @@ function getSessionQuickStartDefaults(db) {
     titleTemplate: getConfigValue(db, 'SESSION_QUICK_START_TITLE'),
     dividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_DIVIDER_ENABLED'),
     joinEnabled: getConfigValue(db, 'SESSION_QUICK_START_JOIN_ENABLED'),
+    headerImageAltText: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_ALT_TEXT'),
+    headerImagePosition: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_POSITION'),
+    imageDividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_DIVIDER_ENABLED'),
+    buttonDividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_DIVIDER_ENABLED'),
+    buttonPosition: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_POSITION'),
   };
   const colorHex = saved.colorHex ?? `#${defaults.color.toString(16).padStart(6, '0')}`;
   const color = /^#?[0-9a-f]{6}$/i.test(colorHex) ? Number.parseInt(colorHex.replace(/^#/, ''), 16) : defaults.color;
@@ -236,8 +279,6 @@ function getSessionQuickStartDefaults(db) {
     color,
     colorHex,
     footer: saved.footer ?? defaults.footer,
-    buttonLabel: saved.buttonLabel ?? defaults.buttonLabel,
-    buttonEmoji: saved.buttonEmoji ?? defaults.buttonEmoji,
     buttonUrl: saved.buttonUrl ?? defaults.buttonUrl,
     buttonUrlLabel: saved.buttonUrlLabel ?? defaults.buttonUrlLabel,
     buttonUrlEmoji: saved.buttonUrlEmoji ?? defaults.buttonUrlEmoji,
@@ -246,6 +287,11 @@ function getSessionQuickStartDefaults(db) {
     titleTemplate: saved.titleTemplate ?? defaults.titleTemplate,
     dividerEnabled: saved.dividerEnabled === null ? defaults.dividerEnabled : Boolean(saved.dividerEnabled),
     joinEnabled: saved.joinEnabled === null ? defaults.joinEnabled : Boolean(saved.joinEnabled),
+    headerImageAltText: saved.headerImageAltText ?? defaults.headerImageAltText,
+    headerImagePosition: ['top', 'bottom'].includes(saved.headerImagePosition) ? saved.headerImagePosition : defaults.headerImagePosition,
+    imageDividerEnabled: saved.imageDividerEnabled === null ? defaults.imageDividerEnabled : Boolean(saved.imageDividerEnabled),
+    buttonDividerEnabled: saved.buttonDividerEnabled === null ? defaults.buttonDividerEnabled : Boolean(saved.buttonDividerEnabled),
+    buttonPosition: ['inside', 'outside'].includes(saved.buttonPosition) ? saved.buttonPosition : defaults.buttonPosition,
   };
 }
 
@@ -266,11 +312,6 @@ async function configureSessionQuickStart(interaction, ctx) {
   }
   const color = options.getString('color');
   if (color && !/^#?[0-9a-f]{6}$/i.test(color)) return interaction.reply({ content: 'Enter a six-digit HEX color, such as #36A765.', ephemeral: true });
-  const buttonEmoji = options.getString('button-emoji');
-  if (buttonEmoji) {
-    try { new ButtonBuilder().setEmoji(buttonEmoji).toJSON(); }
-    catch { return interaction.reply({ content: 'Enter a valid Discord emoji for the join button.', ephemeral: true }); }
-  }
   const buttonUrlEmoji = options.getString('button-url-emoji');
   if (buttonUrlEmoji) {
     try { new ButtonBuilder().setEmoji(buttonUrlEmoji).toJSON(); }
@@ -287,10 +328,9 @@ async function configureSessionQuickStart(interaction, ctx) {
     if (parsedActions.error) return interaction.reply({ content: `Custom actions: ${parsedActions.error}`, ephemeral: true });
     const defaults = getSessionQuickStartDefaults(ctx.db);
     const nextUrl = removeButtonUrl ? null : buttonUrl ?? defaults.buttonUrl;
-    const nextReward = rewardAmount ?? defaults.rewardAmount;
-    const fixedButtons = 1 + Number(Boolean(nextUrl)) + Number(Boolean(nextUrl && nextReward > 0));
+    const fixedButtons = 1 + Number(Boolean(nextUrl));
     if (parsedActions.buttons.length + fixedButtons > 25) {
-      return interaction.reply({ content: 'Quick Start supports at most 25 buttons in total, including join, link, and reward buttons.', ephemeral: true });
+      return interaction.reply({ content: 'Quick Start supports at most 25 buttons in total, including check-in/reward and link buttons.', ephemeral: true });
     }
   }
   const changes = [];
@@ -298,8 +338,6 @@ async function configureSessionQuickStart(interaction, ctx) {
     ['name', 'SESSION_QUICK_START_NAME'],
     ['description', 'SESSION_QUICK_START_DESCRIPTION'],
     ['footer', 'SESSION_QUICK_START_FOOTER'],
-    ['button-label', 'SESSION_QUICK_START_BUTTON_LABEL'],
-    ['button-emoji', 'SESSION_QUICK_START_BUTTON_EMOJI'],
     ['button-url-label', 'SESSION_QUICK_START_BUTTON_URL_LABEL'],
     ['button-url-emoji', 'SESSION_QUICK_START_BUTTON_URL_EMOJI'],
   ]) {
@@ -382,12 +420,22 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
     .setTimestamp(new Date(now));
   if (defaults.imageUrl) embed.setImage(defaults.imageUrl);
   if (interaction.guild?.iconURL()) embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: interaction.guild.iconURL() });
+  const payload = applyPanelButtonPosition({
+    embeds: [embed],
+    components: makeSessionButtons(sessionId, defaults),
+  }, defaults.buttonPosition, {
+    headerImageUrl: defaults.imageUrl ?? '',
+    headerImageAltText: defaults.headerImageAltText,
+    headerImagePosition: defaults.headerImagePosition,
+    imageDividerEnabled: defaults.imageDividerEnabled,
+    buttonDividerEnabled: defaults.buttonDividerEnabled,
+  });
   const channelId = getConfigValue(ctx.db, 'SESSION_CHANNEL_ID');
   let message;
   if (channelId) {
     try {
       const channel = await interaction.client.channels.fetch(channelId);
-      if (channel?.isTextBased() && channel.send) message = await channel.send({ embeds: [embed], components: makeSessionButtons(sessionId, defaults) });
+      if (channel?.isTextBased() && channel.send) message = await channel.send(payload);
     } catch (error) {
       console.error('Could not announce the RP session:', error.message);
     }
@@ -445,10 +493,14 @@ async function recordSessionCheckin(interaction, ctx, session) {
     });
   }
   try {
-    const embed = EmbedBuilder.from(interaction.message.embeds[0]);
-    await interaction.message.edit({
-      embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
-    });
+    if (isComponentsV2Message(interaction.message)) {
+      await updateComponentsV2CheckinFooter(interaction.message, result.count, result.lastCheckinAt, result.startedAt);
+    } else {
+      const embed = EmbedBuilder.from(interaction.message.embeds[0]);
+      await interaction.message.edit({
+        embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
+      });
+    }
   } catch (error) {
     console.error(`Could not update check-in count for session #${session.id}:`, error.message);
     return interaction.editReply({
@@ -488,10 +540,14 @@ async function handleSessionPanelButton(interaction, ctx) {
     }
 
     try {
-      const embed = EmbedBuilder.from(interaction.message.embeds[0]);
-      await interaction.message.edit({
-        embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
-      });
+      if (isComponentsV2Message(interaction.message)) {
+        await updateComponentsV2CheckinFooter(interaction.message, result.count, result.lastCheckinAt, result.startedAt);
+      } else {
+        const embed = EmbedBuilder.from(interaction.message.embeds[0]);
+        await interaction.message.edit({
+          embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
+        });
+      }
     } catch (error) {
       console.error(`Could not update check-in count for session #${session.id}:`, error.message);
       return interaction.editReply({
@@ -605,7 +661,16 @@ async function endSession(interaction, ctx) {
       const channel = await interaction.client.channels.fetch(session.channel_id);
       const message = channel?.isTextBased() ? await channel.messages.fetch(session.message_id) : null;
       if (message && message.author?.id === interaction.client.user?.id) {
-        await message.edit({ embeds: [embed], components: [] });
+        const defaults = getSessionQuickStartDefaults(ctx.db);
+        const payload = applyPanelButtonPosition({ embeds: [embed], components: [] },
+          isComponentsV2Message(message) ? 'inside' : defaults.buttonPosition, {
+            headerImageUrl: defaults.imageUrl ?? '',
+            headerImageAltText: defaults.headerImageAltText,
+            headerImagePosition: defaults.headerImagePosition,
+            imageDividerEnabled: defaults.imageDividerEnabled,
+            buttonDividerEnabled: false,
+          });
+        await message.edit(payload);
         originalUpdated = true;
       }
     } catch (error) {
@@ -634,16 +699,21 @@ async function setSessionPlayerCount(interaction, ctx) {
     try {
       const channel = await interaction.client.channels.fetch(session.channel_id);
       const message = channel?.isTextBased() ? await channel.messages.fetch(session.message_id) : null;
-      if (!message || message.author?.id !== interaction.client.user?.id || !message.embeds?.[0]) {
+      if (!message || message.author?.id !== interaction.client.user?.id
+        || (!message.embeds?.[0] && !isComponentsV2Message(message))) {
         throw new Error('The active session announcement is missing or is not owned by this bot.');
       }
-      const embed = EmbedBuilder.from(message.embeds[0]);
-      const fields = [...(embed.data.fields ?? [])];
-      const fieldIndex = fields.findIndex((field) => field.name === 'Players in game');
-      const playerField = { name: 'Players in game', value: String(count), inline: true };
-      if (fieldIndex === -1) fields.push(playerField);
-      else fields[fieldIndex] = playerField;
-      await message.edit({ embeds: [embed.setFields(fields)] });
+      if (isComponentsV2Message(message)) {
+        await updateComponentsV2PlayerCount(message, count);
+      } else {
+        const embed = EmbedBuilder.from(message.embeds[0]);
+        const fields = [...(embed.data.fields ?? [])];
+        const fieldIndex = fields.findIndex((field) => field.name === 'Players in game');
+        const playerField = { name: 'Players in game', value: String(count), inline: true };
+        if (fieldIndex === -1) fields.push(playerField);
+        else fields[fieldIndex] = playerField;
+        await message.edit({ embeds: [embed.setFields(fields)] });
+      }
       updatedAnnouncement = true;
     } catch (error) {
       console.error(`Could not update the player count on session #${session.id}:`, error.message);

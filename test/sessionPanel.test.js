@@ -24,6 +24,21 @@ const managerRoleId = '1556064708795306157';
 const staffId = '1666064708795306157';
 const managerId = '1666064708795306158';
 
+function sessionButtons(payload) {
+  return payload.components.flatMap((component) => {
+    const data = component.toJSON?.() ?? component;
+    const rows = data.type === 17 ? data.components.filter((child) => child.type === 1) : [data];
+    return rows.flatMap((row) => row.components ?? []);
+  });
+}
+
+function sessionPanelText(payload) {
+  return (payload.components ?? []).flatMap((component) => {
+    const data = component.toJSON?.() ?? component;
+    return data.type === 17 ? data.components : [];
+  }).filter((component) => component.type === 10).map((component) => component.content).join('\n');
+}
+
 test('staff panel starts and ends a branded RP session announcement through buttons and a modal', async (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-session-panel-'));
   const db = createDatabase(path.join(directory, 'session.sqlite'));
@@ -84,9 +99,10 @@ test('staff panel starts and ends a branded RP session announcement through butt
     reply: async (payload) => { startedReply = payload; return payload; },
   }, { db, client });
   assert.match(startedReply.content, /Session #1 started/);
-  assert.match(sent[0].embeds[0].data.title, /GV GR.*Friday Cruise Night/);
-  assert.match(sent[0].embeds[0].data.description, /SESSION LIVE/);
-  assert.equal(sent[0].components[0].components[0].data.custom_id, 'gv:session_join:1');
+  assert.match(sessionPanelText(sent[0]), /GV GR.*Friday Cruise Night/);
+  assert.match(sessionPanelText(sent[0]), /SESSION LIVE/);
+  assert.ok(sessionButtons(sent[0]).some((button) => button.custom_id === 'gv:session_checkin_reward:1'));
+  assert.ok(!sessionButtons(sent[0]).some((button) => button.custom_id === 'gv:session_join:1'));
   assert.equal(db.prepare("SELECT status FROM sessions WHERE id = 1").get().status, 'active');
 
   let duplicateReply;
@@ -109,8 +125,8 @@ test('staff panel starts and ends a branded RP session announcement through butt
   }, { db, client });
   assert.match(endedReply.content, /Session #1 ended/);
   assert.equal(db.prepare("SELECT status FROM sessions WHERE id = 1").get().status, 'completed');
-  assert.equal(edits[0].embeds[0].data.title, '🎙️ RP Session Ended');
-  assert.equal(edits[0].components.length, 0);
+  assert.match(sessionPanelText(edits[0]), /RP Session Ended/);
+  assert.ok(!sessionButtons(edits[0]).length);
   assert.equal(sent.filter((payload) => payload.embeds?.[0]?.data.title === '🎙️ RP Session Ended').length, 0);
   const messageCountBeforeRepeat = sent.length;
   let repeatedEndReply;
@@ -139,10 +155,11 @@ test('staff panel starts and ends a branded RP session announcement through butt
   assert.equal(quickSession.status, 'active');
   assert.equal(quickSession.channel_id, sessionChannelId);
   assert.ok(quickSession.message_id);
-  const quickAnnouncement = sent.find((payload) => payload.embeds?.[0]?.data.title === '🎙️ GV GR • Greenville RP Session');
-  assert.equal(quickAnnouncement.embeds[0].data.description, 'A new Greenville RP session is now live. Staff can join using the button below.');
-  assert.doesNotMatch(quickAnnouncement.embeds[0].data.description, /Host|Started|Session\s+#/);
-  assert.equal(quickAnnouncement.components[0].components[0].data.custom_id, 'gv:session_join:2');
+  const quickAnnouncement = sent.find((payload) => sessionPanelText(payload).includes('Greenville RP Session'));
+  assert.match(sessionPanelText(quickAnnouncement), /A new Greenville RP session is now live. Staff can check in using the button below./);
+  assert.doesNotMatch(sessionPanelText(quickAnnouncement), /Host|Started|Session\s+#/);
+  assert.ok(sessionButtons(quickAnnouncement).some((button) => button.custom_id === 'gv:session_checkin_reward:2'));
+  assert.ok(!sessionButtons(quickAnnouncement).some((button) => button.custom_id === 'gv:session_join:2'));
 
   await handleButton({
     customId: 'gv:session_panel:end',
@@ -219,20 +236,19 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
 
   assert.match(startReply.content, /Session #1 started/);
   assert.equal(sent.filter((payload) => payload.components).length, 1);
-  const buttons = publishedMessage.components[0].components.map((button) => button.toJSON());
-  assert.equal(buttons[0].custom_id, 'gv:session_join:1');
-  assert.equal(buttons[0].label, 'Join the convoy');
-  assert.equal(publishedMessage.embeds[0].data.description, 'Meet at the main dealership at 7 PM.');
-  assert.doesNotMatch(publishedMessage.embeds[0].data.description, /SESSION LIVE|Host|Started|Session\s+#/);
-  assert.equal(buttons[1].style, 5);
-  assert.equal(buttons[1].url, 'https://example.com/join');
-  assert.equal(buttons[2].custom_id, 'gv:session_checkin_reward:1');
-  assert.equal(buttons[2].label, 'Check In & Claim $50');
+  const buttons = sessionButtons({ components: publishedMessage.components });
+  assert.ok(!buttons.some((button) => button.custom_id === 'gv:session_join:1'));
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Meet at the main dealership at 7 PM./);
+  assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /SESSION LIVE|Host|Started|Session\s+#/);
+  assert.equal(buttons[0].style, 5);
+  assert.equal(buttons[0].url, 'https://example.com/join');
+  assert.equal(buttons[1].custom_id, 'gv:session_checkin_reward:1');
+  assert.equal(buttons[1].label, 'Check In & Claim $50');
   assert.equal(db.prepare('SELECT reward_amount FROM sessions WHERE id = 1').get().reward_amount, 50);
 
   let firstClaim;
   await handleButton({
-    customId: buttons[2].custom_id,
+    customId: buttons[1].custom_id,
     user: { id: 'player-id', username: 'Player' },
     channelId: sessionChannelId,
     message: publishedMessage,
@@ -241,9 +257,9 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   }, { db, client });
   assert.match(firstClaim.content, /You are checked in!/);
   assert.match(firstClaim.content, /received \*\*\$50 Dollars\*\*/);
-  assert.match(publishedMessage.embeds[0].data.footer.text, /Check-ins: 1/);
-  assert.match(publishedMessage.embeds[0].data.footer.text, /Last check-in:/);
-  assert.match(publishedMessage.embeds[0].data.footer.text, /Sent: <t:\d+:f>/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Check-ins: 1/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Last check-in:/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Sent: <t:\d+:f>/);
   assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('player-id').wallet_balance, 50);
   assert.equal(db.prepare('SELECT lifetime_earnings FROM economy_accounts WHERE user_id = ?').get('player-id').lifetime_earnings, 50);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE user_id = ? AND type = 'session_join_reward'").get('player-id').count, 1);
@@ -251,7 +267,7 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
 
   let duplicateClaim;
   await handleButton({
-    customId: buttons[2].custom_id,
+    customId: buttons[1].custom_id,
     user: { id: 'player-id', username: 'Player' },
     channelId: sessionChannelId,
     message: publishedMessage,
@@ -272,8 +288,8 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   }, { db, client });
   assert.match(countReply.content, /12 players in game/);
   assert.equal(db.prepare('SELECT display_player_count FROM sessions WHERE id = 1').get().display_player_count, 12);
-  assert.equal(publishedMessage.embeds[0].data.fields.find((field) => field.name === 'Players in game').value, '12');
-  assert.equal(publishedMessage.components[0].components[1].data.url, 'https://example.com/join');
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Players in game\*\*\n12/);
+  assert.equal(sessionButtons({ components: publishedMessage.components })[0].url, 'https://example.com/join');
 });
 
 test('management can edit Quick Start defaults and the saved image, style, and button persist after restart', async (t) => {
@@ -326,21 +342,20 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   assert.equal(defaults.rewardAmount, 50);
   assert.equal(defaults.extraButtons[0].action_value, 'checkin');
   assert.equal(defaults.extraButtons[0].emoji, '<:gvcheck:12345678901234567>');
-  const joinButton = makeSessionButtons(42, defaults)[0].components[0].toJSON();
-  assert.equal(joinButton.label, 'Join the convoy');
-  assert.equal(joinButton.emoji.name, '🚘');
-  assert.equal(joinButton.custom_id, 'gv:session_join:42');
-  const linkButton = makeSessionButtons(42, defaults)[0].components[1].toJSON();
+  const quickStartButtons = makeSessionButtons(42, defaults)
+    .flatMap((row) => row.components.map((button) => button.toJSON()));
+  assert.ok(!quickStartButtons.some((button) => button.custom_id === 'gv:session_join:42'));
+  const linkButton = quickStartButtons[0];
   assert.equal(linkButton.label, 'Open the game');
   assert.equal(linkButton.emoji.name, '🎮');
   assert.equal(linkButton.url, 'https://example.com/greenville');
-  const rewardButton = makeSessionButtons(42, defaults)[0].components[2].toJSON();
+  const rewardButton = quickStartButtons[1];
   assert.equal(rewardButton.label, 'Check In & Claim $50');
   assert.equal(rewardButton.custom_id, 'gv:session_checkin_reward:42');
   const rewardWithoutLink = makeSessionButtons(42, { ...defaults, buttonUrl: null })[0].components
     .map((button) => button.toJSON()).find((button) => button.custom_id === 'gv:session_checkin_reward:42');
   assert.ok(rewardWithoutLink);
-  const checkinButton = makeSessionButtons(42, defaults)[0].components[3].toJSON();
+  const checkinButton = quickStartButtons[2];
   assert.equal(checkinButton.custom_id, 'gv:session_extra:42:action:0');
   assert.equal(checkinButton.emoji.id, '12345678901234567');
 
@@ -358,11 +373,12 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   }, { db });
   const disabledDefaults = getSessionQuickStartDefaults(db);
   assert.equal(disabledDefaults.rewardAmount, 0);
-  const linkOnlyButtons = makeSessionButtons(42, disabledDefaults)[0].components.map((button) => button.toJSON());
-  assert.equal(linkOnlyButtons.length, 4);
-  assert.equal(linkOnlyButtons[1].url, 'https://example.com/greenville');
-  assert.equal(linkOnlyButtons[2].custom_id, 'gv:session_checkin_reward:42');
-  assert.equal(linkOnlyButtons[3].custom_id, 'gv:session_extra:42:action:0');
+  const linkOnlyButtons = makeSessionButtons(42, disabledDefaults)
+    .flatMap((row) => row.components.map((button) => button.toJSON()));
+  assert.equal(linkOnlyButtons.length, 3);
+  assert.equal(linkOnlyButtons[0].url, 'https://example.com/greenville');
+  assert.equal(linkOnlyButtons[1].custom_id, 'gv:session_checkin_reward:42');
+  assert.equal(linkOnlyButtons[2].custom_id, 'gv:session_extra:42:action:0');
 });
 
 test('Quick Start custom panel actions are routed and return private replies', async (t) => {
