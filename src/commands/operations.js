@@ -57,9 +57,10 @@ function makeSessionPanelModal(hostId, db) {
 }
 
 function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFromConfig()) {
-  const buttons = [
-    new ButtonBuilder().setCustomId(`gv:session_join:${sessionId}`).setLabel(defaults.buttonLabel).setEmoji(defaults.buttonEmoji).setStyle(ButtonStyle.Primary),
-  ];
+  const joinButton = new ButtonBuilder().setCustomId(`gv:session_join:${sessionId}`)
+    .setLabel(defaults.buttonLabel).setStyle(ButtonStyle.Primary);
+  if (defaults.buttonEmoji) joinButton.setEmoji(defaults.buttonEmoji);
+  const buttons = [joinButton];
   if (defaults.buttonUrl) {
     const linkButton = new ButtonBuilder().setLabel(defaults.buttonUrlLabel).setStyle(ButtonStyle.Link).setURL(defaults.buttonUrl);
     if (defaults.buttonUrlEmoji) linkButton.setEmoji(defaults.buttonUrlEmoji);
@@ -73,6 +74,30 @@ function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFr
     }
   }
   for (const [extraIndex, extra] of (defaults.extraButtons ?? []).entries()) {
+    if (extra.action_type) {
+      if (extra.action_type === 'panel' && extra.action_value?.startsWith('url:')) {
+        const button = new ButtonBuilder()
+          .setLabel(extra.label)
+          .setStyle(ButtonStyle.Link)
+          .setURL(extra.action_value.slice(4));
+        if (extra.emoji) button.setEmoji(extra.emoji);
+        buttons.push(button);
+        continue;
+      }
+      const styleMap = {
+        primary: ButtonStyle.Primary,
+        secondary: ButtonStyle.Secondary,
+        success: ButtonStyle.Success,
+        danger: ButtonStyle.Danger,
+      };
+      const button = new ButtonBuilder()
+        .setCustomId(`gv:session_extra:${sessionId}:action:${extraIndex}`)
+        .setLabel(extra.label)
+        .setStyle(styleMap[extra.style] ?? ButtonStyle.Secondary);
+      if (extra.emoji) button.setEmoji(extra.emoji);
+      buttons.push(button);
+      continue;
+    }
     const type = extra.type ?? (extra.url ? 'link' : 'reply');
     if (type === 'link' && extra.url) {
       const button = new ButtonBuilder().setLabel(extra.label).setStyle(ButtonStyle.Link).setURL(extra.url);
@@ -110,7 +135,11 @@ function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFr
         .setStyle(ButtonStyle.Secondary));
     }
   }
-  return [new ActionRowBuilder().addComponents(...buttons)];
+  const rows = [];
+  for (let offset = 0; offset < buttons.length; offset += 5) {
+    rows.push(new ActionRowBuilder().addComponents(buttons.slice(offset, offset + 5)));
+  }
+  return rows;
 }
 
 function validHttpsUrl(value) {
@@ -215,6 +244,19 @@ async function configureSessionQuickStart(interaction, ctx) {
   if (buttonUrlLabel !== null && !buttonUrlLabel.trim()) {
     return interaction.reply({ content: 'The Quick Start link button label cannot be empty.', ephemeral: true });
   }
+  const customActions = options.getString('custom-actions');
+  let parsedActions;
+  if (customActions !== null && customActions !== undefined) {
+    parsedActions = require('./customPanels').parsePanelButtons(ctx.db, interaction.guildId, customActions);
+    if (parsedActions.error) return interaction.reply({ content: `Custom actions: ${parsedActions.error}`, ephemeral: true });
+    const defaults = getSessionQuickStartDefaults(ctx.db);
+    const nextUrl = removeButtonUrl ? null : buttonUrl ?? defaults.buttonUrl;
+    const nextReward = rewardAmount ?? defaults.rewardAmount;
+    const fixedButtons = 1 + Number(Boolean(nextUrl)) + Number(Boolean(nextUrl && nextReward > 0));
+    if (parsedActions.buttons.length + fixedButtons > 25) {
+      return interaction.reply({ content: 'Quick Start supports at most 25 buttons in total, including join, link, and reward buttons.', ephemeral: true });
+    }
+  }
   const changes = [];
   for (const [option, key] of [
     ['name', 'SESSION_QUICK_START_NAME'],
@@ -234,6 +276,15 @@ async function configureSessionQuickStart(interaction, ctx) {
   if (buttonUrl) changes.push(['SESSION_QUICK_START_BUTTON_URL', buttonUrl.trim()]);
   if (removeButtonUrl) changes.push(['SESSION_QUICK_START_BUTTON_URL', null]);
   if (rewardAmount !== null) changes.push(['SESSION_QUICK_START_REWARD_AMOUNT', rewardAmount]);
+  if (parsedActions) {
+    changes.push(['SESSION_QUICK_START_EXTRA_BUTTONS', parsedActions.buttons.map((button) => ({
+      label: button.label,
+      emoji: button.emoji,
+      style: button.style,
+      action_type: button.type,
+      action_value: button.value,
+    }))]);
+  }
   if (!changes.length) return interaction.reply({ content: 'Provide at least one Quick Start default to change.', ephemeral: true });
   for (const [key, value] of changes) setConfigValue(ctx.db, key, value);
   return interaction.reply({ content: `Saved Quick Start Session defaults: ${changes.map(([key]) => `**${key.replace('SESSION_QUICK_START_', '').replaceAll('_', ' ').toLowerCase()}**`).join(', ')}.`, ephemeral: true });
@@ -291,6 +342,9 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   const embed = makeEmbed(defaults.color, `🎙️ GV GR • ${name}`, quickStart ? description || ' ' : liveDetails)
     .setFooter({ text: defaults.footer || 'GV GR • RP Session' })
     .setTimestamp(new Date(now));
+  if ((defaults.extraButtons ?? []).some((button) => button.action_type === 'panel' && button.action_value === 'checkin')) {
+    embed.addFields({ name: 'Check-ins', value: '0', inline: true });
+  }
   if (defaults.imageUrl) embed.setImage(defaults.imageUrl);
   if (interaction.guild?.iconURL()) embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: interaction.guild.iconURL() });
   const channelId = getConfigValue(ctx.db, 'SESSION_CHANNEL_ID');
@@ -317,17 +371,78 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   });
 }
 
+async function recordSessionCheckin(interaction, ctx, session) {
+  if (session.message_id && (interaction.message?.id !== session.message_id
+    || interaction.message?.channelId !== session.channel_id)) {
+    return interaction.reply({ content: 'This check-in button is not attached to the active session panel.', ephemeral: true });
+  }
+  await interaction.deferReply({ ephemeral: true });
+  const result = ctx.db.transaction(() => {
+    const current = ctx.db.prepare("SELECT checkin_count FROM sessions WHERE id = ? AND status = 'active'").get(session.id);
+    if (!current) return { recorded: false, reason: 'ended' };
+    if (!Number.isSafeInteger(current.checkin_count) || current.checkin_count >= Number.MAX_SAFE_INTEGER) {
+      return { recorded: false, reason: 'limit' };
+    }
+    const updated = ctx.db.prepare(`
+      UPDATE sessions SET checkin_count = checkin_count + 1
+      WHERE id = ? AND status = 'active'
+    `).run(session.id);
+    return updated.changes
+      ? { recorded: true, count: current.checkin_count + 1 }
+      : { recorded: false, reason: 'ended' };
+  })();
+  if (!result.recorded) {
+    return interaction.editReply({
+      content: result.reason === 'limit'
+        ? 'The session check-in counter reached its safe limit.'
+        : 'This session has ended.',
+    });
+  }
+  try {
+    const embed = EmbedBuilder.from(interaction.message.embeds[0]);
+    const fields = [...(embed.data.fields ?? [])];
+    const checkinField = fields.findIndex((field) => field.name === 'Check-ins');
+    const updatedField = { name: 'Check-ins', value: result.count.toLocaleString('en-US'), inline: true };
+    if (checkinField === -1) fields.push(updatedField);
+    else fields[checkinField] = updatedField;
+    await interaction.message.edit({ embeds: [embed.setFields(fields)] });
+  } catch (error) {
+    console.error(`Could not update check-in count for session #${session.id}:`, error.message);
+    return interaction.editReply({
+      content: `Your check-in was recorded (${result.count.toLocaleString('en-US')} total), but I could not refresh the session panel.`,
+    });
+  }
+  return interaction.editReply({
+    content: `You are checked in! **Check-ins:** ${result.count.toLocaleString('en-US')}.`,
+  });
+}
+
 async function handleSessionPanelButton(interaction, ctx) {
-  const extraMatch = interaction.customId.match(/^gv:session_extra:(\d+):(reply|dm):(\d+)$/);
+  const extraMatch = interaction.customId.match(/^gv:session_extra:(\d+):(reply|dm|action):(\d+)$/);
   if (extraMatch) {
     const [, sessionId, type, rawIndex] = extraMatch;
     const defaults = getSessionQuickStartDefaults(ctx.db);
     const extra = defaults.extraButtons[Number(rawIndex)];
-    if (!extra || extra.type !== type) {
+    if (!extra || (type !== 'action' && extra.type !== type)) {
       return interaction.reply({ content: 'This session button is no longer available.', ephemeral: true });
     }
     const session = ctx.db.prepare('SELECT * FROM sessions WHERE id = ? AND status = ?').get(Number(sessionId), 'active');
     if (!session) return interaction.reply({ content: 'This session has ended.', ephemeral: true });
+    if (type === 'action') {
+      if (!extra.action_type || typeof extra.action_value !== 'string') {
+        return interaction.reply({ content: 'This session action is no longer configured.', ephemeral: true });
+      }
+      if (extra.action_type === 'panel' && extra.action_value === 'checkin') {
+        return recordSessionCheckin(interaction, ctx, session);
+      }
+      return require('./customPanels').executePanelAction(
+        interaction,
+        ctx,
+        extra.action_type,
+        extra.action_value,
+        `session:${sessionId}:${rawIndex}`,
+      );
+    }
     if (type === 'dm') {
       try {
         await interaction.user.send({ content: extra.target, allowedMentions: { parse: [] } });

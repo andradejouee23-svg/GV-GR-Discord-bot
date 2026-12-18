@@ -10,6 +10,7 @@ const { handleButton } = require('../src/buttons');
 const {
   handlePoliceButton,
   handlePoliceModal,
+  handlePoliceSelect,
   handlePoliceUserSelect,
   handleTicketCommandRouter,
   handleTicketModal,
@@ -208,6 +209,62 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   const editedPanel = publicEdits.at(-1).components[0];
   assert.equal(editedPanel.data.accent_color, config.EMBED_COLORS.active);
   assert.equal(editedPanel.components.at(-1).components.some((button) => button.data.custom_id.startsWith('gv:ticket:public:pay:')), false);
+});
+
+test('Police Dashboard offers private citation notification and reason-required revocation', async (t) => {
+  const db = createStore(t);
+  setConfigValue(db, 'role_police', [policeRoleId]);
+  const ticket = issueTicket(db, {
+    guildId: config.SERVER_ID,
+    userId: playerId,
+    issuerId: officerId,
+    reason: 'Expired parking meter',
+    fineAmount: 125,
+  });
+  const guild = { id: config.SERVER_ID, ownerId: 'server-owner' };
+  let dashboard;
+  await handlePoliceButton({
+    customId: 'gv:police:tickets',
+    guild,
+    guildId: guild.id,
+    member: officerMember(),
+    user: { id: officerId },
+    reply: async (payload) => { dashboard = payload; return payload; },
+  }, { db });
+  assert.equal(dashboard.components.length, 2);
+  assert.equal(dashboard.components[0].components[0].data.custom_id, 'gv:police:notify_select');
+  assert.equal(dashboard.components[1].components[0].data.custom_id, 'gv:police:revoke_select');
+
+  let modal;
+  await handlePoliceSelect({
+    customId: 'gv:police:revoke_select',
+    guild,
+    guildId: guild.id,
+    member: officerMember(),
+    user: { id: officerId },
+    values: [String(ticket.ticket_id)],
+    showModal: async (value) => { modal = value; return value; },
+  }, { db });
+  assert.equal(modal.data.custom_id, `gv:police:revoke_submit:${ticket.ticket_id}`);
+
+  const dms = [];
+  let reply;
+  await handlePoliceModal({
+    customId: modal.data.custom_id,
+    guild,
+    guildId: guild.id,
+    member: officerMember(),
+    user: { id: officerId },
+    client: { users: { fetch: async (id) => ({ send: async (message) => dms.push({ id, message }) }) } },
+    fields: { getTextInputValue: () => 'Citation was issued in error.' },
+    reply: async (payload) => { reply = payload; return payload; },
+  }, { db });
+  assert.equal(db.prepare('SELECT status, void_reason FROM tickets WHERE ticket_id = ?')
+    .get(ticket.ticket_id).status, 'void');
+  assert.equal(db.prepare("SELECT action FROM ticket_events WHERE ticket_id = ? ORDER BY event_id DESC LIMIT 1")
+    .get(ticket.ticket_id).action, 'voided');
+  assert.equal(dms[0].id, playerId);
+  assert.match(reply.content, /player was notified by DM/);
 });
 
 test('police dashboard finds exact and likely vehicle plates and lets officers revoke the selected registration', async (t) => {

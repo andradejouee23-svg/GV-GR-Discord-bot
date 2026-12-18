@@ -55,12 +55,22 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   const giveaway = db.prepare('SELECT * FROM giveaways').get();
   assert.equal(giveaway.message_id, 'giveaway-message');
 
+  const giveawayMessage = { edit: async () => {} };
   const entered = await handleGiveawayButton({
     customId: `gv:giveaway:enter:${giveaway.giveaway_id}`,
     guildId,
     user: { id: memberId },
     member: { roles: { cache: new Map() } },
-    reply: async (payload) => payload,
+    client: {
+      channels: {
+        fetch: async () => ({
+          isTextBased: () => true,
+          messages: { fetch: async () => giveawayMessage },
+        }),
+      },
+    },
+    deferReply: async () => {},
+    editReply: async (payload) => payload,
   }, { db });
   assert.match(entered.content, /entered/i);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries').get().count, 1);

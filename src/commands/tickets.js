@@ -390,14 +390,21 @@ async function listPoliceTickets(interaction, ctx) {
     FROM tickets WHERE guild_id = ? AND status = 'open'
     ORDER BY created_at DESC LIMIT 20
   `).all(interaction.guild.id);
+  const ticketOptions = rows.slice(0, 25).map((ticket) => ({
+    label: `Ticket #${ticket.ticket_id} • ${formatFine(ticket.fine_amount)}`.slice(0, 100),
+    value: String(ticket.ticket_id),
+  }));
   const components = rows.length
-    ? [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-      .setCustomId('gv:police:notify_select')
-      .setPlaceholder('Choose a citation to notify its player')
-      .addOptions(rows.slice(0, 25).map((ticket) => ({
-        label: `Ticket #${ticket.ticket_id} • ${formatFine(ticket.fine_amount)}`.slice(0, 100),
-        value: String(ticket.ticket_id),
-      }))))]
+    ? [
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId('gv:police:notify_select')
+        .setPlaceholder('Choose a citation to notify its player')
+        .addOptions(ticketOptions)),
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId('gv:police:revoke_select')
+        .setPlaceholder('Choose an open citation to revoke')
+        .addOptions(ticketOptions)),
+    ]
     : [];
   return interaction.reply({
     embeds: [ticketListEmbed(rows, '🎫 Open Citations')],
@@ -407,12 +414,23 @@ async function listPoliceTickets(interaction, ctx) {
 }
 
 async function handlePoliceSelect(interaction, ctx) {
-  if (interaction.customId !== 'gv:police:notify_select') return null;
+  if (!['gv:police:notify_select', 'gv:police:revoke_select'].includes(interaction.customId)) return null;
   if (!await ensurePolice(interaction, ctx.db)) return;
   const ticketId = Number(interaction.values[0]);
   const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ? AND guild_id = ? AND status = ?')
     .get(ticketId, interaction.guildId, 'open');
   if (!ticket) return interaction.reply({ content: 'That citation is no longer open.', ephemeral: true });
+  if (interaction.customId === 'gv:police:revoke_select') {
+    return interaction.showModal(new ModalBuilder()
+      .setCustomId(`gv:police:revoke_submit:${ticketId}`)
+      .setTitle(`Revoke Citation #${ticketId}`)
+      .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+        .setCustomId('reason')
+        .setLabel('Reason for revocation')
+        .setStyle(TextInputStyle.Paragraph)
+        .setRequired(true)
+        .setMaxLength(500))));
+  }
   return interaction.showModal(new ModalBuilder()
     .setCustomId(`gv:police:notify_submit:${ticketId}`)
     .setTitle(`Notify Ticket #${ticketId}`)
@@ -897,6 +915,41 @@ async function handlePoliceUserSelect(interaction, ctx) {
 }
 
 async function handlePoliceModal(interaction, ctx) {
+  const revokeMatch = interaction.customId.match(/^gv:police:revoke_submit:(\d+)$/);
+  if (revokeMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    const ticketId = Number(revokeMatch[1]);
+    const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ? AND guild_id = ? AND status = ?')
+      .get(ticketId, interaction.guildId, 'open');
+    if (!ticket) return interaction.reply({ content: 'That citation is no longer open.', ephemeral: true });
+    const reason = interaction.fields.getTextInputValue('reason').trim();
+    if (!reason || reason.length > 500) {
+      return interaction.reply({ content: 'Enter a revocation reason from 1 to 500 characters.', ephemeral: true });
+    }
+    let revoked;
+    try {
+      revoked = voidTicket(ctx.db, ticketId, interaction.user.id, reason);
+    } catch (error) {
+      return interaction.reply({ content: error.message, ephemeral: true });
+    }
+    if (!revoked) return interaction.reply({ content: 'That citation is no longer open.', ephemeral: true });
+    await refreshPublicTicketMessage(interaction.client, ctx.db, ticketId);
+    let notified = true;
+    try {
+      const user = await interaction.client.users.fetch(ticket.user_id);
+      await user.send({
+        content: `Citation #${ticketId} has been revoked by <@${interaction.user.id}>.\n**Reason:** ${reason}`,
+        allowedMentions: { parse: [] },
+      });
+    } catch (error) {
+      notified = false;
+      console.error(`Could not notify recipient of revoked citation #${ticketId}:`, error.message);
+    }
+    return interaction.reply({
+      content: `Citation #${ticketId} was revoked; no fine was charged.${notified ? ' The player was notified by DM.' : ' I could not DM the player.'}`,
+      ephemeral: true,
+    });
+  }
   const notifyMatch = interaction.customId.match(/^gv:police:notify_submit:(\d+)$/);
   if (notifyMatch) {
     if (!await ensurePolice(interaction, ctx.db)) return;

@@ -21,7 +21,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
-const { makeEmbed } = require('../utils/discord');
+const { getConfigValue, getRoleIds, makeEmbed, validId } = require('../utils/discord');
 
 const buttonStyles = {
   primary: ButtonStyle.Primary,
@@ -76,7 +76,7 @@ function makeId() {
 function panelLayoutPayload(panel, notice = '') {
   return {
     embeds: [makeEmbed(config.EMBED_COLORS.management, `⚙️ ${panel.name} • Layout`,
-      `${notice ? `${notice}\n\n` : ''}Choose button placement, divider visibility, and standard image display or accessible alt text. Add or edit the image description with **Edit Image**.`)],
+      `${notice ? `${notice}\n\n` : ''}Choose button placement, the divider after an image, the divider before buttons, and standard image display or accessible alt text.`)],
     components: [
       new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
         .setCustomId(`gv:custom_panel:layout_position:${panel.panel_id}`)
@@ -86,11 +86,18 @@ function panelLayoutPayload(panel, notice = '') {
           { label: 'Outside the panel', value: 'outside', default: panel.button_position !== 'inside' },
         ])),
       new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-        .setCustomId(`gv:custom_panel:layout_divider:${panel.panel_id}`)
-        .setPlaceholder('Divider')
+        .setCustomId(`gv:custom_panel:layout_image_divider:${panel.panel_id}`)
+        .setPlaceholder('Divider after image')
         .addOptions([
-          { label: 'Show divider', value: 'on', default: Boolean(panel.divider_enabled) },
-          { label: 'Hide divider', value: 'off', default: !panel.divider_enabled },
+          { label: 'Show after image', value: 'on', default: Boolean(panel.image_divider_enabled) },
+          { label: 'Hide after image', value: 'off', default: !panel.image_divider_enabled },
+        ])),
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:custom_panel:layout_button_divider:${panel.panel_id}`)
+        .setPlaceholder('Divider before buttons')
+        .addOptions([
+          { label: 'Show before buttons', value: 'on', default: Boolean(panel.button_divider_enabled ?? panel.divider_enabled) },
+          { label: 'Hide before buttons', value: 'off', default: !Boolean(panel.button_divider_enabled ?? panel.divider_enabled) },
         ])),
       new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
         .setCustomId(`gv:custom_panel:layout_image:${panel.panel_id}`)
@@ -132,15 +139,34 @@ function panelDropdown(db, panelId) {
 }
 
 function dropdownButtonLimit(panel) {
-  if (panel.button_position === 'inside') return 25;
-  if (panel.divider_enabled || (panel.image_url && panel.image_mode === 'alt_text')) return 15;
-  return 20;
+  return panel.button_position === 'inside'
+    ? customPanelButtonLimit(panel, true, true)
+    : 20;
+}
+
+function panelTextComponentCount(panel, includeActionDetails = false) {
+  const text = [
+    panel.title ? `## ${panel.title}` : '',
+    panel.description || ' ',
+    panel.footer_text ? `-# ${panel.footer_text}` : '',
+  ].filter(Boolean).join('\n\n');
+  return splitPanelText(text).length + Number(includeActionDetails);
+}
+
+function customPanelButtonLimit(panel, hasDropdown = false, includeActionDetails = false) {
+  if (panel.button_position !== 'inside') return hasDropdown ? 20 : 25;
+  const fixedComponents = panelTextComponentCount(panel, includeActionDetails)
+    + Number(Boolean(panel.image_url))
+    + Number(Boolean(panel.image_url && panel.image_divider_enabled))
+    + Number(Boolean(panel.button_divider_enabled ?? panel.divider_enabled))
+    + Number(hasDropdown);
+  return Math.min(25, Math.max(0, (10 - fixedComponents) * 5));
 }
 
 function snapshotCustomPanel(db, panelId, actorId, reason) {
   const panel = db.prepare(`
     SELECT name, title, description, color_hex, footer_text, image_url, image_mode, image_alt_text,
-      button_position, divider_enabled
+      button_position, divider_enabled, image_divider_enabled, button_divider_enabled
     FROM custom_panels WHERE panel_id = ?
   `).get(panelId);
   if (!panel) throw new Error('This custom panel is not available.');
@@ -151,17 +177,22 @@ function snapshotCustomPanel(db, panelId, actorId, reason) {
     actorId, new Date().toISOString());
 }
 
-function panelEmbed(panel) {
+function panelEmbed(panel, variables) {
   const color = /^#?[0-9a-f]{6}$/i.test(panel.color_hex ?? '')
     ? Number.parseInt(panel.color_hex.replace(/^#/, ''), 16)
     : config.EMBED_COLORS.info;
   const embed = new EmbedBuilder()
     .setColor(color)
-    .setDescription(panel.description || ' ');
-  if (panel.title) embed.setTitle(panel.title);
-  if (panel.footer_text) embed.setFooter({ text: panel.footer_text });
+    .setDescription(interpolateCustomPanelText(panel.description, variables) || ' ');
+  if (panel.title) embed.setTitle(interpolateCustomPanelText(panel.title, variables));
+  if (panel.footer_text) embed.setFooter({ text: interpolateCustomPanelText(panel.footer_text, variables) });
   if (panel.image_url) embed.setImage(panel.image_url);
   return embed;
+}
+
+function panelTitleText(title, variables) {
+  const resolvedTitle = interpolateCustomPanelText(title, variables);
+  return /^#{1,3}\s/.test(resolvedTitle) ? resolvedTitle : `## ${resolvedTitle}`;
 }
 
 function customPanelComponents(db, panelId, { disabled = false } = {}) {
@@ -216,7 +247,7 @@ function splitPanelText(content) {
   return displays;
 }
 
-function panelComponentsV2Payload(db, panel, actions, { disabled = false, includeActionDetails = false } = {}) {
+function panelComponentsV2Payload(db, panel, actions, { disabled = false, includeActionDetails = false, variables } = {}) {
   const color = /^#?[0-9a-f]{6}$/i.test(panel.color_hex ?? '')
     ? Number.parseInt(panel.color_hex.replace(/^#/, ''), 16)
     : config.EMBED_COLORS.info;
@@ -226,20 +257,24 @@ function panelComponentsV2Payload(db, panel, actions, { disabled = false, includ
     if (panel.image_mode === 'alt_text' && panel.image_alt_text) image.setDescription(panel.image_alt_text);
     container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
   }
+  if (panel.image_url && panel.image_divider_enabled) {
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+  }
   const text = [
-    panel.title ? `## ${panel.title}` : '',
-    panel.description || ' ',
-    panel.footer_text ? `-# ${panel.footer_text}` : '',
+    panel.title ? panelTitleText(panel.title, variables) : '',
+    interpolateCustomPanelText(panel.description, variables) || ' ',
+    panel.footer_text ? `-# ${interpolateCustomPanelText(panel.footer_text, variables)}` : '',
   ].filter(Boolean).join('\n\n');
   for (const display of splitPanelText(text)) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(display));
   }
   if (includeActionDetails) {
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-      `**Configured actions**\n${actions.length ? actions.join('\n') : 'No buttons configured yet.'}`.slice(0, 4000),
-    ));
+    const actionDetails = `**Configured actions**\n${actions.length ? actions.join('\n') : 'No buttons configured yet.'}`.slice(0, 4000);
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(actionDetails));
   }
-  if (panel.divider_enabled) {
+  if (panel.button_divider_enabled ?? panel.divider_enabled) {
     container.addSeparatorComponents(new SeparatorBuilder()
       .setDivider(true)
       .setSpacing(SeparatorSpacingSize.Small));
@@ -252,7 +287,8 @@ function panelComponentsV2Payload(db, panel, actions, { disabled = false, includ
   return [container, ...rows];
 }
 
-function panelPreviewPayload(db, panel, { disabled = false, includeActionDetails = false } = {}) {
+function panelPreviewPayload(db, panel, { disabled = false, includeActionDetails = false, variables: overrides = {} } = {}) {
+  const variables = customPanelVariables(db, panel, overrides);
   const buttons = panelButtons(db, panel.panel_id);
   const actions = buttons.map((button) => {
     const action = button.action_type === 'feature'
@@ -264,24 +300,10 @@ function panelPreviewPayload(db, panel, { disabled = false, includeActionDetails
           : `Panel ${button.action_value}`;
     return `${button.position + 1}. **${button.label}** → ${action}`;
   });
-  const embed = panelEmbed(panel);
-  if (panel.button_position === 'inside' || panel.divider_enabled
-    || (panel.image_url && panel.image_mode === 'alt_text')) {
-    return {
-      flags: MessageFlags.IsComponentsV2,
-      embeds: [],
-      components: panelComponentsV2Payload(db, panel, actions, { disabled, includeActionDetails }),
-      allowedMentions: { parse: [] },
-    };
-  }
-  if (includeActionDetails && actions.length) {
-    embed.addFields({ name: 'Configured actions', value: actions.join('\n').slice(0, 1024) });
-  } else if (includeActionDetails) {
-    embed.addFields({ name: 'Configured actions', value: 'No buttons configured yet.' });
-  }
   return {
-    embeds: [embed],
-    components: customPanelComponents(db, panel.panel_id, { disabled }),
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: panelComponentsV2Payload(db, panel, actions, { disabled, includeActionDetails, variables }),
     allowedMentions: { parse: [] },
   };
 }
@@ -309,7 +331,7 @@ function buttonGuidePayload() {
   const embed = makeEmbed(
     config.EMBED_COLORS.management,
     '🧭 Custom Panel Action Guide',
-    'Use the exact action token after the final `|` in each button or dropdown option. Configure the target panel or form first.',
+    'Use the exact action token after the final `|` in each button or dropdown option. Configure the target panel or form first. Text supports `{{member}}`, `{{member_name}}`, `{{member_id}}`, `{{server_name}}`, `{{server_id}}`, `{{current_time}}`, and `{{checkin_count}}`; available game-template variables appear in Panel Editor.',
   );
   embed.addFields(...featureActionGuide.map((group) => ({
     name: group.name,
@@ -329,6 +351,10 @@ function buttonGuidePayload() {
         '`channel:<channel-id>` — Show a link to a server channel.',
         '`dm:<message>` — Send the user a private message.',
         '`reply:<message>` — Show a private reply.',
+        '`reply-panel:<panel-id>` — Privately reply with a custom panel.',
+        '`reward:<amount>` — Credit the player a fixed amount once per action.',
+        '`checkin` — Privately confirm check-in and increment the panel counter.',
+        '`support_ticket` — Open a private support channel with a close button.',
       ].join('\n'),
     },
   );
@@ -344,7 +370,8 @@ function customPanelDetailsPayload(db, panel, notice = '') {
     `**Status:** ${panel.channel_id && panel.message_id ? `Published in <#${panel.channel_id}>` : 'Not published'}`,
     `**Buttons:** ${buttons.length}/25 · ${panel.button_position === 'inside' ? 'inside panel' : 'outside panel'}`,
     `**Dropdown:** ${dropdown ? `${dropdown.options.length} options` : 'None'}`,
-    `**Divider:** ${panel.divider_enabled ? 'On' : 'Off'}`,
+    `**Divider after image:** ${panel.image_divider_enabled ? 'On' : 'Off'}`,
+    `**Divider before buttons:** ${(panel.button_divider_enabled ?? panel.divider_enabled) ? 'On' : 'Off'}`,
     `**Image display:** ${panel.image_mode === 'alt_text' ? 'Alt text' : 'Standard'}${panel.image_alt_text ? ' (description saved)' : ''}`,
     `**Saved versions:** ${db.prepare('SELECT COUNT(*) AS count FROM custom_panel_versions WHERE panel_id = ?').get(panel.panel_id).count}`,
     '',
@@ -402,10 +429,35 @@ function panelImageModal(panel) {
     );
 }
 
+function interpolateCustomPanelText(value, variables) {
+  return String(value ?? '').replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (token, rawKey) => {
+    const key = rawKey.toLowerCase();
+    return Object.hasOwn(variables, key) ? String(variables[key]) : token;
+  });
+}
+
+function customPanelVariables(db, panel, overrides = {}) {
+  const checkinCount = db.prepare('SELECT COALESCE(SUM(count), 0) AS count FROM custom_panel_checkins WHERE panel_id = ?')
+    .get(panel.panel_id).count;
+  return {
+    checkin_count: checkinCount,
+    current_time: `<t:${Math.floor(Date.now() / 1000)}:F>`,
+    server_id: panel.guild_id,
+    ...overrides,
+  };
+}
+
+function serializePanelAction(actionType, actionValue) {
+  if (actionType === 'feature') return actionValue;
+  if (actionType === 'form') return `form:${actionValue}`;
+  if (actionValue.startsWith('url:')) return `link:${actionValue.slice(4)}`;
+  return actionValue;
+}
+
 function buttonListModal(db, panel) {
   const rows = panelButtons(db, panel.panel_id);
   const value = rows.map((button) =>
-    `${button.label}|${button.emoji}|${button.style}|${button.action_type === 'feature' ? button.action_value : button.action_type === 'form' ? `form:${button.action_value}` : button.action_value.startsWith('url:') ? `link:${button.action_value.slice(4)}` : `panel:${button.action_value}`}`)
+    `${button.label}|${button.emoji}|${button.style}|${serializePanelAction(button.action_type, button.action_value)}`)
     .join('\n');
   return new ModalBuilder().setCustomId(`gv:custom_panel:modal:buttons:${panel.panel_id}`).setTitle('Configure Panel Buttons')
     .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons')
@@ -418,7 +470,7 @@ function dropdownModal(db, panel) {
   const dropdown = panelDropdown(db, panel.panel_id);
   const options = dropdown?.options ?? [];
   const value = options.map((option) =>
-    `${option.label}|${option.description}|${option.emoji}|${option.action_type === 'feature' ? option.action_value : option.action_type === 'form' ? `form:${option.action_value}` : `panel:${option.action_value}`}`)
+    `${option.label}|${option.description}|${option.emoji}|${serializePanelAction(option.action_type, option.action_value)}`)
     .join('\n');
   return new ModalBuilder().setCustomId(`gv:custom_panel:modal:dropdown:${panel.panel_id}`).setTitle('Configure Panel Dropdown')
     .addComponents(
@@ -463,6 +515,25 @@ function validateButtonAction(db, guildId, rawAction) {
   if (action.startsWith('reply:') && action.slice(6).trim().length > 0 && action.slice(6).length <= 2000) {
     return { type: 'panel', value: `reply:${action.slice(6).trim()}` };
   }
+  if (/^reply-panel:[a-f0-9]{32}$/.test(action)) {
+    const panelId = action.slice(12);
+    const panel = db.prepare('SELECT panel_id FROM custom_panels WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL')
+      .get(panelId, guildId);
+    if (panel) return { type: 'panel', value: `reply-panel:${panelId}` };
+    return { error: 'Choose an active Custom Panel ID from this server.' };
+  }
+  if (action.startsWith('reward:')) {
+    const rawAmount = action.slice(7).trim();
+    if (/^\d+$/.test(rawAmount)) {
+      const amount = Number(rawAmount);
+      if (Number.isSafeInteger(amount) && amount >= 1 && amount <= 1_000_000_000) {
+        return { type: 'panel', value: `reward:${amount}` };
+      }
+    }
+    return { error: 'Reward amounts must be whole numbers from 1 to 1,000,000,000.' };
+  }
+  if (action === 'checkin') return { type: 'panel', value: 'checkin' };
+  if (action === 'support_ticket') return { type: 'panel', value: 'support_ticket' };
   if ((action.startsWith('role:') && /^\d{17,20}$/.test(action.slice(5)))
     || (action.startsWith('channel:') && /^\d{17,20}$/.test(action.slice(8)))) {
     return { type: 'panel', value: action };
@@ -473,7 +544,7 @@ function validateButtonAction(db, guildId, rawAction) {
   if (action.startsWith('reply:') && action.slice(6).trim().length > 0 && action.slice(6).length <= 2000) {
     return { type: 'panel', value: `reply:${action.slice(6).trim()}` };
   }
-  return { error: 'Choose a supported feature, enabled form ID, panel key, HTTPS link, role/channel ID, dm:message, or reply:message.' };
+  return { error: 'Choose a supported feature, enabled form ID, panel key, HTTPS link, role/channel ID, dm:message, reply:message, reply-panel:<panel-id>, reward:<amount>, checkin, or support_ticket.' };
 }
 
 function parsePanelButtons(db, guildId, text) {
@@ -547,8 +618,9 @@ function savePanelDropdown(db, panelId, dropdown, actorId) {
   }
   const buttons = panelButtons(db, panelId);
   const panel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
-  if (buttons.length > dropdownButtonLimit(panel)) {
-    throw new Error(`A panel with this dropdown layout can have at most ${dropdownButtonLimit(panel)} buttons.`);
+  const buttonLimit = customPanelButtonLimit(panel, true, true);
+  if (buttons.length > buttonLimit) {
+    throw new Error(`A panel with this dropdown layout can have at most ${buttonLimit} buttons.`);
   }
   db.prepare(`
     INSERT INTO custom_panel_dropdowns (panel_id, placeholder, options_json) VALUES (?, ?, ?)
@@ -670,6 +742,16 @@ function validStoredAction(db, guildId, actionType, actionValue) {
   if (actionValue.startsWith('role:') || actionValue.startsWith('channel:')) {
     return /^\d{17,20}$/.test(actionValue.slice(actionValue.indexOf(':') + 1));
   }
+  if (/^reply-panel:[a-f0-9]{32}$/.test(actionValue)) {
+    const panelId = actionValue.slice(12);
+    return Boolean(db.prepare('SELECT panel_id FROM custom_panels WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL')
+      .get(panelId, guildId));
+  }
+  if (/^reward:\d+$/.test(actionValue)) {
+    const amount = Number(actionValue.slice(7));
+    return Number.isSafeInteger(amount) && amount >= 1 && amount <= 1_000_000_000;
+  }
+  if (actionValue === 'checkin' || actionValue === 'support_ticket') return true;
   return (actionValue.startsWith('dm:') && actionValue.slice(3).trim().length > 0 && actionValue.length <= 2003)
     || (actionValue.startsWith('reply:') && actionValue.slice(6).trim().length > 0 && actionValue.length <= 2006);
 }
@@ -692,7 +774,9 @@ function restorePanelVersion(db, panel, version, actorId) {
     || (savedPanel.image_mode === 'alt_text' && savedPanel.image_url
       && !savedPanel.image_alt_text?.trim())
     || (savedPanel.button_position !== undefined && !['inside', 'outside'].includes(savedPanel.button_position))
-    || (savedPanel.divider_enabled !== undefined && ![0, 1, false, true].includes(savedPanel.divider_enabled))) {
+    || (savedPanel.divider_enabled !== undefined && ![0, 1, false, true].includes(savedPanel.divider_enabled))
+    || (savedPanel.image_divider_enabled !== undefined && ![0, 1, false, true].includes(savedPanel.image_divider_enabled))
+    || (savedPanel.button_divider_enabled !== undefined && ![0, 1, false, true].includes(savedPanel.button_divider_enabled))) {
     return { error: 'This saved version has an invalid structure and cannot be restored.' };
   }
   for (const [position, button] of buttons.entries()) {
@@ -711,13 +795,14 @@ function restorePanelVersion(db, panel, version, actorId) {
     }
   }
   const dropdown = snapshot.dropdown ?? null;
-  if (dropdown && (typeof dropdown.placeholder !== 'string' || dropdown.placeholder.length > 150
+  if (buttons.length > customPanelButtonLimit(savedPanel, Boolean(dropdown), true)
+    || (dropdown && (typeof dropdown.placeholder !== 'string' || dropdown.placeholder.length > 150
     || !Array.isArray(dropdown.options) || dropdown.options.length > 25 || buttons.length > dropdownButtonLimit(savedPanel)
     || dropdown.options.some((option) => !option || !/^[a-f0-9]{32}$/.test(option.option_id)
       || typeof option.label !== 'string' || !option.label || option.label.length > 100
       || typeof option.description !== 'string' || option.description.length > 100
       || typeof option.emoji !== 'string' || option.emoji.length > 100
-      || !validStoredAction(db, panel.guild_id, option.action_type, option.action_value)))) {
+      || !validStoredAction(db, panel.guild_id, option.action_type, option.action_value))))) {
     return { error: 'This saved version has an invalid dropdown and cannot be restored.' };
   }
   const restore = db.transaction(() => {
@@ -725,10 +810,14 @@ function restorePanelVersion(db, panel, version, actorId) {
     db.prepare(`
       UPDATE custom_panels SET name = ?, title = ?, description = ?, color_hex = ?, footer_text = ?,
         image_url = ?, image_mode = ?, image_alt_text = ?, button_position = ?, divider_enabled = ?,
+        image_divider_enabled = ?, button_divider_enabled = ?,
         updated_at = ? WHERE panel_id = ? AND guild_id = ?
     `).run(savedPanel.name, savedPanel.title, savedPanel.description, savedPanel.color_hex,
       savedPanel.footer_text, savedPanel.image_url, savedPanel.image_mode ?? 'standard', savedPanel.image_alt_text ?? '',
-      savedPanel.button_position ?? 'outside', Number(Boolean(savedPanel.divider_enabled)),
+      savedPanel.button_position ?? 'outside',
+      Number(Boolean(savedPanel.button_divider_enabled ?? savedPanel.divider_enabled)),
+      Number(Boolean(savedPanel.image_divider_enabled)),
+      Number(Boolean(savedPanel.button_divider_enabled ?? savedPanel.divider_enabled)),
       new Date().toISOString(), panel.panel_id, panel.guild_id);
     db.prepare('DELETE FROM custom_panel_buttons WHERE panel_id = ?').run(panel.panel_id);
     const insert = db.prepare(`
@@ -770,11 +859,108 @@ function customPanelMenu(db, guildId) {
   return rows;
 }
 
-async function executePanelAction(interaction, ctx, actionType, actionValue) {
+async function executePanelAction(interaction, ctx, actionType, actionValue, actionId = null, panelId = null) {
   if (actionType === 'form') {
     return require('./universalForms').openUniversalFormById(interaction, ctx, actionValue);
   }
   if (actionType === 'panel') {
+    if (actionValue === 'support_ticket') return openSupportTicket(interaction, ctx);
+    if (actionValue.startsWith('reply-panel:')) {
+      const panelId = actionValue.slice(12);
+      const panel = panelById(ctx.db, panelId, interaction.guildId);
+      if (!panel) return interaction.reply({ content: 'That custom panel is no longer available.', ephemeral: true });
+      return interaction.reply({
+        ...panelPreviewPayload(ctx.db, panel, {
+          variables: {
+            member: `<@${interaction.user.id}>`,
+            member_id: interaction.user.id,
+            member_name: interaction.user.globalName ?? interaction.user.username ?? '',
+            member_count: interaction.guild?.memberCount ?? '',
+            server_name: interaction.guild?.name ?? '',
+            server_id: interaction.guildId,
+          },
+        }),
+        ephemeral: true,
+      });
+    }
+    if (actionValue === 'checkin') {
+      if (!actionId || !panelId) {
+        return interaction.reply({ content: 'This check-in action is not configured correctly.', ephemeral: true });
+      }
+      await interaction.deferReply({ ephemeral: true });
+      let count;
+      try {
+        count = ctx.db.transaction(() => {
+          ctx.db.prepare(`
+            INSERT INTO custom_panel_checkins (panel_id, action_id, count) VALUES (?, ?, 1)
+            ON CONFLICT(panel_id, action_id) DO UPDATE SET count = count + 1
+          `).run(panelId, actionId);
+          return ctx.db.prepare('SELECT COALESCE(SUM(count), 0) AS count FROM custom_panel_checkins WHERE panel_id = ?')
+            .get(panelId).count;
+        })();
+      } catch (error) {
+        console.error(`Could not record custom panel check-in for ${panelId}:`, error);
+        return interaction.editReply({ content: 'I could not record your check-in. Please try again later.' });
+      }
+      const panel = panelById(ctx.db, panelId, interaction.guildId);
+      if (panel?.channel_id && panel.message_id) {
+        try {
+          const channel = await interaction.client.channels.fetch(panel.channel_id);
+          const message = channel?.isTextBased() ? await channel.messages.fetch(panel.message_id) : null;
+          if (message) await message.edit(panelPreviewPayload(ctx.db, panel));
+        } catch (error) {
+          console.error(`Could not refresh custom panel check-in counter for ${panelId}:`, error.message);
+        }
+      }
+      return interaction.editReply({
+        content: `You are checked in! **Check-ins:** ${count.toLocaleString('en-US')}.`,
+        allowedMentions: { parse: [] },
+      });
+    }
+    if (actionValue.startsWith('reward:')) {
+      const amount = Number(actionValue.slice(7));
+      const economy = require('./economy');
+      const now = new Date();
+      const actionKey = interaction.values?.[0] ?? interaction.customId;
+      const idempotencyKey = `custom_panel_reward:${interaction.guildId}:${interaction.user.id}:${actionKey}`;
+      if (ctx.db.prepare('SELECT 1 FROM economy_transactions WHERE idempotency_key = ?').get(idempotencyKey)) {
+        return interaction.reply({ content: 'You already received this panel reward.', ephemeral: true });
+      }
+      try {
+        const result = ctx.db.transaction(() => {
+          const account = economy.ensureEconomyAccount(ctx.db, interaction.user.id, now.toISOString());
+          const walletAfter = account.wallet_balance + amount;
+          const lifetimeAfter = account.lifetime_earnings + amount;
+          if (!Number.isSafeInteger(walletAfter) || !Number.isSafeInteger(lifetimeAfter)) {
+            throw new Error('This reward would exceed the safe account balance limit.');
+          }
+          ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+            .run(walletAfter, lifetimeAfter, interaction.user.id);
+          economy.recordEconomyTransaction(ctx.db, {
+            userId: interaction.user.id,
+            type: 'custom_panel_reward',
+            amount,
+            walletAfter,
+            bankAfter: account.bank_balance,
+            description: 'Custom panel reward',
+            metadata: { panelAction: actionValue },
+            idempotencyKey,
+            now: now.toISOString(),
+          });
+          return walletAfter;
+        })();
+        const currencyName = economy.getEconomySettings(ctx.db).currencyName;
+        const displayAmount = `${amount.toLocaleString('en-US')} ${currencyName}`;
+        return interaction.reply({
+          content: `You received **${displayAmount}**.\n**Wallet:** ${(result).toLocaleString('en-US')} ${currencyName}`,
+          ephemeral: true,
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        console.error('Could not credit custom panel reward:', error);
+        return interaction.reply({ content: 'I could not credit this panel reward. Please try again later.', ephemeral: true });
+      }
+    }
     if (actionValue.startsWith('reply:')) {
       return interaction.reply({ content: actionValue.slice(6), ephemeral: true, allowedMentions: { parse: [] } });
     }
@@ -853,7 +1039,173 @@ async function executePanelAction(interaction, ctx, actionType, actionValue) {
   return require('./universalForms').openUniversalFormById(interaction, ctx, form.form_id);
 }
 
+function supportTicketPayload(ticket, staffRoleIds, disabled = false) {
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info);
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    disabled
+      ? `## GV GR Support • Ticket #${ticket.ticket_id}\nThis support ticket is closed. The channel remains available as read-only history.`
+      : `## GV GR Support • Ticket #${ticket.ticket_id}\n<@${ticket.user_id}> Your private support channel is ready. Describe what you need help with here.${staffRoleIds.length ? `\n\n${staffRoleIds.map((id) => `<@&${id}>`).join(' ')}` : ''}`,
+  ));
+  container.addSeparatorComponents(new SeparatorBuilder()
+    .setDivider(true)
+    .setSpacing(SeparatorSpacingSize.Small));
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`gv:support_ticket:close:${ticket.ticket_id}`)
+      .setLabel(disabled ? 'Ticket Closed' : 'Close Ticket')
+      .setEmoji('🔒')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
+  ));
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
+    allowedMentions: { users: [ticket.user_id], roles: staffRoleIds },
+  };
+}
+
+async function openSupportTicket(interaction, ctx) {
+  if (!interaction.guild || !interaction.guildId) {
+    return interaction.reply({ content: 'Support tickets can only be opened inside the server.', ephemeral: true });
+  }
+  await interaction.deferReply({ ephemeral: true });
+  const now = new Date().toISOString();
+  let ticket;
+  try {
+    ticket = ctx.db.transaction(() => {
+      let existing = ctx.db.prepare(`
+        SELECT * FROM support_tickets WHERE guild_id = ? AND user_id = ? AND status = 'open'
+      `).get(interaction.guildId, interaction.user.id);
+      if (existing?.channel_id === 'creating') {
+        const reservationAge = Date.parse(now) - Date.parse(existing.created_at);
+        if (Number.isFinite(reservationAge) && reservationAge < 5 * 60_000) {
+          return { ticket: existing, isNew: false };
+        }
+        ctx.db.prepare("DELETE FROM support_tickets WHERE ticket_id = ? AND status = 'open'").run(existing.ticket_id);
+        existing = null;
+      }
+      if (existing) return { ticket: existing, isNew: false };
+      const result = ctx.db.prepare(`
+        INSERT INTO support_tickets (guild_id, user_id, channel_id, created_at)
+        VALUES (?, ?, 'creating', ?)
+      `).run(interaction.guildId, interaction.user.id, now);
+      return {
+        ticket: ctx.db.prepare('SELECT * FROM support_tickets WHERE ticket_id = ?').get(result.lastInsertRowid),
+        isNew: true,
+      };
+    })();
+  } catch (error) {
+    console.error('Could not reserve a support ticket:', error);
+    return interaction.editReply({ content: 'I could not start a support ticket. Please try again later.' });
+  }
+  if (!ticket.isNew) {
+    return interaction.editReply({
+      content: ticket.ticket.channel_id === 'creating'
+        ? 'Your support ticket is already being created. Please wait a moment before trying again.'
+        : `You already have an open support ticket: <#${ticket.ticket.channel_id}>.`,
+    });
+  }
+  const ticketId = ticket.ticket.ticket_id;
+  const reservedTicket = ticket.ticket;
+
+  const staffRoleIds = [...new Set([
+    ...getRoleIds(ctx.db, 'staff'),
+    ...getRoleIds(ctx.db, 'police'),
+    ...getRoleIds(ctx.db, 'management'),
+    ...getRoleIds(ctx.db, 'owners'),
+  ])].filter((roleId) => validId(roleId) && interaction.guild.roles?.cache?.has(roleId));
+  let channel;
+  try {
+    const botMember = interaction.guild.members.me ?? await interaction.guild.members.fetchMe();
+    const permissionOverwrites = [
+      { id: interaction.guildId, deny: [PermissionFlagsBits.ViewChannel] },
+      {
+        id: interaction.user.id,
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+      },
+      {
+        id: botMember.id,
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels],
+      },
+      ...staffRoleIds.map((id) => ({
+        id,
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+      })),
+    ];
+    const categoryId = getConfigValue(ctx.db, 'SUPPORT_TICKET_CATEGORY_ID');
+    const parent = validId(categoryId) ? categoryId : undefined;
+    channel = await interaction.guild.channels.create({
+      name: `support-${ticketId}-${String(interaction.user.username ?? 'member').toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 40)}`,
+      type: ChannelType.GuildText,
+      ...(parent ? { parent } : {}),
+      permissionOverwrites,
+      reason: `Support ticket #${ticketId}`,
+    });
+    ctx.db.prepare('UPDATE support_tickets SET channel_id = ? WHERE ticket_id = ? AND status = ?')
+      .run(channel.id, ticketId, 'open');
+    await channel.send(supportTicketPayload({ ...reservedTicket, channel_id: channel.id }, staffRoleIds));
+    return interaction.editReply({ content: `Your private support ticket is open: <#${channel.id}>.` });
+  } catch (error) {
+    console.error(`Could not create support ticket #${ticketId}:`, error);
+    ctx.db.prepare("DELETE FROM support_tickets WHERE ticket_id = ? AND status = 'open'").run(ticketId);
+    if (channel) {
+      try {
+        await channel.delete('Support ticket setup failed');
+      } catch (deleteError) {
+        console.error(`Could not remove incomplete support channel ${channel.id}:`, deleteError);
+      }
+    }
+    return interaction.editReply({ content: 'I could not create your private support channel. Please contact server staff or try again later.' });
+  }
+}
+
+async function handleSupportTicketClose(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:support_ticket:close:(\d+)$/);
+  if (!match) return null;
+  const ticketId = Number(match[1]);
+  const ticket = ctx.db.prepare('SELECT * FROM support_tickets WHERE ticket_id = ? AND guild_id = ?')
+    .get(ticketId, interaction.guildId);
+  if (!ticket || ticket.channel_id !== interaction.channelId) {
+    return interaction.reply({ content: 'This support ticket is no longer available.', ephemeral: true });
+  }
+  if (ticket.status !== 'open') {
+    return interaction.reply({ content: 'This support ticket is already closed.', ephemeral: true });
+  }
+  const memberRoles = interaction.member?.roles?.cache;
+  const staffRoleIds = [
+    ...getRoleIds(ctx.db, 'staff'),
+    ...getRoleIds(ctx.db, 'police'),
+    ...getRoleIds(ctx.db, 'management'),
+    ...getRoleIds(ctx.db, 'owners'),
+  ].filter(validId);
+  const isStaff = staffRoleIds.some((roleId) => memberRoles?.has(roleId));
+  if (interaction.user.id !== ticket.user_id && !isStaff) {
+    return interaction.reply({ content: 'Only the ticket owner or configured staff can close this support ticket.', ephemeral: true });
+  }
+  const now = new Date().toISOString();
+  const closed = ctx.db.prepare(`
+    UPDATE support_tickets SET status = 'closed', closed_at = ?, closed_by = ?
+    WHERE ticket_id = ? AND status = 'open'
+  `).run(now, interaction.user.id, ticketId);
+  if (!closed.changes) return interaction.reply({ content: 'This support ticket is already closed.', ephemeral: true });
+  await interaction.reply({ content: `Support ticket #${ticketId} has been closed.`, ephemeral: true });
+  try {
+    await interaction.channel.permissionOverwrites.edit(ticket.user_id, { SendMessages: false });
+    for (const roleId of new Set(staffRoleIds)) {
+      await interaction.channel.permissionOverwrites.edit(roleId, { SendMessages: false });
+    }
+    if (interaction.message) {
+      await interaction.message.edit(supportTicketPayload(ticket, [], true));
+    }
+  } catch (error) {
+    console.error(`Could not lock closed support ticket #${ticketId}:`, error);
+  }
+  return null;
+}
+
 async function handleCustomPanelButton(interaction, ctx) {
+  if (interaction.customId.startsWith('gv:support_ticket:')) return handleSupportTicketClose(interaction, ctx);
   if (!interaction.customId.startsWith('gv:custom_panel:')) return null;
   if (interaction.customId.startsWith('gv:custom_panel:button:')) {
     const buttonId = interaction.customId.slice('gv:custom_panel:button:'.length);
@@ -863,7 +1215,7 @@ async function handleCustomPanelButton(interaction, ctx) {
       WHERE b.button_id = ? AND p.guild_id = ?
     `).get(buttonId, interaction.guildId);
     if (!button || button.archived_at) return interaction.reply({ content: 'This panel action is no longer available.', ephemeral: true });
-    return executePanelAction(interaction, ctx, button.action_type, button.action_value);
+    return executePanelAction(interaction, ctx, button.action_type, button.action_value, button.button_id, button.panel_id);
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (interaction.customId === 'gv:custom_panel:create') return interaction.showModal(createPanelModal());
@@ -958,44 +1310,53 @@ async function handleCustomPanelSelect(interaction, ctx) {
     const dropdown = panel && panelDropdown(ctx.db, panel.panel_id);
     const option = dropdown?.options.find((item) => item.option_id === interaction.values[0]);
     if (!option) return interaction.reply({ content: 'This panel option is no longer available.', ephemeral: true });
-    return executePanelAction(interaction, ctx, option.action_type, option.action_value);
+    return executePanelAction(interaction, ctx, option.action_type, option.action_value, option.option_id, panel.panel_id);
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
-  const layoutMatch = interaction.customId.match(/^gv:custom_panel:layout_(position|divider|image):([a-f0-9]{32})$/);
+  const layoutMatch = interaction.customId.match(/^gv:custom_panel:layout_(position|divider|image_divider|button_divider|image):([a-f0-9]{32})$/);
   if (layoutMatch) {
     const panel = panelById(ctx.db, layoutMatch[2], interaction.guildId);
     if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
     const [value] = interaction.values;
-    if (layoutMatch[1] === 'position' && !['inside', 'outside'].includes(value)) {
+    const layoutType = layoutMatch[1] === 'divider' ? 'button_divider' : layoutMatch[1];
+    if (layoutType === 'position' && !['inside', 'outside'].includes(value)) {
       return interaction.reply({ content: 'Choose a supported button placement.', ephemeral: true });
     }
-    if (layoutMatch[1] === 'divider' && !['on', 'off'].includes(value)) {
+    if (['image_divider', 'button_divider'].includes(layoutType) && !['on', 'off'].includes(value)) {
       return interaction.reply({ content: 'Choose whether the divider should be on or off.', ephemeral: true });
     }
-    if (layoutMatch[1] === 'image' && !['standard', 'alt_text'].includes(value)) {
+    if (layoutType === 'image' && !['standard', 'alt_text'].includes(value)) {
       return interaction.reply({ content: 'Choose standard image display or alt text.', ephemeral: true });
     }
-    if (layoutMatch[1] === 'image' && value === 'alt_text' && panel.image_url && !panel.image_alt_text.trim()) {
+    if (layoutType === 'image' && value === 'alt_text' && panel.image_url && !panel.image_alt_text.trim()) {
       return interaction.reply({ content: 'Add an image description with Edit Image before selecting alt-text display.', ephemeral: true });
     }
     const revisedLayout = { ...panel };
-    if (layoutMatch[1] === 'position') revisedLayout.button_position = value;
-    if (layoutMatch[1] === 'divider') revisedLayout.divider_enabled = value === 'on' ? 1 : 0;
-    if (layoutMatch[1] === 'image') revisedLayout.image_mode = value;
-    if (panelDropdown(ctx.db, panel.panel_id)
-      && panelButtons(ctx.db, panel.panel_id).length > dropdownButtonLimit(revisedLayout)) {
+    if (layoutType === 'position') revisedLayout.button_position = value;
+    if (layoutType === 'image_divider') revisedLayout.image_divider_enabled = value === 'on' ? 1 : 0;
+    if (layoutType === 'button_divider') {
+      revisedLayout.divider_enabled = value === 'on' ? 1 : 0;
+      revisedLayout.button_divider_enabled = revisedLayout.divider_enabled;
+    }
+    if (layoutType === 'image') revisedLayout.image_mode = value;
+    const hasDropdown = Boolean(panelDropdown(ctx.db, panel.panel_id));
+    const buttonLimit = customPanelButtonLimit(revisedLayout, hasDropdown, true);
+    if (panelButtons(ctx.db, panel.panel_id).length > buttonLimit) {
       return interaction.reply({
-        content: `This layout supports at most ${dropdownButtonLimit(revisedLayout)} buttons with a dropdown. Remove some buttons first.`,
+        content: `This layout supports at most ${buttonLimit} buttons. Remove some buttons or choose a simpler layout.`,
         ephemeral: true,
       });
     }
     const save = ctx.db.transaction(() => {
       snapshotCustomPanel(ctx.db, panel.panel_id, interaction.user.id, 'Panel layout changed');
-      if (layoutMatch[1] === 'position') {
+      if (layoutType === 'position') {
         ctx.db.prepare('UPDATE custom_panels SET button_position = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
           .run(value, new Date().toISOString(), panel.panel_id, interaction.guildId);
-      } else if (layoutMatch[1] === 'divider') {
-        ctx.db.prepare('UPDATE custom_panels SET divider_enabled = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
+      } else if (layoutType === 'button_divider') {
+        ctx.db.prepare('UPDATE custom_panels SET divider_enabled = ?, button_divider_enabled = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
+          .run(value === 'on' ? 1 : 0, value === 'on' ? 1 : 0, new Date().toISOString(), panel.panel_id, interaction.guildId);
+      } else if (layoutType === 'image_divider') {
+        ctx.db.prepare('UPDATE custom_panels SET image_divider_enabled = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
           .run(value === 'on' ? 1 : 0, new Date().toISOString(), panel.panel_id, interaction.guildId);
       } else {
         ctx.db.prepare('UPDATE custom_panels SET image_mode = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
@@ -1082,6 +1443,11 @@ async function handleCustomPanelModal(interaction, ctx) {
     if (imageUrl && panel.image_mode === 'alt_text' && !altText) {
       return interaction.reply({ content: 'Alt-text display needs a short image description. Enter one or switch to standard image display.', ephemeral: true });
     }
+    const revisedPanel = { ...panel, image_url: imageUrl || null };
+    const buttonLimit = customPanelButtonLimit(revisedPanel, Boolean(panelDropdown(ctx.db, panel.panel_id)), true);
+    if (panelButtons(ctx.db, panel.panel_id).length > buttonLimit) {
+      return interaction.reply({ content: `This image layout supports at most ${buttonLimit} buttons. Remove buttons or choose outside placement.`, ephemeral: true });
+    }
     const save = ctx.db.transaction(() => {
       snapshotCustomPanel(ctx.db, panel.panel_id, interaction.user.id, 'Panel image changed');
       ctx.db.prepare('UPDATE custom_panels SET image_url = ?, image_alt_text = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
@@ -1096,9 +1462,10 @@ async function handleCustomPanelModal(interaction, ctx) {
     if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
     const parsed = parsePanelButtons(ctx.db, interaction.guildId, interaction.fields.getTextInputValue('buttons'));
     if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
-    if (ctx.db.prepare('SELECT panel_id FROM custom_panel_dropdowns WHERE panel_id = ?').get(panel.panel_id)
-      && parsed.buttons.length > dropdownButtonLimit(panel)) {
-      return interaction.reply({ content: `A panel with this dropdown layout can have at most ${dropdownButtonLimit(panel)} buttons.`, ephemeral: true });
+    const hasDropdown = Boolean(panelDropdown(ctx.db, panel.panel_id));
+    const buttonLimit = customPanelButtonLimit(panel, hasDropdown, true);
+    if (parsed.buttons.length > buttonLimit) {
+      return interaction.reply({ content: `This layout supports at most ${buttonLimit} buttons. Remove some buttons or choose a simpler layout.`, ephemeral: true });
     }
     savePanelButtons(ctx.db, panel.panel_id, parsed.buttons, interaction.user.id);
     return interaction.reply(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId), 'Button actions saved as a draft.'));
@@ -1216,6 +1583,8 @@ module.exports = {
   handleCustomPanelModal,
   handleCustomPanelSelect,
   customPanelMenu,
+  executePanelAction,
+  openSupportTicket,
   openCustomPanels,
   panelLayoutPayload,
   panelPreviewPayload,
@@ -1223,4 +1592,5 @@ module.exports = {
   parsePanelDropdown,
   panelVersionsPayload,
   restorePanelVersion,
+  supportTicketPayload,
 };

@@ -30,6 +30,7 @@ const panelDefinitions = {
   economy_daily: { label: 'Daily Economy Panel', title: '💰 GV GR | DAILY ECONOMY', description: 'Wallet, games, and shop.', color: '#1F7AE0' },
   economy_games: { label: 'Games Arcade', title: '🎮 GV GR Games Arcade', description: 'Choose a game below. Wagers are limited to {{max_bet}}. Completed results are private unless you choose to share them.', color: '#1F7AE0' },
   economy_game_result: { label: 'Economy Game Results', title: '🎮 {{game_name}} Result', description: '<@{{player_id}}> {{result}}\n\n**Wager:** {{wager}}\n**Payout:** {{payout}}', color: '#1F7AE0' },
+  session_quick_start: { label: 'Quick Start Session Defaults', title: '🎙️ Quick Start Session', description: 'Edit the defaults used by Quick Start and the Session Started announcement template.', color: '#4388D1' },
   giveaway: { label: 'Giveaway', title: '🎁 {{prize}}', description: '**Winners:** {{winner_count}}\n**Entries:** {{entries}}\n**Ends:** {{ends_at}}', color: '#F1C40F' },
   connect_four_challenge: { label: 'Connect Four Challenge', title: '🟡 CONNECT FOUR CHALLENGE', description: 'A player is looking for an opponent!', color: '#F1C40F' },
   connect_four_active: { label: 'Connect Four Active Match', title: '🔴 CONNECT FOUR', description: 'Match in progress.', color: '#E74C3C' },
@@ -56,6 +57,27 @@ const panelDefinitions = {
   welcome: { label: 'Welcome Messages', title: 'WELCOME TO GV GR!', description: 'Welcome to Greenville RP. We are glad you are here.', color: '#36A765' },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
 };
+const panelTemplateVariableGuide = {
+  economy: ['{{currency}} — economy currency name'],
+  economy_daily: ['{{currency}} — economy currency name'],
+  shop: ['{{currency}} — economy currency name'],
+  economy_games: ['{{max_bet}} — maximum arcade wager', '{{currency}} — economy currency name'],
+  economy_game_result: ['{{game_name}} — game name', '{{player_id}} — player mention ID', '{{result}} — outcome text', '{{wager}} — wager amount', '{{payout}} — payout amount'],
+  giveaway: ['{{prize}} — prize', '{{winner_count}} — winner count', '{{entries}} — current entry count', '{{ends_at}} — relative end time', '{{role_id}} — required entry role or None'],
+  connect_four_challenge: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention or Waiting', '{{entry_fee}} — entry cost', '{{prize_pool}} — current prize pool', '{{potential_prize_pool}} — potential prize pool', '{{turn_timer}} — configured timer', '{{current_turn}} — current player mention', '{{game_status}} — match status', '{{winner}} — winner mention or None', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
+  connect_four_active: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention', '{{entry_fee}} — entry cost', '{{prize_pool}} — prize pool', '{{turn_timer}} — configured timer', '{{current_turn}} — current player mention', '{{game_status}} — Active', '{{winner}} — None while active', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
+  connect_four_completed: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention', '{{winner}} — winner mention or Draw', '{{entry_fee}} — entry cost', '{{prize_pool}} — prize pool', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
+  ticket_citation: ['{{ticket_id}} — citation number', '{{member}} — driver mention', '{{officer}} — issuing officer mention', '{{fine}} — fine amount', '{{reason}} — citation reason', '{{deadline}} — payment deadline', '{{status}} — citation status'],
+};
+const commonPanelVariables = [
+  '{{member}} — member mention',
+  '{{member_id}} — member ID',
+  '{{member_name}} — member display name',
+  '{{member_count}} — member count',
+  '{{server_name}} — server name',
+  '{{server_id}} — server ID',
+  '{{current_time}} — current time',
+];
 
 function parseHex(value) {
   if (!/^#?[0-9a-f]{6}$/i.test(value ?? '')) return null;
@@ -69,15 +91,16 @@ function isHttpsUrl(value) {
 }
 
 function interpolatePanelText(value, variables = {}) {
-  return String(value ?? '').replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (token, key) => (
-    Object.hasOwn(variables, key) ? String(variables[key]) : token
-  ));
+  return String(value ?? '').replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (token, rawKey) => {
+    const key = rawKey.toLowerCase();
+    return Object.hasOwn(variables, key) ? String(variables[key]) : token;
+  });
 }
 
 function panelVariables(variables = {}) {
   const now = Math.floor(Date.now() / 1000);
   return {
-    member: '@Example Member',
+    member: '',
     member_id: '',
     member_name: '',
     member_count: '',
@@ -90,17 +113,18 @@ function panelVariables(variables = {}) {
 
 function renderPanelEmbed(db, panelKey, variables = {}) {
   const data = getPanelEditorConfig(db, panelKey);
+  const resolvedVariables = panelVariables(variables);
   const embed = makeEmbed(
     parseHex(data.colorHex) ?? config.EMBED_COLORS.info,
-    interpolatePanelText(data.title, variables),
-    interpolatePanelText(data.description, variables) || ' ',
+    interpolatePanelText(data.title, resolvedVariables),
+    interpolatePanelText(data.description, resolvedVariables) || ' ',
   );
-  if (data.authorText) embed.setAuthor({ name: interpolatePanelText(data.authorText, variables) });
-  if (data.footerText) embed.setFooter({ text: interpolatePanelText(data.footerText, variables) });
+  if (data.authorText) embed.setAuthor({ name: interpolatePanelText(data.authorText, resolvedVariables) });
+  if (data.footerText) embed.setFooter({ text: interpolatePanelText(data.footerText, resolvedVariables) });
   if (data.fields.length) {
     embed.addFields(data.fields.slice(0, 25).map((field) => ({
-      name: interpolatePanelText(field.name, variables),
-      value: interpolatePanelText(field.value, variables),
+      name: interpolatePanelText(field.name, resolvedVariables),
+      value: interpolatePanelText(field.value, resolvedVariables),
       inline: Boolean(field.inline),
     })));
   }
@@ -181,7 +205,9 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
 
 function createDraft(db, actorId, panelKey, now = new Date()) {
   const id = randomUUID().replaceAll('-', '');
-  const data = getPanelEditorConfig(db, panelKey);
+  const data = panelKey === 'session_quick_start'
+    ? require('./operations').getSessionQuickStartDefaults(db)
+    : getPanelEditorConfig(db, panelKey);
   data.publishChannelId = panelTarget(db, panelKey)?.channelId ?? '';
   const createdAt = now.toISOString();
   db.prepare('INSERT INTO panel_editor_drafts (draft_id, actor_id, panel_key, data_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -264,6 +290,41 @@ function editorButtons(draft) {
 
 function editorPreview(draft) {
   const data = draft.data;
+  if (draft.panel_key === 'session_quick_start') {
+    const color = data.color;
+    const embed = makeEmbed(color, `Preview • 🎙️ ${data.name}`, data.description || ' ')
+      .setFooter({ text: data.footer || 'GV GR • RP Session' });
+    if (data.imageUrl && isHttpsUrl(data.imageUrl)) embed.setImage(data.imageUrl);
+    embed.addFields(
+      { name: 'Join button', value: `${data.buttonEmoji} ${data.buttonLabel}\nReward: ${data.rewardAmount ? `$${data.rewardAmount.toLocaleString('en-US')}` : 'Disabled'}`, inline: true },
+      { name: 'Link button', value: data.buttonUrl ? `${data.buttonUrlEmoji} ${data.buttonUrlLabel}\n${data.buttonUrl}` : 'Disabled', inline: true },
+      {
+        name: 'Custom actions',
+        value: data.extraButtons?.length
+          ? data.extraButtons.map((button) => `${button.emoji ?? ''} **${button.label}** → \`${button.action_value ?? button.target ?? button.type}\``).join('\n').slice(0, 1000)
+          : 'None configured. Add economy, form, panel, check-in counter, support ticket, reply, DM, reward, or link actions.',
+        inline: false,
+      },
+      {
+        name: 'Template variables',
+        value: 'Use Custom Panel Action Guide syntax to configure Quick Start buttons. Announcement text remains literal.',
+      },
+    );
+    return {
+      embeds: [embed],
+      components: [
+        new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`gv:panel_editor:session_content:${draft.draft_id}`).setLabel('Edit Announcement').setStyle(ButtonStyle.Primary),
+          new ButtonBuilder().setCustomId(`gv:panel_editor:session_join:${draft.draft_id}`).setLabel('Edit Join Button').setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId(`gv:panel_editor:session_link:${draft.draft_id}`).setLabel('Edit Link & Reward').setStyle(ButtonStyle.Secondary),
+        ),
+        new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`gv:panel_editor:session_actions:${draft.draft_id}`).setLabel('Edit Custom Actions').setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Close').setStyle(ButtonStyle.Danger),
+        ),
+      ],
+    };
+  }
   const color = parseHex(data.colorHex);
   const previewVariables = {
     ticket_id: '1234',
@@ -306,6 +367,11 @@ function editorPreview(draft) {
     inline: Boolean(field.inline),
   })));
   if (data.buttonLabels?.length) embed.addFields({ name: 'Button labels', value: data.buttonLabels.map((button, index) => `${index + 1}. ${button.label || '(unchanged)'}`).join('\n').slice(0, 1000) });
+  const templateVariables = panelTemplateVariableGuide[draft.panel_key] ?? [];
+  embed.addFields({
+    name: 'Supported template variables',
+    value: [...commonPanelVariables, ...templateVariables].join('\n').slice(0, 1024),
+  });
   const embeds = data.headerImageUrl && isHttpsUrl(data.headerImageUrl)
     ? [embed.setImage(data.headerImageUrl)]
     : [embed];
@@ -367,6 +433,60 @@ function textModal(draft) {
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('footer').setLabel('Footer text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(2048).setValue(data.footerText)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('author').setLabel('Author text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(data.authorText)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons').setLabel('Button label|emoji per line, in order').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000).setValue(data.buttonLabels.map((item) => `${item.label ?? ''}|${item.emoji ?? ''}`).join('\n')).setPlaceholder('Example: Register|📝. Leave blank for defaults.')),
+    );
+}
+
+function sessionContentModal(draft) {
+  const data = draft.data;
+  const description = new TextInputBuilder().setCustomId('description').setLabel('Default description (blank clears it)')
+    .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000);
+  if (data.description) description.setValue(data.description);
+  const image = new TextInputBuilder().setCustomId('image').setLabel('HTTPS image URL (blank removes it)')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(500);
+  if (data.imageUrl) image.setValue(data.imageUrl);
+  const footer = new TextInputBuilder().setCustomId('footer').setLabel('Footer (blank clears it)')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(200);
+  if (data.footer) footer.setValue(data.footer);
+  return new ModalBuilder().setCustomId(`gv:panel_editor:modal:session_content:${draft.draft_id}`).setTitle('Quick Start Announcement')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('name').setLabel('Default session name')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100).setValue(data.name)),
+      new ActionRowBuilder().addComponents(description),
+      new ActionRowBuilder().addComponents(image),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('color').setLabel('HEX color (#RRGGBB)')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(7).setValue(data.colorHex)),
+      new ActionRowBuilder().addComponents(footer),
+    );
+}
+
+function sessionJoinModal(draft) {
+  const emoji = new TextInputBuilder().setCustomId('emoji').setLabel('Join button emoji (blank removes it)')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(100);
+  if (draft.data.buttonEmoji) emoji.setValue(draft.data.buttonEmoji);
+  return new ModalBuilder().setCustomId(`gv:panel_editor:modal:session_join:${draft.draft_id}`).setTitle('Quick Start Join Button')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('label').setLabel('Join button label')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80).setValue(draft.data.buttonLabel)),
+      new ActionRowBuilder().addComponents(emoji),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('reward').setLabel('Join reward (0 disables)')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(String(draft.data.rewardAmount))),
+    );
+}
+
+function sessionLinkModal(draft) {
+  const data = draft.data;
+  const url = new TextInputBuilder().setCustomId('url').setLabel('HTTPS link URL (blank removes button)')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512);
+  if (data.buttonUrl) url.setValue(data.buttonUrl);
+  const emoji = new TextInputBuilder().setCustomId('emoji').setLabel('Link button emoji (blank removes it)')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(100);
+  if (data.buttonUrlEmoji) emoji.setValue(data.buttonUrlEmoji);
+  return new ModalBuilder().setCustomId(`gv:panel_editor:modal:session_link:${draft.draft_id}`).setTitle('Quick Start Link Button')
+    .addComponents(
+      new ActionRowBuilder().addComponents(url),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('label').setLabel('Link button label')
+        .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(80).setValue(data.buttonUrlLabel)),
+      new ActionRowBuilder().addComponents(emoji),
     );
 }
 
@@ -466,6 +586,14 @@ async function renderPanelPayload(db, key, client) {
   } else if (key === 'forms') {
     embed = makeEmbed(config.EMBED_COLORS.info, '📝 GV GR • FORMS', 'Player reports, vehicle registration, and RP session forms. Customize this forms information panel through the editor.');
     components = [];
+  } else if (key === 'giveaway') {
+    return require('./giveaways').giveawayPayload(db, {
+      giveaway_id: '00000000-0000-4000-8000-000000000000',
+      prize: 'Example Prize',
+      winner_count: 1,
+      role_id: null,
+      ends_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+    }, 0);
   } else {
     return null;
   }
@@ -474,6 +602,15 @@ async function renderPanelPayload(db, key, client) {
 }
 
 async function refreshExistingPanel(client, db, panelKey, data) {
+  if (panelKey === 'giveaway') {
+    const result = await require('./giveaways').refreshExistingGiveawayPanels(client, db);
+    return {
+      refreshed: result.refreshed > 0,
+      count: result.refreshed,
+      failed: result.failed,
+      reason: result.refreshed > 0 ? null : 'no-existing-panel',
+    };
+  }
   if (panelKey === 'ticket_citation') {
     const refreshed = await require('./tickets').refreshTicketMessages(client, db);
     return {
@@ -605,8 +742,39 @@ async function handlePanelEditorCommand(interaction, ctx) {
   return openPanelEditor(interaction, ctx);
 }
 
+function sessionActionsModal(draft) {
+  const actionToken = (button) => {
+    const value = button.action_value ?? '';
+    if (button.action_type === 'feature') return value;
+    if (button.action_type === 'form') return `form:${value}`;
+    if (button.action_type === 'panel' && value.startsWith('url:')) return `link:${value.slice(4)}`;
+    if (button.action_type === 'panel'
+      && !/^(reply-panel:|reward:|dm:|reply:|role:|channel:|checkin$|support_ticket$)/.test(value)) {
+      return `panel:${value}`;
+    }
+    return value;
+  };
+  const actions = (draft.data.extraButtons ?? []).map((button) => (
+    `${button.label ?? ''}|${button.emoji ?? ''}|${button.style ?? 'secondary'}|${actionToken(button)}`
+  )).join('\n');
+  const input = new TextInputBuilder()
+    .setCustomId('actions')
+    .setLabel('label|emoji|style|action per line')
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(false)
+    .setMaxLength(4000)
+    .setPlaceholder(actions.length > 4000
+      ? 'Saved action list too long. Blank removes it; add a shorter list.'
+      : 'Example: Wallet|💰|secondary|wallet. Blank removes all custom actions.');
+  if (actions && actions.length <= 4000) input.setValue(actions);
+  return new ModalBuilder()
+    .setCustomId(`gv:panel_editor:modal:session_actions:${draft.draft_id}`)
+    .setTitle('Quick Start Custom Actions')
+    .addComponents(new ActionRowBuilder().addComponents(input));
+}
+
 async function handlePanelEditorButton(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_join|session_link|session_actions):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
@@ -615,6 +783,10 @@ async function handlePanelEditorButton(interaction, ctx) {
     return interaction.reply({ content: 'Town Jobs only supports editing its display text and top image.', ephemeral: true });
   }
   if (match[1] === 'text') return interaction.showModal(textModal(draft));
+  if (match[1] === 'session_content') return interaction.showModal(sessionContentModal(draft));
+  if (match[1] === 'session_join') return interaction.showModal(sessionJoinModal(draft));
+  if (match[1] === 'session_link') return interaction.showModal(sessionLinkModal(draft));
+  if (match[1] === 'session_actions') return interaction.showModal(sessionActionsModal(draft));
   if (match[1] === 'color') return interaction.showModal(colorModal(draft));
   if (match[1] === 'image') return interaction.showModal(imageModal(draft));
   if (match[1] === 'position') {
@@ -675,12 +847,85 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_join|session_link|session_actions):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
   const data = draft.data;
+  if (match[1].startsWith('session_')) {
+    if (draft.panel_key !== 'session_quick_start') {
+      return interaction.reply({ content: 'This Quick Start editor is no longer available.', ephemeral: true });
+    }
+    if (match[1] === 'session_content') {
+      const name = interaction.fields.getTextInputValue('name').trim();
+      const description = interaction.fields.getTextInputValue('description').trim();
+      const imageUrl = interaction.fields.getTextInputValue('image').trim();
+      const color = interaction.fields.getTextInputValue('color').trim();
+      const footer = interaction.fields.getTextInputValue('footer').trim();
+      if (!name || name.length > 100 || description.length > 1000 || footer.length > 200
+        || !parseHex(color) || !isHttpsUrl(imageUrl)) {
+        return interaction.reply({ content: 'Check the session name, description, HTTPS image URL, HEX color, and footer lengths.', ephemeral: true });
+      }
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_NAME', name);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_DESCRIPTION', description);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_IMAGE_URL', imageUrl || null);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_COLOR', color.startsWith('#') ? color.toUpperCase() : `#${color.toUpperCase()}`);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_FOOTER', footer);
+    } else if (match[1] === 'session_join') {
+      const label = interaction.fields.getTextInputValue('label').trim();
+      const emoji = interaction.fields.getTextInputValue('emoji').trim();
+      const rawReward = interaction.fields.getTextInputValue('reward').trim();
+      const reward = /^\d+$/.test(rawReward) ? Number(rawReward) : NaN;
+      if (!label || label.length > 80 || !Number.isSafeInteger(reward) || reward < 0 || reward > 1_000_000_000) {
+        return interaction.reply({ content: 'Enter a join label up to 80 characters and a whole-number reward from 0 to 1,000,000,000.', ephemeral: true });
+      }
+      try {
+        if (emoji) new ButtonBuilder().setEmoji(emoji).toJSON();
+      } catch {
+        return interaction.reply({ content: 'Enter a valid Discord emoji for the join button.', ephemeral: true });
+      }
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_BUTTON_LABEL', label);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_BUTTON_EMOJI', emoji);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_REWARD_AMOUNT', reward);
+    } else if (match[1] === 'session_actions') {
+      const parsed = require('./customPanels').parsePanelButtons(
+        ctx.db,
+        interaction.guildId,
+        interaction.fields.getTextInputValue('actions'),
+      );
+      if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
+      const fixedButtons = 1 + Number(Boolean(data.buttonUrl)) + Number(Boolean(data.buttonUrl && data.rewardAmount > 0));
+      if (parsed.buttons.length + fixedButtons > 25) {
+        return interaction.reply({ content: 'Quick Start supports at most 25 buttons in total, including join, link, and reward buttons.', ephemeral: true });
+      }
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_EXTRA_BUTTONS', parsed.buttons.map((button) => ({
+        label: button.label,
+        emoji: button.emoji,
+        style: button.style,
+        action_type: button.type,
+        action_value: button.value,
+      })));
+    } else {
+      const url = interaction.fields.getTextInputValue('url').trim();
+      const label = interaction.fields.getTextInputValue('label').trim();
+      const emoji = interaction.fields.getTextInputValue('emoji').trim();
+      if ((url && !isHttpsUrl(url)) || label.length > 80 || (url && !label)) {
+        return interaction.reply({ content: 'Use a valid HTTPS URL and a non-empty link label (up to 80 characters).', ephemeral: true });
+      }
+      try {
+        if (emoji) new ButtonBuilder().setEmoji(emoji).toJSON();
+      } catch {
+        return interaction.reply({ content: 'Enter a valid Discord emoji for the link button.', ephemeral: true });
+      }
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_BUTTON_URL', url || null);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_BUTTON_URL_LABEL', label);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_BUTTON_URL_EMOJI', emoji);
+    }
+    draft.data = require('./operations').getSessionQuickStartDefaults(ctx.db);
+    saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+    return interaction.update(editorPreview(draft));
+  }
   if (match[1] === 'text') {
     const title = interaction.fields.getTextInputValue('title').trim();
     const description = interaction.fields.getTextInputValue('description').trim();

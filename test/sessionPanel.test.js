@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { EmbedBuilder } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
@@ -284,6 +285,7 @@ test('management can edit Quick Start defaults and the saved image, style, and b
     'button-url-label': 'Open the game',
     'button-url-emoji': '🎮',
     'reward-amount': 50,
+    'custom-actions': 'Check In|<:gvcheck:12345678901234567>|success|checkin',
   };
   let reply;
   await handleOperationsCommand({
@@ -308,6 +310,8 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   assert.equal(defaults.color, 0x36a765);
   assert.equal(defaults.footer, values.footer);
   assert.equal(defaults.rewardAmount, 50);
+  assert.equal(defaults.extraButtons[0].action_value, 'checkin');
+  assert.equal(defaults.extraButtons[0].emoji, '<:gvcheck:12345678901234567>');
   const joinButton = makeSessionButtons(42, defaults)[0].components[0].toJSON();
   assert.equal(joinButton.label, 'Join the convoy');
   assert.equal(joinButton.emoji.name, '🚘');
@@ -319,6 +323,9 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   const rewardButton = makeSessionButtons(42, defaults)[0].components[2].toJSON();
   assert.equal(rewardButton.label, 'Claim $50');
   assert.equal(rewardButton.custom_id, 'gv:session_reward:42');
+  const checkinButton = makeSessionButtons(42, defaults)[0].components[3].toJSON();
+  assert.equal(checkinButton.custom_id, 'gv:session_extra:42:action:0');
+  assert.equal(checkinButton.emoji.id, '12345678901234567');
 
   await handleOperationsCommand({
     commandName: 'session',
@@ -335,6 +342,78 @@ test('management can edit Quick Start defaults and the saved image, style, and b
   const disabledDefaults = getSessionQuickStartDefaults(db);
   assert.equal(disabledDefaults.rewardAmount, 0);
   const linkOnlyButtons = makeSessionButtons(42, disabledDefaults)[0].components.map((button) => button.toJSON());
-  assert.equal(linkOnlyButtons.length, 2);
+  assert.equal(linkOnlyButtons.length, 3);
   assert.equal(linkOnlyButtons[1].url, 'https://example.com/greenville');
+  assert.equal(linkOnlyButtons[2].custom_id, 'gv:session_extra:42:action:0');
+});
+
+test('Quick Start custom panel actions are routed and return private replies', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-session-actions-'));
+  const db = createDatabase(path.join(directory, 'session.sqlite'));
+  t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO sessions (id, name, host_id, host_name, started_at, status)
+    VALUES (42, 'Action Test', ?, 'Host', ?, 'active')
+  `).run(staffId, now);
+  setConfigValue(db, 'SESSION_QUICK_START_EXTRA_BUTTONS', [{
+    label: 'Details',
+    emoji: 'ℹ️',
+    style: 'primary',
+    action_type: 'panel',
+    action_value: 'reply:Session details are available here.',
+  }]);
+  let response;
+  await handleButton({
+    customId: 'gv:session_extra:42:action:0',
+    guildId: config.SERVER_ID,
+    channelId: sessionChannelId,
+    user: { id: staffId },
+    reply: async (payload) => { response = payload; return payload; },
+  }, { db });
+  assert.equal(response.content, 'Session details are available here.');
+  assert.equal(response.ephemeral, true);
+});
+
+test('Quick Start check-in actions persist the counter and refresh the active session panel', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-session-checkin-'));
+  const db = createDatabase(path.join(directory, 'session.sqlite'));
+  t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
+  setConfigValue(db, 'SESSION_QUICK_START_EXTRA_BUTTONS', [{
+    label: 'Check in',
+    emoji: null,
+    style: 'success',
+    action_type: 'panel',
+    action_value: 'checkin',
+  }]);
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO sessions (id, name, host_id, host_name, started_at, status, channel_id, message_id)
+    VALUES (42, 'Check-in Test', ?, 'Host', ?, 'active', ?, ?)
+  `).run(staffId, now, sessionChannelId, 'session-message-42');
+
+  const message = {
+    id: 'session-message-42',
+    channelId: sessionChannelId,
+    embeds: [new EmbedBuilder().setTitle('Check-in Test').addFields({ name: 'Check-ins', value: '0', inline: true })],
+    edit: async ({ embeds }) => { message.embeds = embeds; },
+  };
+  const interaction = {
+    customId: 'gv:session_extra:42:action:0',
+    guildId: config.SERVER_ID,
+    user: { id: 'checkin-user' },
+    message,
+    deferReply: async () => {},
+    editReply: async (payload) => payload,
+  };
+
+  const first = await handleButton(interaction, { db });
+  assert.match(first.content, /You are checked in!.*1/);
+  assert.equal(db.prepare('SELECT checkin_count FROM sessions WHERE id = 42').get().checkin_count, 1);
+  assert.equal(message.embeds[0].data.fields.find((field) => field.name === 'Check-ins').value, '1');
+
+  const second = await handleButton(interaction, { db });
+  assert.match(second.content, /You are checked in!.*2/);
+  assert.equal(db.prepare('SELECT checkin_count FROM sessions WHERE id = 42').get().checkin_count, 2);
+  assert.equal(message.embeds[0].data.fields.find((field) => field.name === 'Check-ins').value, '2');
 });

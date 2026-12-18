@@ -24,33 +24,33 @@ async function handleEmergencyCommand(interaction, ctx) {
     } catch (error) {
       return interaction.reply({ content: `Command reset failed: ${error.message}`, ephemeral: true });
     }
-    if (action === 'reload-panels') {
-      const keys = ['staff', 'economy', 'economy_daily', 'economy_games', 'economy_game_result',
-        'ticket_citation', 'police_dashboard', 'shop', 'townjobs', 'vehicle', 'welcome', 'forms'];
-      let refreshed = 0;
-      let failed = 0;
-      for (const key of keys) {
-        try {
-          const result = await refreshExistingPanel(ctx.client, ctx.db, key);
-          if (result?.refreshed) refreshed += result.count ?? 1;
-          else if (result?.reason !== 'no-existing-panel') failed += 1;
-        } catch {
-          failed += 1;
-        }
+  }
+  if (action === 'reload-panels') {
+    const keys = ['staff', 'economy', 'economy_daily', 'economy_games', 'economy_game_result',
+      'ticket_citation', 'police_dashboard', 'shop', 'townjobs', 'vehicle', 'welcome', 'forms'];
+    let refreshed = 0;
+    let failed = 0;
+    for (const key of keys) {
+      try {
+        const result = await refreshExistingPanel(ctx.client, ctx.db, key);
+        if (result?.refreshed) refreshed += result.count ?? 1;
+        else if (result?.reason !== 'no-existing-panel') failed += 1;
+      } catch {
+        failed += 1;
       }
-      return interaction.reply({
-        content: `Panel reload complete: **${refreshed}** existing message(s) refreshed; **${failed}** failed.`,
-        ephemeral: true,
-      });
     }
-    if (action === 'reload-settings') {
-      const settingCount = ctx.db.prepare('SELECT COUNT(*) AS count FROM settings').get().count;
-      const quickCheck = ctx.db.pragma('quick_check')[0]?.quick_check ?? 'unknown';
-      return interaction.reply({
-        content: `Settings reloaded from SQLite: **${settingCount}** saved setting(s). Database check: **${quickCheck}**.`,
-        ephemeral: true,
-      });
-    }
+    return interaction.reply({
+      content: `Panel reload complete: **${refreshed}** existing message(s) refreshed; **${failed}** failed.`,
+      ephemeral: true,
+    });
+  }
+  if (action === 'reload-settings') {
+    const settingCount = ctx.db.prepare('SELECT COUNT(*) AS count FROM settings').get().count;
+    const quickCheck = ctx.db.pragma('quick_check')[0]?.quick_check ?? 'unknown';
+    return interaction.reply({
+      content: `Settings reloaded from SQLite: **${settingCount}** saved setting(s). Database check: **${quickCheck}**.`,
+      ephemeral: true,
+    });
   }
   if (action === 'restart') {
     if (!interaction.options.getBoolean('confirm')) {

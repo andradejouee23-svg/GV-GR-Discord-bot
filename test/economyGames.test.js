@@ -67,9 +67,15 @@ test('blackjack wager and session survive restart and settle exactly once', (t) 
 test('Connect Four board drops pieces and detects horizontal, vertical, and diagonal wins', (t) => {
   const board = Array.from({ length: 6 }, () => Array(7).fill(0));
   let next = board;
-  for (let row = 0; row < 4; row += 1) {
+  for (let row = 0; row < 3; row += 1) {
     const dropped = dropPiece(next, row, 1);
     assert.equal(dropped.ok, true);
+    next = dropped.board;
+  }
+  assert.equal(getWinner(next), null);
+
+  for (let row = 0; row < 1; row += 1) {
+    const dropped = dropPiece(next, 3, 1);
     next = dropped.board;
   }
   assert.equal(getWinner(next), 1);

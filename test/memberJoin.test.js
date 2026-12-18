@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { MessageFlags } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { setConfigValue } = require('../src/utils/discord');
@@ -30,8 +31,8 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
     ['SERVER_RULES_CHANNEL_ID', rulesId],
   ]) setConfigValue(db, key, value);
   db.prepare(`
-    INSERT INTO panel_editor_configs (panel_key, button_labels_json, updated_by, updated_at)
-    VALUES ('welcome', ?, 'manager-id', ?)
+    INSERT INTO panel_editor_configs (panel_key, button_labels_json, header_image_url, header_image_position, updated_by, updated_at)
+    VALUES ('welcome', ?, 'https://example.com/welcome.png', 'bottom', 'manager-id', ?)
   `).run(JSON.stringify([
     { label: 'Start Here', emoji: '🚀' },
     { label: 'Community Rules', emoji: '🛡️' },
@@ -70,7 +71,10 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
   assert.equal(embed.thumbnail.url, avatarUrl);
   assert.notEqual(embed.thumbnail.url, guild.iconURL());
 
-  const customizedButtons = (await welcomeNewMember(member, db, client)).components[0].components;
+  const customized = await welcomeNewMember(member, db, client);
+  const customizedButtons = customized.components[0].components
+    .flatMap((component) => component.components ?? [])
+    .filter((button) => button.data?.style === 5);
   assert.deepEqual(customizedButtons.map((button) => button.data.label), ['Start Here', 'Community Rules']);
   assert.deepEqual(customizedButtons.map((button) => button.data.emoji.name), ['🚀', '🛡️']);
   assert.deepEqual(customizedButtons.map((button) => button.data.url), [
@@ -79,9 +83,22 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
   ]);
 
   assert.equal(sent.length, 1);
+  assert.equal(customized.flags, MessageFlags.IsComponentsV2);
+  assert.deepEqual(customized.embeds, []);
   assert.deepEqual(sent[0].allowedMentions, { users: [member.id] });
-  assert.equal(sent[0].embeds[0].data.thumbnail.url, avatarUrl);
-  assert.deepEqual(sent[0].components[0].components.map((button) => button.data.label), ['Start Here', 'Community Rules']);
+  const welcomePanel = sent[0].components[0].toJSON();
+  assert.match(JSON.stringify(welcomePanel), new RegExp(avatarUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.ok(welcomePanel.components.some((component) => component.type === 14 && component.divider));
+  assert.ok(welcomePanel.components.findIndex((component) => component.type === 12)
+    > welcomePanel.components.findIndex((component) => component.type === 9));
+  assert.deepEqual(customizedButtons.map((button) => button.data.label), ['Start Here', 'Community Rules']);
+
+  db.prepare("UPDATE panel_editor_configs SET header_image_position = 'top' WHERE panel_key = 'welcome'").run();
+  await welcomeNewMember(member, db, client);
+  assert.equal(sent.length, 2);
+  const topImagePanel = sent[1].components[0].toJSON();
+  assert.equal(topImagePanel.components[0].type, 12);
+  assert.equal(topImagePanel.components[1].type, 9);
 });
 
 test('welcome delivery works with only the welcome channel configured', async (t) => {
@@ -112,6 +129,7 @@ test('welcome delivery works with only the welcome channel configured', async (t
   };
   const result = await welcomeNewMember(member, db, client);
   assert.ok(result);
-  assert.equal(result.components.length, 0);
+  assert.equal(result.flags, MessageFlags.IsComponentsV2);
+  assert.equal(result.components.length, 1);
   assert.equal(sent.length, 1);
 });

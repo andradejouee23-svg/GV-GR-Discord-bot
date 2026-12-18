@@ -2,8 +2,16 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  EmbedBuilder,
+  ContainerBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
   PermissionFlagsBits,
+  SectionBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
 } = require('discord.js');
 const config = require('../../config');
 const { getConfigValue, makeEmbed, validId } = require('../utils/discord');
@@ -74,12 +82,43 @@ async function welcomeNewMember(member, db, client) {
     server_id: member.guild.id,
   });
   const panel = getPanelEditorConfig(db, 'welcome');
+  const container = new ContainerBuilder().setAccentColor(customized.embed.data.color ?? config.EMBED_COLORS.active);
   if (panel.headerImageUrl && panel.headerImagePosition === 'top') {
-    await welcomeChannel.send({ embeds: [new EmbedBuilder().setImage(panel.headerImageUrl)], allowedMentions: { parse: [] } });
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(panel.headerImageUrl),
+    ));
   }
+  const welcomeSection = new SectionBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${customized.embed.data.title ?? 'WELCOME TO GV GR!'}`))
+    .setThumbnailAccessory(new ThumbnailBuilder()
+      .setURL(member.user.displayAvatarURL({ extension: 'png', size: 256 }))
+      .setDescription(`${member.user.username ?? 'New member'} profile picture`));
+  container.addSectionComponents(welcomeSection);
+  const bodyParts = [];
+  if (customized.embed.data.author?.name) bodyParts.push(`*${customized.embed.data.author.name}*`);
+  if (customized.embed.data.description) bodyParts.push(customized.embed.data.description);
+  for (const field of customized.embed.data.fields ?? []) bodyParts.push(`**${field.name}**\n${field.value}`);
+  const body = bodyParts.join('\n\n');
+  for (let offset = 0; offset < body.length; offset += 4000) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body.slice(offset, offset + 4000)));
+  }
+  if (customized.embed.data.footer?.text) {
+    container.addTextDisplayComponents(new TextDisplayBuilder()
+      .setContent(`-# ${customized.embed.data.footer.text}`));
+  }
+  if (panel.headerImageUrl && panel.headerImagePosition === 'bottom') {
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(panel.headerImageUrl),
+    ));
+  }
+  container.addSeparatorComponents(new SeparatorBuilder()
+    .setDivider(true)
+    .setSpacing(SeparatorSpacingSize.Small));
+  for (const row of customized.components) container.addActionRowComponents(row);
   return welcomeChannel.send({
-    embeds: [customized.embed],
-    components: customized.components,
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
     allowedMentions: { users: [member.id] },
   });
 }

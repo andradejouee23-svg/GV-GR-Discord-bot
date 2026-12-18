@@ -29,7 +29,7 @@ const {
   handleTownJobsManagementModal,
   handleTownJobsManagementSelect,
 } = require('./commands/townJobs');
-const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleShopPurchaseRoleSelect, handleTransferUserSelect, processConnectFourTimers, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
+const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleShopPurchaseRoleSelect, handleTransferUserSelect, processConnectFourTimers, processDailyStartupBonus, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
 const { handleGiveawayButton, handleGiveawayCommand, processGiveaways } = require('./commands/giveaways');
 const {
   handleTestingPanelAnswer,
@@ -182,6 +182,13 @@ if (requireSetup()) {
     console.log(`${config.BOT_NAME} connected as ${readyClient.user.tag} (${readyClient.user.id}).`);
     if (!readyClient.guilds.cache.has(config.SERVER_ID)) {
       console.warn(`The bot is not currently a member of configured server ${config.SERVER_ID}. Slash commands can still register while the bot user is absent.`);
+    } else {
+      try {
+        const result = await processDailyStartupBonus(readyClient, db, config.SERVER_ID);
+        console.log(`Daily startup bonuses: ${result.granted} granted, ${result.skipped} already granted or bot accounts, ${result.failed} failed.`);
+      } catch (error) {
+        console.error('Daily startup bonus processing failed:', error);
+      }
     }
     await runStaffTasks();
     staffTaskTimer = setInterval(runStaffTasks, 15 * 60 * 1000);
@@ -246,7 +253,9 @@ if (requireSetup()) {
         }
         const linkedFormResult = await handleLinkedFormButton(interaction, context);
         if (linkedFormResult !== null) return linkedFormResult;
-        if (interaction.customId.startsWith('gv:custom_panel:')) return handleCustomPanelButton(interaction, context);
+        if (interaction.customId.startsWith('gv:custom_panel:') || interaction.customId.startsWith('gv:support_ticket:')) {
+          return handleCustomPanelButton(interaction, context);
+        }
         if (interaction.customId.startsWith('gv:formreview:')) return handleFormReviewButton(interaction, context);
         if (interaction.customId.startsWith('gv:panel_editor:')) return handlePanelEditorButton(interaction, context);
         if (interaction.customId.startsWith('gv:clear-bots:')) return handleClearBotMessagesButton(interaction, context);
@@ -320,10 +329,13 @@ if (requireSetup()) {
       if (interaction.isChannelSelectMenu() && interaction.customId === 'mgmt:clear-bots:channel') {
         return handleClearBotMessagesSelect(interaction, context);
       }
-      if (interaction.isStringSelectMenu() && interaction.customId === 'gv:economy:games:select') {
+      if (interaction.isStringSelectMenu() && (
+        interaction.customId === 'gv:economy:games:select'
+        || interaction.customId.startsWith('gv:economy:c4_menu:')
+      )) {
         return handleEconomyGameSelect(interaction, context);
       }
-      if (interaction.isStringSelectMenu() && interaction.customId === 'gv:police:notify_select') {
+      if (interaction.isStringSelectMenu() && ['gv:police:notify_select', 'gv:police:revoke_select'].includes(interaction.customId)) {
         return require('./commands/tickets').handlePoliceSelect(interaction, context);
       }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:vehicle:')) {

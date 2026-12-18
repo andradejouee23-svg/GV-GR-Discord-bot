@@ -90,6 +90,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'ended', 'cancelled')),
       ends_at TEXT NOT NULL,
       winners_json TEXT NOT NULL DEFAULT '[]',
+      ended_message_updated_at TEXT,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -376,6 +377,20 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE INDEX IF NOT EXISTS ticket_events_ticket
       ON ticket_events(ticket_id, event_id DESC);
 
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      ticket_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      channel_id TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'closed')),
+      created_at TEXT NOT NULL,
+      closed_at TEXT,
+      closed_by TEXT
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS support_tickets_one_open_per_member
+      ON support_tickets(guild_id, user_id) WHERE status = 'open';
+
     CREATE TABLE IF NOT EXISTS economy_shop_items (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -415,6 +430,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       price INTEGER NOT NULL CHECK(price >= 0),
       total_cost INTEGER NOT NULL CHECK(total_cost >= 0),
       fulfillment_role_id TEXT,
+      fulfilled_at TEXT,
+      fulfilled_by TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -675,6 +692,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       image_alt_text TEXT NOT NULL DEFAULT '',
       button_position TEXT NOT NULL DEFAULT 'outside' CHECK(button_position IN ('inside', 'outside')),
       divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(divider_enabled IN (0, 1)),
+      image_divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(image_divider_enabled IN (0, 1)),
+      button_divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(button_divider_enabled IN (0, 1)),
       channel_id TEXT,
       message_id TEXT,
       created_by TEXT NOT NULL,
@@ -700,6 +719,13 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
 
     CREATE INDEX IF NOT EXISTS custom_panel_buttons_order
       ON custom_panel_buttons(panel_id, position);
+
+    CREATE TABLE IF NOT EXISTS custom_panel_checkins (
+      panel_id TEXT NOT NULL REFERENCES custom_panels(panel_id) ON DELETE CASCADE,
+      action_id TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0 CHECK(count >= 0),
+      PRIMARY KEY (panel_id, action_id)
+    );
 
     CREATE TABLE IF NOT EXISTS custom_panel_dropdowns (
       panel_id TEXT PRIMARY KEY REFERENCES custom_panels(panel_id) ON DELETE CASCADE,
@@ -826,14 +852,18 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE TABLE IF NOT EXISTS testing_panels (
       panel_id TEXT PRIMARY KEY,
       guild_id TEXT NOT NULL,
-      title TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL DEFAULT '',
       title_divider INTEGER NOT NULL DEFAULT 0 CHECK(title_divider IN (0, 1)),
       description_divider INTEGER NOT NULL DEFAULT 0 CHECK(description_divider IN (0, 1)),
+      title_image_url TEXT NOT NULL DEFAULT '',
+      description_image_url TEXT NOT NULL DEFAULT '',
       passing_score INTEGER NOT NULL DEFAULT 1,
       results_channel_id TEXT,
       pass_role_id TEXT,
       confirmation_message TEXT NOT NULL DEFAULT '',
+      pass_message TEXT NOT NULL DEFAULT '',
+      fail_message TEXT NOT NULL DEFAULT '',
       enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
       deleted_at TEXT,
       created_by TEXT NOT NULL,
@@ -845,8 +875,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       question_id TEXT PRIMARY KEY,
       panel_id TEXT NOT NULL REFERENCES testing_panels(panel_id) ON DELETE CASCADE,
       position INTEGER NOT NULL,
-      title TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
       divider_after_title INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_title IN (0, 1)),
       divider_after_description INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_description IN (0, 1)),
       answers_json TEXT NOT NULL DEFAULT '[]',
@@ -873,6 +904,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       question_index INTEGER NOT NULL DEFAULT 0,
       answers_json TEXT NOT NULL DEFAULT '[]',
       questions_json TEXT NOT NULL DEFAULT '[]',
+      is_preview INTEGER NOT NULL DEFAULT 0 CHECK(is_preview IN (0, 1)),
       expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
@@ -1004,12 +1036,30 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       ON staff_audit_logs(target_id, created_at);
   `);
 
+  const testingPanelColumns = new Set(db.pragma('table_info(testing_panels)').map((column) => column.name));
+  for (const column of ['title_image_url', 'description_image_url', 'pass_message', 'fail_message']) {
+    if (!testingPanelColumns.has(column)) {
+      db.exec(`ALTER TABLE testing_panels ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+    }
+  }
+  const testingQuestionColumns = new Set(db.pragma('table_info(testing_panel_questions)').map((column) => column.name));
+  if (!testingQuestionColumns.has('image_url')) {
+    db.exec("ALTER TABLE testing_panel_questions ADD COLUMN image_url TEXT NOT NULL DEFAULT ''");
+  }
+  const testingDraftColumns = new Set(db.pragma('table_info(testing_panel_drafts)').map((column) => column.name));
+  if (!testingDraftColumns.has('is_preview')) {
+    db.exec('ALTER TABLE testing_panel_drafts ADD COLUMN is_preview INTEGER NOT NULL DEFAULT 0 CHECK(is_preview IN (0, 1))');
+  }
+
   const sessionColumns = new Set(db.pragma('table_info(sessions)').map((column) => column.name));
   if (!sessionColumns.has('reward_amount')) {
     db.exec('ALTER TABLE sessions ADD COLUMN reward_amount INTEGER NOT NULL DEFAULT 0');
   }
   if (!sessionColumns.has('display_player_count')) {
     db.exec('ALTER TABLE sessions ADD COLUMN display_player_count INTEGER');
+  }
+  if (!sessionColumns.has('checkin_count')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN checkin_count INTEGER NOT NULL DEFAULT 0 CHECK(checkin_count >= 0)');
   }
 
   const accountColumns = new Set(db.pragma('table_info(economy_accounts)').map((column) => column.name));
@@ -1067,6 +1117,24 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!purchaseColumns.has('fulfillment_role_id')) {
     db.exec('ALTER TABLE economy_purchase_history ADD COLUMN fulfillment_role_id TEXT');
   }
+  if (!purchaseColumns.has('fulfilled_at')) {
+    db.exec('ALTER TABLE economy_purchase_history ADD COLUMN fulfilled_at TEXT');
+  }
+  if (!purchaseColumns.has('fulfilled_by')) {
+    db.exec('ALTER TABLE economy_purchase_history ADD COLUMN fulfilled_by TEXT');
+  }
+  const giveawayColumns = new Set(db.pragma('table_info(giveaways)').map((column) => column.name));
+  if (!giveawayColumns.has('ended_message_updated_at')) {
+    db.exec('ALTER TABLE giveaways ADD COLUMN ended_message_updated_at TEXT');
+  }
+  const customPanelColumns = new Set(db.pragma('table_info(custom_panels)').map((column) => column.name));
+  if (!customPanelColumns.has('image_divider_enabled')) {
+    db.exec('ALTER TABLE custom_panels ADD COLUMN image_divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(image_divider_enabled IN (0, 1))');
+  }
+  if (!customPanelColumns.has('button_divider_enabled')) {
+    db.exec('ALTER TABLE custom_panels ADD COLUMN button_divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(button_divider_enabled IN (0, 1))');
+    db.exec('UPDATE custom_panels SET button_divider_enabled = divider_enabled');
+  }
 
   const applicationColumns = new Set(db.pragma('table_info(temporary_admin_applications)').map((column) => column.name));
   const applicationMigrations = [
@@ -1091,7 +1159,6 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!panelEditorColumns.has('header_image_alt_text')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_alt_text TEXT NOT NULL DEFAULT ''");
   if (!panelEditorColumns.has('header_image_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_position TEXT NOT NULL DEFAULT 'top'");
   if (!panelEditorColumns.has('button_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN button_position TEXT NOT NULL DEFAULT 'auto'");
-  const customPanelColumns = new Set(db.pragma('table_info(custom_panels)').map((column) => column.name));
   if (!customPanelColumns.has('button_position')) {
     db.exec("ALTER TABLE custom_panels ADD COLUMN button_position TEXT NOT NULL DEFAULT 'outside' CHECK(button_position IN ('inside', 'outside'))");
   }
@@ -1202,15 +1269,15 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const defaultShopItems = [
     {
       id: '00000000-0000-4000-8000-000000000001',
-      name: 'Town Job Upgrade Request',
-      description: 'Request management review for a higher-paying configured Town Job. Purchase does not grant a role or guarantee a raise; staff approval is required.',
+      name: 'Town Job Pay Review',
+      description: 'Request one staff review of the pay for your active Town Job. Staff will share a decision; purchase does not guarantee a raise, salary change, or role.',
       price: 500,
       category: 'Town Jobs',
     },
     {
       id: '00000000-0000-4000-8000-000000000002',
-      name: 'Vehicle Restriction Exception Review',
-      description: 'Request management review for an exception to a configured vehicle restriction. Purchase does not guarantee approval.',
+      name: 'Vehicle Restriction Appeal',
+      description: 'Request one staff review of an exception to a configured vehicle restriction. Staff will share a decision; purchase does not bypass a blacklist or guarantee approval.',
       price: 750,
       category: 'Vehicle Services',
     },
@@ -1229,11 +1296,24 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       SET name = ?, description = CASE WHEN description = ? THEN ? ELSE description END
       WHERE id = ? AND name = ?
     `).run(
-      'Vehicle Restriction Exception Review',
+      'Town Job Pay Review',
+      'Request management review for a higher-paying configured Town Job. Purchase does not grant a role or guarantee a raise; staff approval is required.',
+      'Request one staff review of the pay for your active Town Job. Staff will share a decision; purchase does not guarantee a raise, salary change, or role.',
+      '00000000-0000-4000-8000-000000000001',
+      'Town Job Upgrade Request',
+    );
+    db.prepare(`
+      UPDATE economy_shop_items
+      SET name = ?, description = CASE WHEN description IN (?, ?) THEN ? ELSE description END
+      WHERE id = ? AND name IN (?, ?)
+    `).run(
+      'Vehicle Restriction Appeal',
       'Request management review for an exception related to a blacklisted vehicle. This purchase does not bypass blacklist status; approval is required.',
       'Request management review for an exception to a configured vehicle restriction. Purchase does not guarantee approval.',
+      'Request one staff review of an exception to a configured vehicle restriction. Staff will share a decision; purchase does not bypass a blacklist or guarantee approval.',
       '00000000-0000-4000-8000-000000000002',
       'Blacklisted Vehicle Exception Review',
+      'Vehicle Restriction Exception Review',
     );
   })();
 

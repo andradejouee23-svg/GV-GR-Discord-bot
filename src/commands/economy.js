@@ -228,6 +228,73 @@ function claimDailyReward(db, userId, settings = getEconomySettings(db), now = n
   })();
 }
 
+function grantDailyStartupBonus(db, userId, guildId, now = new Date()) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  if (!Number.isFinite(nowDate.getTime())) throw new Error('Startup bonus time is invalid.');
+  const nowIso = nowDate.toISOString();
+  const utcDate = nowIso.slice(0, 10);
+  const idempotencyKey = `startup_bonus:${guildId}:${utcDate}:${userId}`;
+  return db.transaction(() => {
+    if (db.prepare('SELECT 1 FROM economy_transactions WHERE idempotency_key = ?').get(idempotencyKey)) {
+      return { granted: false, reason: 'already-granted' };
+    }
+    const account = ensureEconomyAccount(db, userId, nowIso);
+    const walletAfter = account.wallet_balance + 1000;
+    const lifetimeAfter = account.lifetime_earnings + 1000;
+    if (!Number.isSafeInteger(walletAfter) || !Number.isSafeInteger(lifetimeAfter)) {
+      throw new Error(`Startup bonus would exceed the safe account limit for ${userId}.`);
+    }
+    db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+      .run(walletAfter, lifetimeAfter, userId);
+    recordEconomyTransaction(db, {
+      userId,
+      type: 'startup_bonus',
+      amount: 1000,
+      walletAfter,
+      bankAfter: account.bank_balance,
+      description: 'Daily startup bonus',
+      metadata: { guildId, utcDate },
+      idempotencyKey,
+      now: nowIso,
+    });
+    return { granted: true, walletAfter };
+  })();
+}
+
+async function processDailyStartupBonus(client, db, guildId, now = new Date()) {
+  let guild;
+  try {
+    guild = await client.guilds.fetch(guildId);
+  } catch (error) {
+    console.error(`Could not fetch guild ${guildId} for daily startup bonuses:`, error);
+    throw error;
+  }
+  let members;
+  try {
+    members = await guild.members.fetch();
+  } catch (error) {
+    console.error(`Could not fetch all members of guild ${guildId} for daily startup bonuses:`, error);
+    throw error;
+  }
+  let granted = 0;
+  let skipped = 0;
+  let failed = 0;
+  for (const member of members.values()) {
+    if (member.user?.bot) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      if (grantDailyStartupBonus(db, member.id, guildId, now).granted) granted += 1;
+      else skipped += 1;
+    } catch (error) {
+      failed += 1;
+      console.error(`Could not grant daily startup bonus to ${member.id}:`, error);
+    }
+  }
+  return { granted, skipped, failed };
+}
+
 function depositToBank(db, userId, amount, description = 'Bank deposit', now = new Date().toISOString()) {
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Deposit amount must be a positive whole number.');
   return db.transaction(() => {
@@ -512,24 +579,84 @@ async function postShopPurchaseLog(interaction, ctx, purchaseId) {
   if (!purchase) throw new Error('The completed purchase record could not be found.');
   const channel = await interaction.client.channels.fetch(settings.purchaseLogChannelId);
   if (!channel?.isTextBased() || !channel.send) return { posted: false, reason: 'unavailable' };
-  const buyer = interaction.user;
-  const avatar = buyer.displayAvatarURL?.({ size: 256 });
-  const embed = makeEmbed(config.EMBED_COLORS.management, '🛍️ Shop Purchase',
-    `**Buyer:** <@${purchase.user_id}>\n**Username:** ${buyer.username}\n**User ID:** \`${purchase.user_id}\`\n\n**Item:** ${purchase.item_name}\n**Quantity:** ${purchase.quantity}\n**Unit price:** ${formatCurrency(purchase.price, settings.currencyName)}\n**Total:** ${formatCurrency(purchase.total_cost, settings.currencyName)}\n**Fulfillment role:** ${validId(purchase.fulfillment_role_id) ? `<@&${purchase.fulfillment_role_id}>` : 'Not configured'}\n**Purchased:** <t:${Math.floor(new Date(purchase.created_at).getTime() / 1000)}:F>`);
-  if (avatar) embed.setThumbnail(avatar);
   const message = await channel.send({
-    embeds: [embed],
-    components: [new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`gv:economy:purchase:contact:${purchase.id}`).setLabel('DM Buyer').setStyle(ButtonStyle.Primary),
-      new ButtonBuilder().setCustomId(`gv:economy:purchase:money:${purchase.id}`).setLabel('Grant Wallet Funds').setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId(`gv:economy:purchase:role:${purchase.id}`).setLabel('Grant Role').setStyle(ButtonStyle.Secondary),
-    )],
+    embeds: [shopPurchaseLogEmbed(purchase, settings.currencyName, interaction.user)],
+    components: shopPurchaseLogComponents(purchase),
     allowedMentions: {
       users: [purchase.user_id],
       roles: validId(purchase.fulfillment_role_id) ? [purchase.fulfillment_role_id] : [],
     },
   });
   return { posted: true, channelId: channel.id, messageId: message.id };
+}
+
+function shopPurchaseLogEmbed(purchase, currencyName, buyer = null) {
+  const fulfilled = Boolean(purchase.fulfilled_at);
+  const description = [
+    `**Buyer:** <@${purchase.user_id}>${buyer?.username ? ` • ${buyer.username}` : ''} (\`${purchase.user_id}\`)`,
+    `**Item:** ${purchase.item_name}`,
+    `**Quantity:** ${purchase.quantity}`,
+    `**Unit price:** ${formatCurrency(purchase.price, currencyName)}`,
+    `**Total:** ${formatCurrency(purchase.total_cost, currencyName)}`,
+    `**Fulfillment role:** ${validId(purchase.fulfillment_role_id) ? `<@&${purchase.fulfillment_role_id}>` : 'Not configured'}`,
+    `**Purchased:** <t:${Math.floor(new Date(purchase.created_at).getTime() / 1000)}:F>`,
+    fulfilled
+      ? `**Status:** Fulfilled by <@${purchase.fulfilled_by}> • <t:${Math.floor(Date.parse(purchase.fulfilled_at) / 1000)}:F>`
+      : '**Status:** Pending fulfillment',
+  ].join('\n');
+  const embed = makeEmbed(
+    fulfilled ? config.EMBED_COLORS.active : config.EMBED_COLORS.management,
+    fulfilled ? '✅ Shop Order Fulfilled' : '🛍️ Shop Purchase',
+    description,
+  );
+  const avatar = buyer?.displayAvatarURL?.({ size: 256 });
+  if (avatar) embed.setThumbnail(avatar);
+  return embed;
+}
+
+function shopPurchaseLogComponents(purchase) {
+  const fulfilled = Boolean(purchase.fulfilled_at);
+  return [new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`gv:economy:purchase:contact:${purchase.id}`).setLabel('DM Buyer').setStyle(ButtonStyle.Primary).setDisabled(fulfilled),
+    new ButtonBuilder().setCustomId(`gv:economy:purchase:money:${purchase.id}`).setLabel('Grant Wallet Funds').setStyle(ButtonStyle.Success).setDisabled(fulfilled),
+    new ButtonBuilder().setCustomId(`gv:economy:purchase:role:${purchase.id}`).setLabel('Grant Role').setStyle(ButtonStyle.Secondary).setDisabled(fulfilled),
+    new ButtonBuilder().setCustomId(`gv:economy:purchase:fulfill:${purchase.id}`)
+      .setLabel(fulfilled ? 'Fulfilled' : 'Mark Fulfilled')
+      .setEmoji('✅')
+      .setStyle(fulfilled ? ButtonStyle.Secondary : ButtonStyle.Success)
+      .setDisabled(fulfilled),
+  )];
+}
+
+function markShopPurchaseFulfilled(db, purchaseId, actorId, now = new Date().toISOString()) {
+  return db.transaction(() => {
+    const purchase = db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(purchaseId);
+    if (!purchase) return { fulfilled: false, reason: 'missing' };
+    if (purchase.fulfilled_at) return { fulfilled: false, reason: 'already-fulfilled', purchase };
+    const updated = db.prepare(`
+      UPDATE economy_purchase_history SET fulfilled_at = ?, fulfilled_by = ?
+      WHERE id = ? AND fulfilled_at IS NULL
+    `).run(now, actorId, purchaseId);
+    if (!updated.changes) {
+      return {
+        fulfilled: false,
+        reason: 'already-fulfilled',
+        purchase: db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(purchaseId),
+      };
+    }
+    recordEconomyAudit(db, {
+      actorId,
+      targetId: purchase.user_id,
+      action: 'purchase_fulfilled',
+      reason: `Fulfilled shop purchase ${purchase.id}`,
+      details: { purchaseId, itemName: purchase.item_name },
+      now,
+    });
+    return {
+      fulfilled: true,
+      purchase: db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(purchaseId),
+    };
+  })();
 }
 
 function purchaseActionModal(action, purchase) {
@@ -560,12 +687,40 @@ function purchaseActionModal(action, purchase) {
 }
 
 async function handleShopPurchaseActionButton(interaction, ctx, customId) {
-  const match = customId.match(/^gv:economy:purchase:(contact|money|role):([a-f0-9-]{36})$/);
+  const match = customId.match(/^gv:economy:purchase:(contact|money|role|fulfill):([a-f0-9-]{36})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const [, action, purchaseId] = match;
   const purchase = ctx.db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(purchaseId);
   if (!purchase) return interaction.reply({ content: 'That shop purchase record is no longer available.', ephemeral: true });
+  if (purchase.fulfilled_at && action !== 'fulfill') {
+    return interaction.reply({ content: 'This shop order has already been marked fulfilled.', ephemeral: true });
+  }
+  if (action === 'fulfill') {
+    const result = markShopPurchaseFulfilled(ctx.db, purchaseId, interaction.user.id);
+    if (!result.fulfilled) {
+      const message = result.reason === 'already-fulfilled'
+        ? 'This shop order has already been marked fulfilled.'
+        : 'That shop purchase record is no longer available.';
+      return interaction.reply({ content: message, ephemeral: true });
+    }
+    try {
+      const embed = shopPurchaseLogEmbed(result.purchase, getEconomySettings(ctx.db).currencyName);
+      const thumbnail = interaction.message.embeds?.[0]?.thumbnail?.url;
+      if (thumbnail) embed.setThumbnail(thumbnail);
+      await interaction.message.edit({
+        embeds: [embed],
+        components: shopPurchaseLogComponents(result.purchase),
+      });
+    } catch (error) {
+      console.error(`Could not refresh fulfilled shop purchase ${purchaseId}:`, error.message);
+      return interaction.reply({
+        content: 'The order was marked fulfilled and recorded, but I could not update the purchase panel.',
+        ephemeral: true,
+      });
+    }
+    return interaction.reply({ content: 'Shop order marked fulfilled and saved to the staff audit log.', ephemeral: true });
+  }
   if (action === 'contact' || action === 'money') return interaction.showModal(purchaseActionModal(action, purchase));
   return interaction.reply({
     content: `Choose the server role to grant to <@${purchase.user_id}> for **${purchase.item_name}**.`,
@@ -584,6 +739,7 @@ async function handleShopPurchaseRoleSelect(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   const purchase = ctx.db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(match[1]);
   if (!purchase) return interaction.reply({ content: 'That shop purchase record is no longer available.', ephemeral: true });
+  if (purchase.fulfilled_at) return interaction.reply({ content: 'This shop order has already been marked fulfilled.', ephemeral: true });
   const roleId = interaction.roles?.first()?.id ?? interaction.values?.[0];
   if (!roleId || !interaction.guild) return interaction.reply({ content: 'Select a role in this server.', ephemeral: true });
   let role;
@@ -1118,7 +1274,9 @@ function economyStatusPanel(title, description, color) {
 }
 
 function economyPanelPayload(settings, db) {
-  const customized = applyPanelCustomization(db, 'economy', economyPanelEmbed(settings), economyPanelComponents());
+  const customized = applyPanelCustomization(db, 'economy', economyPanelEmbed(settings), economyPanelComponents(), {
+    currency: settings.currencyName,
+  });
   return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
     includeImage: true,
     imagePosition: getPanelEditorConfig(db, 'economy').headerImagePosition,
@@ -1126,7 +1284,9 @@ function economyPanelPayload(settings, db) {
 }
 
 function economyDailyPanelPayload(settings, db) {
-  const customized = applyPanelCustomization(db, 'economy_daily', economyDailyPanelEmbed(settings), economyDailyPanelComponents());
+  const customized = applyPanelCustomization(db, 'economy_daily', economyDailyPanelEmbed(settings), economyDailyPanelComponents(), {
+    currency: settings.currencyName,
+  });
   return economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
     includeImage: true,
     imagePosition: getPanelEditorConfig(db, 'economy_daily').headerImagePosition,
@@ -1753,9 +1913,6 @@ async function handleEconomyGameSelect(interaction, ctx) {
       return interaction.reply({ content: 'Only match players can use match options.', ephemeral: true });
     }
     const action = interaction.values[0];
-    if (action === 'addfunds') {
-      return interaction.showModal(connectFourAddFundsModal(match.match_id));
-    }
     if (action === 'info') {
       return interaction.reply({
         content: `**Connect Four Match \`${match.match_id.slice(0, 8)}\`**\nHost: <@${match.host_id}>\nOpponent: ${match.opponent_id ? `<@${match.opponent_id}>` : 'Waiting'}\nEntry: ${formatCurrency(match.entry_fee, getEconomySettings(ctx.db).currencyName)}\nPrize pool: ${formatCurrency(match.prize_pool, getEconomySettings(ctx.db).currencyName)}\nTimer: ${connectFourTimerText(match)}\nMoves: ${match.move_count}\nStatus: ${match.status}`,
@@ -1789,6 +1946,7 @@ async function handleEconomyGameSelect(interaction, ctx) {
         return interaction.reply({ content: 'I could not send the turn notification.', ephemeral: true });
       }
     }
+    return interaction.reply({ content: 'That match option is no longer available.', ephemeral: true });
   }
   if (interaction.customId !== 'gv:economy:games:select') return null;
   const gameType = interaction.values[0];
@@ -1825,7 +1983,9 @@ function shopPagePayload(db, page = 0) {
       new ButtonBuilder().setCustomId(`gv:economy:shop:page:${safePage + 1}`).setLabel('Next').setStyle(ButtonStyle.Secondary).setDisabled(safePage >= pageCount - 1),
     ));
   }
-  const customized = applyPanelCustomization(db, 'shop', makeEmbed(settings.shopColor, '🛍️ GV GR Shop', description), rows);
+  const customized = applyPanelCustomization(db, 'shop', makeEmbed(settings.shopColor, '🛍️ GV GR Shop', description), rows, {
+    currency: settings.currencyName,
+  });
   const panelConfig = getPanelEditorConfig(db, 'shop');
   const payload = economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.shopColor, {
     includeImage: true,
@@ -1939,7 +2099,10 @@ function connectFourSetupModal(currencyName = 'Dollars') {
 
 function connectFourBoardText(board) {
   const pieces = { 0: '⚪', 1: '🟡', 2: '🔴' };
-  return board.map((row) => row.map((piece) => pieces[piece]).join(' ')).join('\n');
+  return [
+    '`  1   2   3   4   5   6   7  `',
+    board.map((row) => row.map((piece) => pieces[piece]).join(' ')).join('\n'),
+  ].join('\n');
 }
 
 function connectFourTimerText(match) {
@@ -1983,12 +2146,11 @@ function connectFourChallengePayload(db, match) {
 function connectFourActiveComponents(match) {
   const columns = Array.from({ length: COLUMNS }, (_, column) => new ButtonBuilder()
     .setCustomId(`gv:economy:c4_move:${match.match_id}:${column}`)
-    .setLabel(String(column + 1))
-    .setEmoji(['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣'][column])
+    .setLabel(`Column ${column + 1}`)
     .setStyle(ButtonStyle.Secondary));
   return [
-    new ActionRowBuilder().addComponents(columns.slice(0, 5)),
-    new ActionRowBuilder().addComponents(columns.slice(5)),
+    new ActionRowBuilder().addComponents(columns.slice(0, 4)),
+    new ActionRowBuilder().addComponents(columns.slice(4)),
     new ActionRowBuilder().addComponents(
       new StringSelectMenuBuilder()
         .setCustomId(`gv:economy:c4_menu:${match.match_id}`)
@@ -3248,6 +3410,7 @@ async function handleEconomyModal(interaction, ctx) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const purchase = ctx.db.prepare('SELECT * FROM economy_purchase_history WHERE id = ?').get(purchaseModal[2]);
     if (!purchase) return interaction.reply({ content: 'That shop purchase record is no longer available.', ephemeral: true });
+    if (purchase.fulfilled_at) return interaction.reply({ content: 'This shop order has already been marked fulfilled.', ephemeral: true });
     if (purchaseModal[1] === 'contact') {
       const message = interaction.fields.getTextInputValue('message').trim();
       if (!message) return interaction.reply({ content: 'Enter a message to send to the buyer.', ephemeral: true });
@@ -3711,6 +3874,8 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
 module.exports = {
   adjustPlayerBalance,
   claimDailyReward,
+  grantDailyStartupBonus,
+  processDailyStartupBonus,
   claimEconomyCashDrop,
   claimWorkReward,
   createTransferConfirmation,

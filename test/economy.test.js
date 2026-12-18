@@ -18,6 +18,8 @@ const {
   editShopItem,
   getEconomyLeaderboard,
   getEconomySettings,
+  grantDailyStartupBonus,
+  processDailyStartupBonus,
   economyPanelPayload,
   connectFourActivePayload,
   connectFourCompletedPayload,
@@ -65,7 +67,7 @@ test('economy panel editor customization renders its image and custom text and b
     INSERT INTO panel_editor_configs (
       panel_key, title, description, color_hex, header_image_url, header_image_position,
       button_labels_json, updated_by, updated_at
-    ) VALUES ('economy', 'Custom Economy', 'Custom panel instructions.', '#123456',
+    ) VALUES ('economy', 'Custom Economy', 'Custom panel for {{currency}}.', '#123456',
       'https://example.com/economy-banner.png', 'bottom', '[{"label":"My Custom Wallet"}]', 'manager', ?)
   `).run(new Date().toISOString());
 
@@ -73,7 +75,7 @@ test('economy panel editor customization renders its image and custom text and b
   const rendered = JSON.stringify(payload.components[0].toJSON());
   assert.match(rendered, /https:\/\/example\.com\/economy-banner\.png/);
   assert.match(rendered, /Custom Economy/);
-  assert.match(rendered, /Custom panel instructions/);
+  assert.match(rendered, /Custom panel for Dollars/);
   assert.match(rendered, /My Custom Wallet/);
 });
 
@@ -136,6 +138,43 @@ function savePanelTemplate(db, panelKey, title, description) {
       description = excluded.description, updated_by = excluded.updated_by, updated_at = excluded.updated_at
   `).run(panelKey, title, description, new Date().toISOString());
 }
+
+test('daily startup bonus grants $1,000 to each non-bot member once per UTC day', async (t) => {
+  const { db } = makeTempDatabase(t);
+  const guildId = 'startup-bonus-guild';
+  const members = new Map([
+    ['startup-member-1', { id: 'startup-member-1', user: { bot: false } }],
+    ['startup-member-2', { id: 'startup-member-2', user: { bot: false } }],
+    ['startup-bot', { id: 'startup-bot', user: { bot: true } }],
+  ]);
+  const client = {
+    guilds: {
+      fetch: async (id) => ({
+        id,
+        members: { fetch: async () => members },
+      }),
+    },
+  };
+  const now = new Date('2026-12-19T23:59:00.000Z');
+  const initialWallet = getWallet(db, 'startup-member-1', now.toISOString()).wallet_balance;
+  assert.deepEqual(await processDailyStartupBonus(client, db, guildId, now), {
+    granted: 2,
+    skipped: 1,
+    failed: 0,
+  });
+  assert.deepEqual(await processDailyStartupBonus(client, db, guildId, now), {
+    granted: 0,
+    skipped: 3,
+    failed: 0,
+  });
+  assert.equal(getWallet(db, 'startup-member-1').wallet_balance, initialWallet + 1000);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM economy_transactions WHERE type = ?').get('startup_bonus').count, 2);
+  assert.equal(db.prepare('SELECT user_id FROM economy_accounts WHERE user_id = ?').get('startup-bot'), undefined);
+  assert.deepEqual(grantDailyStartupBonus(db, 'startup-member-1', guildId, '2026-12-20T00:01:00.000Z'), {
+    granted: true,
+    walletAfter: initialWallet + 2000,
+  });
+});
 
 function panelActionRows(payload) {
   return payload.components.flatMap((component) => component.components ?? [])
@@ -267,10 +306,46 @@ test('new accounts begin with the default balance and support daily reward, bank
   assert.deepEqual(purchaseLogPayload.allowedMentions.users, ['starter-user']);
   assert.deepEqual(purchaseLogPayload.allowedMentions.roles, [fulfillmentRoleId]);
   const purchaseActions = purchaseLogPayload.components[0].components.map((component) => component.data.custom_id);
-  assert.equal(purchaseActions.length, 3);
+  assert.equal(purchaseActions.length, 4);
   assert.ok(purchaseActions.some((id) => id.startsWith('gv:economy:purchase:contact:')));
   assert.ok(purchaseActions.some((id) => id.startsWith('gv:economy:purchase:money:')));
   assert.ok(purchaseActions.some((id) => id.startsWith('gv:economy:purchase:role:')));
+  const management = createPanelEnvironment(store.db);
+  const fulfilledEdits = [];
+  const purchaseLogMessage = {
+    embeds: purchaseLogPayload.embeds,
+    edit: async (payload) => {
+      fulfilledEdits.push(payload);
+      purchaseLogMessage.embeds = payload.embeds;
+      return purchaseLogMessage;
+    },
+  };
+  let fulfilledReply;
+  await handleEconomyButton({
+    customId: `gv:economy:purchase:fulfill:${purchase.purchaseId}`,
+    guild: management.guild,
+    client: management.client,
+    user: { id: managerId },
+    message: purchaseLogMessage,
+    reply: async (payload) => { fulfilledReply = payload; return payload; },
+  }, { db: store.db });
+  assert.match(fulfilledReply.content, /marked fulfilled/i);
+  assert.equal(store.db.prepare('SELECT fulfilled_by FROM economy_purchase_history WHERE id = ?').get(purchase.purchaseId).fulfilled_by, managerId);
+  assert.equal(fulfilledEdits[0].embeds[0].data.color, config.EMBED_COLORS.active);
+  assert.match(fulfilledEdits[0].embeds[0].data.title, /Fulfilled/);
+  assert.match(fulfilledEdits[0].embeds[0].data.description, /Fulfilled by/);
+  assert.ok(fulfilledEdits[0].components[0].components[3].data.disabled);
+  let repeatedFulfillment;
+  await handleEconomyButton({
+    customId: `gv:economy:purchase:fulfill:${purchase.purchaseId}`,
+    guild: management.guild,
+    client: management.client,
+    user: { id: managerId },
+    message: purchaseLogMessage,
+    reply: async (payload) => { repeatedFulfillment = payload; return payload; },
+  }, { db: store.db });
+  assert.match(repeatedFulfillment.content, /already been marked fulfilled/i);
+  assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM staff_audit_logs WHERE action = 'economy_purchase_fulfilled'").get().count, 1);
   assert.equal(store.db.prepare('SELECT stock FROM economy_shop_items WHERE id = ?').get(itemId).stock, 2);
   assert.equal(store.db.prepare('SELECT quantity FROM economy_inventory WHERE user_id = ? AND item_id = ?').get('starter-user', itemId).quantity, 1);
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'shop_purchase'").get().count, 1);
@@ -287,17 +362,17 @@ test('default Town Job and vehicle exception review products are visible, purcha
   ];
   const items = store.db.prepare('SELECT * FROM economy_shop_items WHERE id IN (?, ?) ORDER BY id').all(...ids);
   assert.equal(items.length, 2);
-  assert.match(items[0].name, /Town Job Upgrade Request/);
-  assert.match(items[0].description, /staff approval is required/i);
-  assert.match(items[1].name, /Vehicle Restriction Exception Review/);
-  assert.match(items[1].description, /does not guarantee approval/i);
+  assert.equal(items[0].name, 'Town Job Pay Review');
+  assert.match(items[0].description, /one staff review/i);
+  assert.equal(items[1].name, 'Vehicle Restriction Appeal');
+  assert.match(items[1].description, /one staff review/i);
 
   const account = getWallet(store.db, 'catalog-player');
   store.db.prepare('UPDATE economy_accounts SET wallet_balance = 2000 WHERE user_id = ?').run(account.user_id);
   const env = createPanelEnvironment(store.db);
   const listing = await handleEconomyCommand(env.interaction('shop', {}, account.user_id), { db: store.db });
-  assert.match(panelText(listing), /Town Job Upgrade Request/);
-  assert.match(panelText(listing), /Vehicle Restriction Exception Review/);
+  assert.match(panelText(listing), /Town Job Pay Review/);
+  assert.match(panelText(listing), /Vehicle Restriction Appeal/);
   const buyId = panelButtons(listing)
     .find((button) => button.data.custom_id === `gv:economy:shop:buy:${ids[0]}`).data.custom_id;
   let purchasePrompt;
@@ -1387,6 +1462,31 @@ test('Connect Four has no Add Funds or Post Your Win controls or routes', async 
     reply: async (payload) => payload,
   }, { db: store.db });
   assert.match(removedRoute.content, /not available/i);
+});
+
+test('Connect Four match options handle player actions and active board labels columns', async (t) => {
+  const store = makeTempDatabase(t);
+  const hostId = 'connect-host';
+  const opponentId = 'connect-opponent';
+  const match = createChallenge(store.db, '1551269087492047058', hostId, 100, 60);
+  store.db.prepare("UPDATE connect_four_matches SET opponent_id = ?, status = 'active', turn_user_id = ?, board_json = ? WHERE match_id = ?")
+    .run(opponentId, hostId, JSON.stringify(Array.from({ length: 6 }, () => Array(7).fill(0))), match.match_id);
+  const active = store.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(match.match_id);
+
+  const payloadText = JSON.stringify(connectFourActivePayload(store.db, active));
+  assert.match(payloadText, /Column 1/);
+  assert.match(payloadText, /Column 7/);
+  assert.match(payloadText, /\u0060  1   2   3   4   5   6   7  \u0060/);
+
+  let replyPayload;
+  const result = await handleEconomyGameSelect({
+    customId: `gv:economy:c4_menu:${match.match_id}`,
+    values: ['info'],
+    user: { id: hostId },
+    reply: async (payload) => { replyPayload = payload; return payload; },
+  }, { db: store.db });
+  assert.equal(result, replyPayload);
+  assert.match(replyPayload.content, /Connect Four Match/);
 });
 
 test('Connect Four recovers stale publishing markers and successful moves acknowledge silently', async (t) => {

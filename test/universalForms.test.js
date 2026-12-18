@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { MessageFlags } = require('discord.js');
 const { createDatabase } = require('../src/database');
 const {
   answerPageModal,
@@ -20,6 +21,7 @@ const {
   handleUniversalFormsButton,
   handleUniversalFormsModal,
   handleUniversalFormsSelect,
+  openUniversalFormById,
   handleTestingAnswer,
   knownFormButtonOptions,
   linkFormToButton,
@@ -50,6 +52,32 @@ test('A/B/C/D choice parser preserves four custom buttons and settings', () => {
   assert.equal(result.question.options[0].buttonChoice, true);
   assert.equal(result.question.options[0].allowChange, true);
   assert.equal(result.question.options[0].allowMultiple, false);
+});
+
+test('A/B/C/D choices are placed inside their private Components V2 answer panel', async (t) => {
+  const db = openStore(t);
+  const formId = createUniversalForm(db, guildId, managerId, { name: 'Button Answers' });
+  addOrUpdateQuestion(db, formId, null, {
+    label: 'Choose an answer',
+    answerType: 'choice',
+    required: true,
+    options: 'settings:change=no,multiple=no\nA|Answer A||primary\nB|Answer B||secondary\nC|Answer C||success\nD|Answer D||danger',
+  });
+  setFormEnabled(db, formId, true);
+  let payload;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (value) => { payload = value; return value; },
+  }, { db }, formId);
+  assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+  assert.deepEqual(payload.embeds, []);
+  const panel = payload.components[0].toJSON();
+  assert.ok(panel.components.some((component) => component.type === 14));
+  const answers = panel.components.flatMap((component) => component.components ?? [])
+    .filter((button) => button.custom_id?.startsWith('gv:form:abcd:'));
+  assert.equal(answers.length, 4);
+  assert.deepEqual(answers.map((button) => button.label), ['Answer A', 'Answer B', 'Answer C', 'Answer D']);
 });
 
 test('Testing answer clicks advance and submit once', async (t) => {
@@ -114,13 +142,15 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
     guildId,
     guild,
     user: { id: managerId },
-    fields: { getTextInputValue: (key) => ({
-      passing: '2',
-      channel: channelId,
-      roles: reviewerRoleId,
-      'pass-role': reviewerRoleId,
-      confirmation: 'Testing complete.',
-    }[key] ?? '') },
+    fields: {
+      getTextInputValue: (key) => ({
+        passing: '2',
+        channel: channelId,
+        roles: reviewerRoleId,
+        'pass-role': reviewerRoleId,
+        confirmation: 'Testing complete.',
+      }[key] ?? ''),
+    },
     reply: async (payload) => payload,
   }, { db });
   for (const [title, description, answers, correct] of [
@@ -139,13 +169,15 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
       guildId,
       guild,
       user: { id: managerId },
-      fields: { getTextInputValue: (key) => ({
-        title,
-        description,
-        answers,
-        correct,
-        dividers: 'yes,yes',
-      }[key] ?? '') },
+      fields: {
+        getTextInputValue: (key) => ({
+          title,
+          description,
+          answers,
+        }[key] ?? ''),
+        getRadioGroup: (key) => key === 'correct' ? correct : null,
+        getCheckboxGroup: (key) => key === 'dividers' ? ['title', 'description'] : [],
+      },
       reply: async (payload) => payload,
     }, { db });
   }
@@ -534,6 +566,18 @@ test('Universal Form Builder opens create, question, and blank-settings modals f
     reply: async (payload) => payload,
   }, { db });
   assert.equal(typePicker.components[0].components[0].data.custom_id, 'mgmt:uf:workflow');
+  const workflowOptions = typePicker.components[0].components[0].toJSON().options.map((option) => option.value);
+  assert.ok(!workflowOptions.includes('ticket'));
+  let rejectedTicketWorkflow;
+  await handleUniversalFormsSelect({
+    customId: 'mgmt:uf:workflow',
+    values: ['ticket'],
+    guildId,
+    guild,
+    user: { id: managerId },
+    reply: async (payload) => { rejectedTicketWorkflow = payload; return payload; },
+  }, { db });
+  assert.match(rejectedTicketWorkflow.content, /Choose Regular Form, Review & Grant Role, or Auto-Graded Test/);
   const createModal = await handleUniversalFormsSelect({
     customId: 'mgmt:uf:workflow',
     values: ['role_grant'],

@@ -3,10 +3,14 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const Database = require('better-sqlite3');
 const { createDatabase } = require('../src/database');
 const { setConfigValue } = require('../src/utils/discord');
 const {
   addOrUpdateTestingQuestion,
+  configureTestingPanel,
+  configureTestingPanelPresentation,
+  configureTestingQuestionImage,
   createTestingPanel,
   handleTestingPanelAnswer,
   handleTestingPanelButton,
@@ -87,6 +91,24 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
       correctAnswer: correct,
     }).questionId);
   }
+  assert.deepEqual(configureTestingPanelPresentation(db, panelId, guildId, {
+    titleImageUrl: '',
+    descriptionImageUrl: '',
+    passMessage: 'Great job!',
+    failMessage: 'Please review and try again.',
+    titleDivider: true,
+    descriptionDivider: true,
+  }), { ok: true });
+  assert.deepEqual(configureTestingPanel(db, panelId, guildId, {
+    title: 'GV GR Knowledge Test',
+    description: 'Choose the correct answer.',
+    passingScore: 2,
+    resultsChannelId: channelId,
+    passRoleId: roleId,
+  }), { ok: true });
+  const savedDividers = db.prepare('SELECT title_divider, description_divider FROM testing_panels WHERE panel_id = ?').get(panelId);
+  assert.equal(savedDividers.title_divider, 1);
+  assert.equal(savedDividers.description_divider, 1);
   assert.deepEqual(setTestingPanelEnabled(db, panelId, guildId, true), { enabled: true });
   assert.equal(db.prepare('SELECT enabled FROM testing_panels WHERE panel_id = ?').get(panelId).enabled, 1);
   assert.equal(linkTestingPanel(db, guildId, 'gv:vehicle:register', panelId, managerId).componentId, 'gv:vehicle:register');
@@ -116,21 +138,33 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   assert.match(first.embeds[0].data.description, /Question 2 of 2/);
   const secondQuestionId = first.components[0].components[0].data.custom_id.split(':')[4];
   const sent = [];
+  const grantedRoles = [];
   const completed = await handleTestingPanelAnswer({
     customId: `gv:testing_panel:answer:${draftId}:${secondQuestionId}:0`,
     guildId,
     user: { id: memberId },
-    guild: managerGuild(),
+    guild: {
+      roles: { fetch: async (id) => ({ id }) },
+      members: {
+        fetch: async () => ({ roles: { add: async (role) => grantedRoles.push(role.id) } }),
+        me: {
+          permissions: { has: () => true },
+          roles: { highest: { comparePositionTo: () => 1 } },
+        },
+      },
+    },
     client: { channels: { fetch: async () => ({ isTextBased: () => true, send: async (payload) => { sent.push(payload); return { id: 'result-message' }; } }) } },
     update: async (payload) => payload,
     reply: async (payload) => payload,
   }, { db });
   assert.match(completed.content, /PASSED/);
+  assert.match(completed.content, /Great job!/);
   const submission = db.prepare('SELECT * FROM testing_panel_submissions WHERE panel_id = ?').get(panelId);
   assert.equal(submission.result_score, 2);
   assert.equal(submission.result_status, 'passed');
   assert.equal(sent.length, 1);
   assert.match(sent[0].embeds[0].data.description, /Score:/);
+  assert.deepEqual(grantedRoles, [roleId]);
 });
 
 test('Testing Panel management opens create, settings, and question modals', async (t) => {
@@ -161,7 +195,84 @@ test('Testing Panel management opens create, settings, and question modals', asy
     showModal: async (modal) => modal,
   }, { db });
   assert.equal(question.toJSON().custom_id, `mgmt:testing:modal:question:${panelId}:new`);
+  const questionInputs = question.toJSON().components;
+  const correctAnswers = questionInputs.find((component) => component.type === 18
+    && component.component.custom_id === 'correct');
+  assert.ok(correctAnswers);
+  assert.equal(correctAnswers.component.min_values, 1);
+  assert.equal(correctAnswers.component.max_values, 1);
+  assert.deepEqual(correctAnswers.component.options.map((option) => option.value), ['A', 'B', 'C', 'D']);
+
+  const presentation = await handleTestingPanelButton({
+    customId: `mgmt:testing:presentation:${panelId}`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  const presentationInputs = presentation.toJSON().components;
+  assert.ok(presentationInputs.some((component) => component.type === 18
+    && component.component.custom_id === 'dividers'));
+  assert.equal(presentationInputs.find((component) => component.type === 18).component.type, 22);
   assert.ok(testingPanelDetailsPayload(db, panelId).components.length);
+});
+
+test('Testing Panel supports optional titles, image URLs, and safe interactive previews', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [roleId]);
+  const panelId = createTestingPanel(db, guildId, managerId, {
+    title: '',
+    description: 'Identify this road sign.',
+    passingScore: 1,
+  });
+  const question = addOrUpdateTestingQuestion(db, panelId, null, {
+    title: '',
+    description: 'What does the pictured sign require?',
+    answers: [
+      { label: 'Stop', emoji: '', style: 'primary' },
+      { label: 'Yield', emoji: '', style: 'secondary' },
+      { label: 'No entry', emoji: '', style: 'success' },
+      { label: 'Speed limit', emoji: '', style: 'danger' },
+    ],
+    correctAnswer: 0,
+  });
+  assert.ok(question.questionId);
+  assert.deepEqual(configureTestingPanelPresentation(db, panelId, guildId, {
+    titleImageUrl: 'https://cdn.example.com/title.png',
+    descriptionImageUrl: 'https://cdn.example.com/sign.png',
+    passMessage: 'Passed!',
+    failMessage: 'Not passed.',
+    titleDivider: true,
+    descriptionDivider: false,
+  }), { ok: true });
+  assert.deepEqual(configureTestingQuestionImage(db, panelId, question.questionId, 'https://cdn.example.com/road-sign.png'), { ok: true });
+  assert.match(configureTestingQuestionImage(db, panelId, question.questionId, 'http://example.com/image.png').error, /HTTPS/i);
+  assert.equal(db.prepare('SELECT title FROM testing_panels WHERE panel_id = ?').get(panelId).title, '');
+  assert.equal(db.prepare('SELECT image_url FROM testing_panel_questions WHERE question_id = ?')
+    .get(question.questionId).image_url, 'https://cdn.example.com/road-sign.png');
+
+  const opened = await handleTestingPanelButton({
+    customId: `mgmt:testing:preview:${panelId}`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.equal(opened.ephemeral, true);
+  assert.deepEqual(opened.components[0].components.map((button) => button.data.label), ['A', 'B', 'C', 'D']);
+  assert.equal(opened.embeds[0].data.thumbnail.url, 'https://cdn.example.com/title.png');
+  assert.equal(opened.embeds[0].data.image.url, 'https://cdn.example.com/road-sign.png');
+  const [draftId, questionId] = opened.components[0].components[0].data.custom_id.split(':').slice(3, 5);
+  assert.equal(db.prepare('SELECT is_preview FROM testing_panel_drafts WHERE draft_id = ?').get(draftId).is_preview, 1);
+  const completed = await handleTestingPanelAnswer({
+    customId: `gv:testing_panel:answer:${draftId}:${questionId}:0`,
+    guildId,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  assert.match(completed.content, /Preview complete.*PASS/);
+  assert.match(completed.content, /No result was recorded/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM testing_panel_submissions WHERE panel_id = ?').get(panelId).count, 0);
 });
 
 test('Testing Panel enabled state survives database reopen', (t) => {
@@ -184,4 +295,50 @@ test('Testing Panel enabled state survives database reopen', (t) => {
   assert.deepEqual(setTestingPanelEnabled(store.db, panelId, guildId, true), { enabled: true });
   const reopened = store.reopen();
   assert.equal(reopened.prepare('SELECT enabled FROM testing_panels WHERE panel_id = ?').get(panelId).enabled, 1);
+});
+
+test('Testing Panel schema upgrades existing test tables without losing records', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-testing-panel-migration-'));
+  const filename = path.join(directory, 'testing-panels.sqlite');
+  const legacyDb = new Database(filename);
+  legacyDb.exec(`
+    CREATE TABLE testing_panels (
+      panel_id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '', title_divider INTEGER NOT NULL DEFAULT 0,
+      description_divider INTEGER NOT NULL DEFAULT 0, passing_score INTEGER NOT NULL DEFAULT 1,
+      results_channel_id TEXT, pass_role_id TEXT, confirmation_message TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 0, deleted_at TEXT, created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE testing_panel_questions (
+      question_id TEXT PRIMARY KEY, panel_id TEXT NOT NULL, position INTEGER NOT NULL,
+      title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', divider_after_title INTEGER NOT NULL DEFAULT 0,
+      divider_after_description INTEGER NOT NULL DEFAULT 0, answers_json TEXT NOT NULL DEFAULT '[]',
+      correct_answer INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      UNIQUE(panel_id, position)
+    );
+    CREATE TABLE testing_panel_drafts (
+      draft_id TEXT PRIMARY KEY, panel_id TEXT NOT NULL, guild_id TEXT NOT NULL, user_id TEXT NOT NULL,
+      question_index INTEGER NOT NULL DEFAULT 0, answers_json TEXT NOT NULL DEFAULT '[]',
+      questions_json TEXT NOT NULL DEFAULT '[]', expires_at TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    INSERT INTO testing_panels (panel_id, guild_id, title, created_by, created_at, updated_at)
+    VALUES ('legacy-panel', '${guildId}', 'Legacy', '${managerId}', '2026-01-01', '2026-01-01');
+  `);
+  legacyDb.close();
+  const db = createDatabase(filename);
+  t.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const panelColumns = new Set(db.pragma('table_info(testing_panels)').map((column) => column.name));
+  const questionColumns = new Set(db.pragma('table_info(testing_panel_questions)').map((column) => column.name));
+  const draftColumns = new Set(db.pragma('table_info(testing_panel_drafts)').map((column) => column.name));
+  for (const column of ['title_image_url', 'description_image_url', 'pass_message', 'fail_message']) {
+    assert.ok(panelColumns.has(column), `expected migrated panel column ${column}`);
+  }
+  assert.ok(questionColumns.has('image_url'));
+  assert.ok(draftColumns.has('is_preview'));
+  assert.equal(db.prepare('SELECT title FROM testing_panels WHERE panel_id = ?').get('legacy-panel').title, 'Legacy');
 });

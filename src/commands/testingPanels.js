@@ -3,7 +3,9 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  CheckboxGroupBuilder,
   EmbedBuilder,
+  LabelBuilder,
   ModalBuilder,
   PermissionFlagsBits,
   StringSelectMenuBuilder,
@@ -18,6 +20,43 @@ const draftLifetimeMs = 30 * 60_000;
 
 function makeId() {
   return randomUUID().replaceAll('-', '');
+}
+
+function displayPanelTitle(panel) {
+  return panel.title.trim() || 'Untitled Testing Panel';
+}
+
+function displayQuestionTitle(question, index) {
+  return question.title.trim() || `Question ${index + 1}`;
+}
+
+function checkboxGroup(label, customId, options, selectedValues, minValues = 0, maxValues = options.length) {
+  return new LabelBuilder()
+    .setLabel(label)
+    .setCheckboxGroupComponent(new CheckboxGroupBuilder()
+      .setCustomId(customId)
+      .setOptions(options.map(([value, optionLabel]) => ({
+        value,
+        label: optionLabel,
+        default: selectedValues.includes(value),
+      })))
+      .setMinValues(minValues)
+      .setMaxValues(maxValues));
+}
+
+function imageUrl(value, label) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`${label} must be a valid HTTPS image URL.`);
+  }
+  if (raw.length > 500 || parsed.protocol !== 'https:' || !parsed.hostname) {
+    throw new Error(`${label} must be a valid HTTPS image URL no longer than 500 characters.`);
+  }
+  return raw;
 }
 
 function panelRows(db, guildId) {
@@ -36,7 +75,7 @@ function createTestingPanel(db, guildId, actorId, payload) {
   const title = String(payload.title ?? '').trim();
   const description = String(payload.description ?? '').trim();
   const passingScore = Number(payload.passingScore ?? 1);
-  if (!title || title.length > 256) throw new Error('Test titles must contain 1–256 characters.');
+  if (title.length > 256) throw new Error('Test titles cannot exceed 256 characters.');
   if (description.length > 1000) throw new Error('Test descriptions cannot exceed 1,000 characters.');
   if (!Number.isSafeInteger(passingScore) || passingScore < 1 || passingScore > 25) {
     throw new Error('Passing scores must be a whole number from 1 to 25.');
@@ -64,7 +103,7 @@ function configureTestingPanel(db, panelId, guildId, payload) {
   const passingScore = Number(payload.passingScore ?? 1);
   const channelId = String(payload.resultsChannelId ?? '').trim() || null;
   const roleId = String(payload.passRoleId ?? '').trim() || null;
-  if (!title || title.length > 256) return { error: 'Test titles must contain 1–256 characters.' };
+  if (title.length > 256) return { error: 'Test titles cannot exceed 256 characters.' };
   if (description.length > 1000) return { error: 'Test descriptions cannot exceed 1,000 characters.' };
   if (!Number.isSafeInteger(passingScore) || passingScore < 1 || passingScore > 25) {
     return { error: 'Passing scores must be a whole number from 1 to 25.' };
@@ -72,11 +111,35 @@ function configureTestingPanel(db, panelId, guildId, payload) {
   if (channelId && !validId(channelId)) return { error: 'Enter a valid results channel ID.' };
   if (roleId && !validId(roleId)) return { error: 'Enter a valid pass-role ID.' };
   const changed = db.prepare(`
-    UPDATE testing_panels SET title = ?, description = ?, title_divider = ?, description_divider = ?,
-      passing_score = ?, results_channel_id = ?, pass_role_id = ?, confirmation_message = ?, updated_at = ?
+    UPDATE testing_panels SET title = ?, description = ?, passing_score = ?, results_channel_id = ?,
+      pass_role_id = ?, confirmation_message = ?, updated_at = ?
     WHERE panel_id = ? AND guild_id = ? AND deleted_at IS NULL
-  `).run(title, description, Number(Boolean(payload.titleDivider)), Number(Boolean(payload.descriptionDivider)),
-    passingScore, channelId, roleId, String(payload.confirmationMessage ?? '').trim().slice(0, 1000),
+  `).run(title, description, passingScore, channelId, roleId,
+    String(payload.confirmationMessage ?? '').trim().slice(0, 1000),
+    new Date().toISOString(), panelId, guildId).changes;
+  return changed ? { ok: true } : { error: 'This Testing Panel no longer exists.' };
+}
+
+function configureTestingPanelPresentation(db, panelId, guildId, payload) {
+  let titleImageUrl;
+  let descriptionImageUrl;
+  try {
+    titleImageUrl = imageUrl(payload.titleImageUrl, 'Title image');
+    descriptionImageUrl = imageUrl(payload.descriptionImageUrl, 'Description image');
+  } catch (error) {
+    return { error: error.message };
+  }
+  const passMessage = String(payload.passMessage ?? '').trim();
+  const failMessage = String(payload.failMessage ?? '').trim();
+  if (passMessage.length > 1000 || failMessage.length > 1000) {
+    return { error: 'Pass and fail messages cannot exceed 1,000 characters.' };
+  }
+  const changed = db.prepare(`
+    UPDATE testing_panels SET title_image_url = ?, description_image_url = ?,
+      title_divider = ?, description_divider = ?, pass_message = ?, fail_message = ?, updated_at = ?
+    WHERE panel_id = ? AND guild_id = ? AND deleted_at IS NULL
+  `).run(titleImageUrl, descriptionImageUrl, Number(Boolean(payload.titleDivider)),
+    Number(Boolean(payload.descriptionDivider)), passMessage, failMessage,
     new Date().toISOString(), panelId, guildId).changes;
   return changed ? { ok: true } : { error: 'This Testing Panel no longer exists.' };
 }
@@ -88,7 +151,7 @@ function addOrUpdateTestingQuestion(db, panelId, questionId, payload) {
   const description = String(payload.description ?? '').trim();
   const answers = payload.answers;
   const correctAnswer = Number(payload.correctAnswer);
-  if (!title || title.length > 45) return { error: 'Question titles must contain 1–45 characters.' };
+  if (title.length > 45) return { error: 'Question titles cannot exceed 45 characters.' };
   if (description.length > 1000) return { error: 'Question descriptions cannot exceed 1,000 characters.' };
   if (!Array.isArray(answers) || answers.length !== 4
     || answers.some((answer) => !answer || typeof answer.label !== 'string'
@@ -120,6 +183,21 @@ function addOrUpdateTestingQuestion(db, panelId, questionId, payload) {
   `).run(id, panelId, count, title, description, Number(Boolean(payload.dividerAfterTitle)),
     Number(Boolean(payload.dividerAfterDescription)), JSON.stringify(answers), correctAnswer, now, now);
   return { questionId: id };
+}
+
+function configureTestingQuestionImage(db, panelId, questionId, imageValue) {
+  let url;
+  try {
+    url = imageUrl(imageValue, 'Question image');
+  } catch (error) {
+    return { error: error.message };
+  }
+  const changed = db.prepare(`
+    UPDATE testing_panel_questions SET image_url = ?, updated_at = ?
+    WHERE panel_id = ? AND question_id = ?
+      AND EXISTS (SELECT 1 FROM testing_panels WHERE panel_id = ? AND deleted_at IS NULL)
+  `).run(url, new Date().toISOString(), panelId, questionId, panelId).changes;
+  return changed ? { ok: true } : { error: 'This question no longer exists.' };
 }
 
 function deleteTestingQuestion(db, panelId, questionId) {
@@ -162,7 +240,7 @@ function setTestingPanelEnabled(db, panelId, guildId, enabled) {
 function testingPanelDashboardPayload(db, guildId) {
   const panels = panelRows(db, guildId);
   const description = panels.length
-    ? panels.map((panel) => `${panel.enabled ? '🟢' : '⚪'} **${panel.title}** • ID \`${panel.panel_id}\` • ${panel.question_count} questions`).join('\n')
+    ? panels.map((panel) => `${panel.enabled ? '🟢' : '⚪'} **${displayPanelTitle(panel)}** • ID \`${panel.panel_id}\` • ${panel.question_count} questions`).join('\n')
     : 'No Testing Panels yet. Create one to configure a dedicated A/B/C/D test.';
   const components = [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('mgmt:testing:create').setLabel('Create Testing Panel').setEmoji('🧪').setStyle(ButtonStyle.Success),
@@ -172,7 +250,7 @@ function testingPanelDashboardPayload(db, guildId) {
       .setCustomId('mgmt:testing:select')
       .setPlaceholder('Choose a Testing Panel')
       .addOptions(panels.slice(0, 25).map((panel) => ({
-        label: panel.title.slice(0, 100),
+        label: displayPanelTitle(panel).slice(0, 100),
         value: panel.panel_id,
         description: `${panel.enabled ? 'Enabled' : 'Disabled'} • ${panel.question_count} questions`.slice(0, 100),
       })))));
@@ -185,14 +263,15 @@ function testingPanelDetailsPayload(db, panelId, notice = '') {
   if (!panel) return null;
   const questions = questionRows(db, panelId);
   const links = db.prepare('SELECT component_id FROM testing_panel_button_links WHERE panel_id = ?').all(panelId);
-  const embed = makeEmbed(config.EMBED_COLORS.info, `🧪 ${panel.title}`,
-    `${notice ? `${notice}\n\n` : ''}${panel.description || 'No description set.'}\n\n**Panel ID:** \`${panel.panel_id}\`\n**Status:** ${panel.enabled ? 'Enabled' : 'Disabled'}\n**Passing score:** ${panel.passing_score}/${questions.length}\n**Results channel:** ${panel.results_channel_id ? `<#${panel.results_channel_id}>` : 'Not configured'}\n**Pass role:** ${panel.pass_role_id ? `<@&${panel.pass_role_id}>` : 'None'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ') : 'None'}\n\n${questions.length ? questions.map((question, index) => `${index + 1}. **${question.title}** • Correct ${String.fromCharCode(65 + question.correct_answer)}`).join('\n') : 'No questions yet.'}`);
+  const embed = makeEmbed(config.EMBED_COLORS.info, `🧪 ${displayPanelTitle(panel)}`,
+    `${notice ? `${notice}\n\n` : ''}${panel.description || 'No description set.'}\n\n**Panel ID:** \`${panel.panel_id}\`\n**Status:** ${panel.enabled ? 'Enabled' : 'Disabled'}\n**Passing score:** ${panel.passing_score}/${questions.length}\n**Results channel:** ${panel.results_channel_id ? `<#${panel.results_channel_id}>` : 'Not configured'}\n**Pass role:** ${panel.pass_role_id ? `<@&${panel.pass_role_id}>` : 'None'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ') : 'None'}\n\n${questions.length ? questions.map((question, index) => `${index + 1}. **${displayQuestionTitle(question, index)}** • Correct ${String.fromCharCode(65 + question.correct_answer)}`).join('\n') : 'No questions yet.'}`);
   const components = [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`mgmt:testing:add:${panelId}`).setLabel('Add Question').setEmoji('➕').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`mgmt:testing:settings:${panelId}`).setLabel('Test Settings').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(`mgmt:testing:dividers:${panelId}`).setLabel('Title Dividers').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`mgmt:testing:presentation:${panelId}`).setLabel('Presentation & Messages').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`mgmt:testing:link:${panelId}`).setLabel('Link Button').setStyle(ButtonStyle.Primary),
   ), new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`mgmt:testing:preview:${panelId}`).setLabel('Preview Test').setEmoji('👁️').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId(`mgmt:testing:${panel.enabled ? 'disable' : 'enable'}:${panelId}`).setLabel(panel.enabled ? 'Disable' : 'Enable').setStyle(panel.enabled ? ButtonStyle.Secondary : ButtonStyle.Success),
     new ButtonBuilder().setCustomId('mgmt:testing:dashboard').setLabel('All Testing Panels').setStyle(ButtonStyle.Secondary),
   )];
@@ -201,7 +280,7 @@ function testingPanelDetailsPayload(db, panelId, notice = '') {
       .setCustomId(`mgmt:testing:question:${panelId}`)
       .setPlaceholder('Select a question to edit or remove')
       .addOptions(questions.map((question, index) => ({
-        label: `${index + 1}. ${question.title}`.slice(0, 100),
+        label: `${index + 1}. ${displayQuestionTitle(question, index)}`.slice(0, 100),
         value: question.question_id,
       })))));
   }
@@ -211,10 +290,9 @@ function testingPanelDetailsPayload(db, panelId, notice = '') {
 function testingPanelCreateModal() {
   return new ModalBuilder().setCustomId('mgmt:testing:modal:create').setTitle('Create Testing Panel')
     .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Test title').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(256)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Test title (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Description').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title-divider').setLabel('Divider below title? yes/no').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(3).setValue('yes')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description-divider').setLabel('Divider below description? yes/no').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(3).setValue('yes')),
+      checkboxGroup('Show dividers', 'dividers', [['title', 'Below title'], ['description', 'Below description']], ['title', 'description']),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('passing').setLabel('Passing score').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(2).setValue('1')),
     );
 }
@@ -222,7 +300,7 @@ function testingPanelCreateModal() {
 function testingPanelSettingsModal(panel) {
   return new ModalBuilder().setCustomId(`mgmt:testing:modal:settings:${panel.panel_id}`).setTitle('Testing Panel Settings')
     .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Test title').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(256).setValue(panel.title)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Test title (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(panel.title)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Description').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000).setValue(panel.description)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('passing').setLabel('Passing score').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(2).setValue(String(panel.passing_score))),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('channel').setLabel('Results channel ID').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20).setValue(panel.results_channel_id ?? '')),
@@ -230,23 +308,23 @@ function testingPanelSettingsModal(panel) {
     );
 }
 
-function testingPanelDividersModal(panel) {
-  return new ModalBuilder().setCustomId(`mgmt:testing:modal:dividers:${panel.panel_id}`).setTitle('Testing Panel Dividers')
+function testingPanelPresentationModal(panel) {
+  return new ModalBuilder().setCustomId(`mgmt:testing:modal:presentation:${panel.panel_id}`).setTitle('Presentation & Messages')
     .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder()
-        .setCustomId('title-divider')
-        .setLabel('Divider below title? yes/no')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(true)
-        .setMaxLength(3)
-        .setValue(panel.title_divider ? 'yes' : 'no')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder()
-        .setCustomId('description-divider')
-        .setLabel('Divider below description? yes/no')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(true)
-        .setMaxLength(3)
-        .setValue(panel.description_divider ? 'yes' : 'no')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title-image')
+        .setLabel('Title image URL (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(500)
+        .setValue(panel.title_image_url ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description-image')
+        .setLabel('Description image URL (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(500)
+        .setValue(panel.description_image_url ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('pass-message')
+        .setLabel('Message shown when they pass (optional)').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000)
+        .setValue(panel.pass_message || panel.confirmation_message || '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('fail-message')
+        .setLabel('Message shown when they fail (optional)').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000)
+        .setValue(panel.fail_message ?? '')),
+      checkboxGroup('Show dividers', 'dividers', [['title', 'Below title'], ['description', 'Below description']],
+        [panel.title_divider ? 'title' : null, panel.description_divider ? 'description' : null].filter(Boolean)),
     );
 }
 
@@ -254,14 +332,26 @@ function testingQuestionModal(panelId, question = null) {
   const answers = question?.answers ?? [];
   return new ModalBuilder().setCustomId(`mgmt:testing:modal:question:${panelId}:${question?.question_id ?? 'new'}`).setTitle(question ? 'Edit Testing Question' : 'Add Testing Question')
     .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Question').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(45).setValue(question?.title ?? '')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Question title (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(45).setValue(question?.title ?? '')),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Description').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000).setValue(question?.description ?? '')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('answers').setLabel('A|label|emoji|style / B / C / D').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000)
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('answers').setLabel('A|option|emoji|style / B / C / D').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000)
         .setValue(['A', 'B', 'C', 'D'].map((letter, index) => `${letter}|${answers[index]?.label ?? ''}|${answers[index]?.emoji ?? ''}|${answers[index]?.style ?? ['primary', 'secondary', 'success', 'danger'][index]}`).join('\n'))),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('correct').setLabel('Correct answer (1–4)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(1).setValue(question ? String(question.correct_answer + 1) : '1')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('dividers').setLabel('Dividers below title and description? yes/no').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(30)
-        .setValue(`${question?.divider_after_title ? 'yes' : 'no'},${question?.divider_after_description ? 'yes' : 'no'}`)),
+      checkboxGroup('Choose the correct answer', 'correct', [['A', 'A'], ['B', 'B'], ['C', 'C'], ['D', 'D']],
+        [String.fromCharCode(65 + (question?.correct_answer ?? 0))], 1, 1),
+      checkboxGroup('Show dividers', 'dividers', [['title', 'Below question title'], ['description', 'Below description']],
+        [question?.divider_after_title ? 'title' : null, question?.divider_after_description ? 'description' : null].filter(Boolean)),
     );
+}
+
+function testingQuestionImageModal(panelId, question) {
+  return new ModalBuilder().setCustomId(`mgmt:testing:modal:image:${panelId}:${question.question_id}`).setTitle('Question Image')
+    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+      .setCustomId('image')
+      .setLabel('Question image URL (optional)')
+      .setStyle(TextInputStyle.Short)
+      .setRequired(false)
+      .setMaxLength(500)
+      .setValue(question.image_url ?? '')));
 }
 
 function testingPanelLinkPickerPayload(db, guildId, panelId) {
@@ -309,16 +399,25 @@ function linkTestingPanel(db, guildId, componentId, panelId, actorId) {
 function testingQuestionPayload(panel, questions, draft) {
   const question = questions[draft.question_index];
   if (!question) return null;
+  const divider = '━━━━━━━━━━━━━━━━━━━━━━━━━━';
   const parts = [];
-  if (question.divider_after_title) parts.push('━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  if (panel.title_divider) parts.push(divider);
+  if (panel.description) parts.push(panel.description);
+  if (panel.description_divider) parts.push(divider);
+  parts.push(`**Question ${draft.question_index + 1} of ${questions.length}**`);
+  parts.push(`## ${displayQuestionTitle(question, draft.question_index)}`);
+  if (question.divider_after_title) parts.push(divider);
   if (question.description) parts.push(question.description);
-  if (question.divider_after_description) parts.push('━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  const embed = makeEmbed(config.EMBED_COLORS.info, `🧪 ${panel.title}`,
-    `${panel.title_divider ? '━━━━━━━━━━━━━━━━━━━━━━━━━━\n' : ''}${panel.description}${panel.description_divider ? '\n━━━━━━━━━━━━━━━━━━━━━━━━━━' : ''}\n\n**Question ${draft.question_index + 1} of ${questions.length}**\n## ${question.title}\n${parts.join('\n')}`);
+  if (question.divider_after_description) parts.push(divider);
+  parts.push(question.answers.map((answer, index) => `**${String.fromCharCode(65 + index)}.** ${answer.label}`).join('\n'));
+  const embed = makeEmbed(config.EMBED_COLORS.info, `🧪 ${displayPanelTitle(panel)}`, parts.join('\n'));
+  if (panel.title_image_url) embed.setThumbnail(panel.title_image_url);
+  const questionImage = question.image_url || panel.description_image_url;
+  if (questionImage) embed.setImage(questionImage);
   const buttons = question.answers.map((answer, index) => {
     const button = new ButtonBuilder()
       .setCustomId(`gv:testing_panel:answer:${draft.draft_id}:${question.question_id}:${index}`)
-      .setLabel(answer.label)
+      .setLabel(String.fromCharCode(65 + index))
       .setStyle({ primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger }[answer.style] ?? ButtonStyle.Primary);
     if (answer.emoji) {
       try { button.setEmoji(answer.emoji); } catch {}
@@ -328,21 +427,26 @@ function testingQuestionPayload(panel, questions, draft) {
   return { embeds: [embed], components: [new ActionRowBuilder().addComponents(buttons)], ephemeral: true };
 }
 
-async function openTestingPanelById(interaction, ctx, panelId) {
+async function openTestingPanelById(interaction, ctx, panelId, { preview = false } = {}) {
   const panel = ctx.db.prepare('SELECT * FROM testing_panels WHERE panel_id = ? AND guild_id = ? AND enabled = 1 AND deleted_at IS NULL')
     .get(panelId, interaction.guildId);
-  if (!panel) return interaction.reply({ content: 'This Testing Panel is not currently enabled.', ephemeral: true });
+  const selectedPanel = panel ?? (preview
+    ? ctx.db.prepare('SELECT * FROM testing_panels WHERE panel_id = ? AND guild_id = ? AND deleted_at IS NULL')
+      .get(panelId, interaction.guildId)
+    : null);
+  if (!selectedPanel) return interaction.reply({ content: 'This Testing Panel is not currently enabled.', ephemeral: true });
   const questions = questionRows(ctx.db, panelId);
   if (!questions.length) return interaction.reply({ content: 'This Testing Panel has no questions.', ephemeral: true });
   const draftId = makeId();
   const now = new Date();
   ctx.db.prepare(`
     INSERT INTO testing_panel_drafts
-      (draft_id, panel_id, guild_id, user_id, question_index, answers_json, questions_json, expires_at, created_at)
-    VALUES (?, ?, ?, ?, 0, '[]', ?, ?, ?)
+      (draft_id, panel_id, guild_id, user_id, question_index, answers_json, questions_json, is_preview, expires_at, created_at)
+    VALUES (?, ?, ?, ?, 0, '[]', ?, ?, ?, ?)
   `).run(draftId, panelId, interaction.guildId, interaction.user.id, JSON.stringify(questions),
+    Number(preview),
     new Date(now.getTime() + draftLifetimeMs).toISOString(), now.toISOString());
-  return interaction.reply(testingQuestionPayload(panel, questions, { draft_id: draftId, question_index: 0 }));
+  return interaction.reply(testingQuestionPayload(selectedPanel, questions, { draft_id: draftId, question_index: 0 }));
 }
 
 async function handleTestingPanelLinkedButton(interaction, ctx) {
@@ -369,7 +473,12 @@ async function handleTestingPanelAnswer(interaction, ctx) {
   }
   const answerIndex = Number(rawAnswer);
   const answers = JSON.parse(draft.answers_json);
-  answers.push({ question_id: questionId, title: question.title, value: question.answers[answerIndex].label, answer_index: answerIndex });
+  answers.push({
+    question_id: questionId,
+    title: displayQuestionTitle(question, draft.question_index),
+    value: question.answers[answerIndex].label,
+    answer_index: answerIndex,
+  });
   const nextIndex = draft.question_index + 1;
   if (nextIndex < questions.length) {
     ctx.db.prepare('UPDATE testing_panel_drafts SET question_index = ?, answers_json = ? WHERE draft_id = ?')
@@ -377,12 +486,24 @@ async function handleTestingPanelAnswer(interaction, ctx) {
     const panel = ctx.db.prepare('SELECT * FROM testing_panels WHERE panel_id = ?').get(draft.panel_id);
     return interaction.update(testingQuestionPayload(panel, questions, { draft_id: draftId, question_index: nextIndex }));
   }
-  const panel = ctx.db.prepare('SELECT * FROM testing_panels WHERE panel_id = ? AND enabled = 1').get(draft.panel_id);
+  const panel = ctx.db.prepare('SELECT * FROM testing_panels WHERE panel_id = ? AND deleted_at IS NULL').get(draft.panel_id);
+  if (!panel || (!draft.is_preview && !panel.enabled)) {
+    ctx.db.prepare('DELETE FROM testing_panel_drafts WHERE draft_id = ?').run(draftId);
+    return interaction.update({ content: 'This Testing Panel is no longer available.', embeds: [], components: [] });
+  }
   const score = answers.reduce((total, answer) => {
     const current = questions.find((item) => item.question_id === answer.question_id);
     return total + (answer.answer_index === current.correct_answer ? 1 : 0);
   }, 0);
   const passed = score >= panel.passing_score;
+  if (draft.is_preview) {
+    ctx.db.prepare('DELETE FROM testing_panel_drafts WHERE draft_id = ?').run(draftId);
+    return interaction.update({
+      content: `Preview complete. **${passed ? 'PASS' : 'FAIL'}** • Score ${score}/${questions.length} • Passing score ${panel.passing_score}. No result was recorded and no role was granted.`,
+      embeds: [],
+      components: [],
+    });
+  }
   const submissionId = makeId();
   const now = new Date().toISOString();
   ctx.db.transaction(() => {
@@ -415,7 +536,7 @@ async function handleTestingPanelAnswer(interaction, ctx) {
         const answerText = answers.map((answer) => `• ${answer.title}: ${answer.value}`).join('\n');
         const message = await channel.send({
           embeds: [makeEmbed(passed ? config.EMBED_COLORS.active : config.EMBED_COLORS.error,
-            `🧪 ${panel.title} • ${passed ? 'PASSED' : 'FAILED'}`,
+            `🧪 ${displayPanelTitle(panel)} • ${passed ? 'PASSED' : 'FAILED'}`,
             `**Participant:** <@${interaction.user.id}>\n**Score:** ${score}/${questions.length}\n**Passing score:** ${panel.passing_score}\n\n${answerText}`)],
           allowedMentions: { parse: [] },
         });
@@ -426,10 +547,14 @@ async function handleTestingPanelAnswer(interaction, ctx) {
       console.error(`Could not deliver Testing Panel result ${submissionId}:`, error.message);
     }
   }
+  const resultMessage = passed
+    ? panel.pass_message || panel.confirmation_message || 'Testing complete.'
+    : panel.fail_message || 'Testing complete.';
   return interaction.update({
-    content: `${panel.confirmation_message || 'Testing complete.'}\n**Result:** ${passed ? 'PASSED' : 'FAILED'} • Score ${score}/${questions.length}.`,
+    content: `${resultMessage}\n**Result:** ${passed ? 'PASSED' : 'FAILED'} • Score ${score}/${questions.length}.`,
     embeds: [],
     components: [],
+    allowedMentions: { parse: [] },
   });
 }
 
@@ -442,7 +567,7 @@ async function handleTestingPanelButton(interaction, ctx) {
   if (interaction.customId === 'mgmt:testing:create') {
     return interaction.showModal(testingPanelCreateModal());
   }
-  const match = interaction.customId.match(/^mgmt:testing:(add|settings|dividers|link|link_manual|open|enable|disable):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^mgmt:testing:(add|settings|presentation|link|link_manual|open|preview|enable|disable):([a-f0-9]{32})$/);
   if (!match) return null;
   const [, action, panelId] = match;
   const panel = ctx.db.prepare('SELECT * FROM testing_panels WHERE panel_id = ? AND guild_id = ? AND deleted_at IS NULL')
@@ -450,7 +575,8 @@ async function handleTestingPanelButton(interaction, ctx) {
   if (!panel) return interaction.reply({ content: 'This Testing Panel no longer exists.', ephemeral: true });
   if (action === 'add') return interaction.showModal(testingQuestionModal(panelId));
   if (action === 'settings') return interaction.showModal(testingPanelSettingsModal(panel));
-  if (action === 'dividers') return interaction.showModal(testingPanelDividersModal(panel));
+  if (action === 'presentation') return interaction.showModal(testingPanelPresentationModal(panel));
+  if (action === 'preview') return openTestingPanelById(interaction, ctx, panelId, { preview: true });
   if (action === 'link') return interaction.update(testingPanelLinkPickerPayload(ctx.db, interaction.guildId, panelId));
   if (action === 'link_manual') return interaction.showModal(testingPanelLinkManualModal(panelId));
   if (action === 'open') return interaction.update(testingPanelDetailsPayload(ctx.db, panelId));
@@ -478,9 +604,10 @@ async function handleTestingPanelSelect(interaction, ctx) {
     if (!question) return interaction.reply({ content: 'This question no longer exists.', ephemeral: true });
     const parsed = { ...question, answers: JSON.parse(question.answers_json) };
     return interaction.update({
-      embeds: [makeEmbed(config.EMBED_COLORS.info, `🧪 ${parsed.title}`, `${parsed.description || 'No description.'}\n\nCorrect answer: ${String.fromCharCode(65 + parsed.correct_answer)}`)],
+      embeds: [makeEmbed(config.EMBED_COLORS.info, `🧪 ${displayQuestionTitle(parsed, parsed.position)}`, `${parsed.description || 'No description.'}\n\nCorrect answer: ${String.fromCharCode(65 + parsed.correct_answer)}`)],
       components: [new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`mgmt:testing:edit:${questionMatch[1]}:${question.question_id}`).setLabel('Edit').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`mgmt:testing:image:${questionMatch[1]}:${question.question_id}`).setLabel('Set Image').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`mgmt:testing:delete:${questionMatch[1]}:${question.question_id}`).setLabel('Remove').setStyle(ButtonStyle.Danger),
         new ButtonBuilder().setCustomId(`mgmt:testing:open:${questionMatch[1]}`).setLabel('Back').setStyle(ButtonStyle.Secondary),
       )],
@@ -494,12 +621,12 @@ async function handleTestingPanelModal(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (interaction.customId === 'mgmt:testing:modal:create') {
     try {
-      const yes = (key) => interaction.fields.getTextInputValue(key).trim().toLowerCase() === 'yes';
+      const dividers = interaction.fields.getCheckboxGroup('dividers');
       const panelId = createTestingPanel(ctx.db, interaction.guildId, interaction.user.id, {
         title: interaction.fields.getTextInputValue('title'),
         description: interaction.fields.getTextInputValue('description'),
-        titleDivider: yes('title-divider'),
-        descriptionDivider: yes('description-divider'),
+        titleDivider: dividers.includes('title'),
+        descriptionDivider: dividers.includes('description'),
         passingScore: interaction.fields.getTextInputValue('passing'),
       });
       return interaction.reply({ ...testingPanelDetailsPayload(ctx.db, panelId, 'Testing Panel created.'), ephemeral: true });
@@ -520,19 +647,20 @@ async function handleTestingPanelModal(interaction, ctx) {
       ? interaction.reply({ content: result.error, ephemeral: true })
       : interaction.reply({ ...testingPanelDetailsPayload(ctx.db, settingsMatch[1], 'Settings saved.'), ephemeral: true });
   }
-  const dividersMatch = interaction.customId.match(/^mgmt:testing:modal:dividers:([a-f0-9]{32})$/);
-  if (dividersMatch) {
-    const titleDivider = interaction.fields.getTextInputValue('title-divider').trim().toLowerCase();
-    const descriptionDivider = interaction.fields.getTextInputValue('description-divider').trim().toLowerCase();
-    if (![titleDivider, descriptionDivider].every((value) => ['yes', 'no'].includes(value))) {
-      return interaction.reply({ content: 'Set each divider to yes or no.', ephemeral: true });
-    }
-    ctx.db.prepare(`
-      UPDATE testing_panels SET title_divider = ?, description_divider = ?, updated_at = ?
-      WHERE panel_id = ? AND guild_id = ? AND deleted_at IS NULL
-    `).run(titleDivider === 'yes' ? 1 : 0, descriptionDivider === 'yes' ? 1 : 0,
-      new Date().toISOString(), dividersMatch[1], interaction.guildId);
-    return interaction.reply({ ...testingPanelDetailsPayload(ctx.db, dividersMatch[1], 'Dividers saved.'), ephemeral: true });
+  const presentationMatch = interaction.customId.match(/^mgmt:testing:modal:presentation:([a-f0-9]{32})$/);
+  if (presentationMatch) {
+    const dividers = interaction.fields.getCheckboxGroup('dividers');
+    const result = configureTestingPanelPresentation(ctx.db, presentationMatch[1], interaction.guildId, {
+      titleImageUrl: interaction.fields.getTextInputValue('title-image'),
+      descriptionImageUrl: interaction.fields.getTextInputValue('description-image'),
+      passMessage: interaction.fields.getTextInputValue('pass-message'),
+      failMessage: interaction.fields.getTextInputValue('fail-message'),
+      titleDivider: dividers.includes('title'),
+      descriptionDivider: dividers.includes('description'),
+    });
+    return result.error
+      ? interaction.reply({ content: result.error, ephemeral: true })
+      : interaction.reply({ ...testingPanelDetailsPayload(ctx.db, presentationMatch[1], 'Presentation and messages saved.'), ephemeral: true });
   }
   const linkMatch = interaction.customId.match(/^mgmt:testing:modal:link:([a-f0-9]{32})$/);
   if (linkMatch) {
@@ -548,26 +676,38 @@ async function handleTestingPanelModal(interaction, ctx) {
     if (answerLines.length !== 4) return interaction.reply({ content: 'Add exactly four A/B/C/D answer lines.', ephemeral: true });
     const answers = answerLines.map((line, index) => {
       const [letter, label, emoji = '', style = 'primary'] = line.split('|').map((part) => part.trim());
-      return { letter: letter || String.fromCharCode(65 + index), label, emoji, style: ['primary', 'secondary', 'success', 'danger'].includes(style) ? style : 'primary' };
+      return { letter, label, emoji, style: ['primary', 'secondary', 'success', 'danger'].includes(style) ? style : 'primary' };
     });
-    const dividers = interaction.fields.getTextInputValue('dividers').split(',').map((value) => value.trim().toLowerCase());
+    if (answers.some((answer, index) => answer.letter !== String.fromCharCode(65 + index))) {
+      return interaction.reply({ content: 'Answer lines must be in A, B, C, D order.', ephemeral: true });
+    }
+    const correctAnswer = interaction.fields.getCheckboxGroup('correct');
+    const dividers = interaction.fields.getCheckboxGroup('dividers');
     const result = addOrUpdateTestingQuestion(ctx.db, questionMatch[1], questionMatch[2] === 'new' ? null : questionMatch[2], {
       title: interaction.fields.getTextInputValue('title'),
       description: interaction.fields.getTextInputValue('description'),
       answers,
-      correctAnswer: Number(interaction.fields.getTextInputValue('correct')) - 1,
-      dividerAfterTitle: dividers[0] === 'yes',
-      dividerAfterDescription: dividers[1] === 'yes',
+      correctAnswer: ['A', 'B', 'C', 'D'].indexOf(correctAnswer[0]),
+      dividerAfterTitle: dividers.includes('title'),
+      dividerAfterDescription: dividers.includes('description'),
     });
     return result.error
       ? interaction.reply({ content: result.error, ephemeral: true })
       : interaction.reply({ ...testingPanelDetailsPayload(ctx.db, questionMatch[1], 'Question saved.'), ephemeral: true });
   }
+  const imageMatch = interaction.customId.match(/^mgmt:testing:modal:image:([a-f0-9]{32}):([a-f0-9]{32})$/);
+  if (imageMatch) {
+    const result = configureTestingQuestionImage(ctx.db, imageMatch[1], imageMatch[2],
+      interaction.fields.getTextInputValue('image'));
+    return result.error
+      ? interaction.reply({ content: result.error, ephemeral: true })
+      : interaction.reply({ ...testingPanelDetailsPayload(ctx.db, imageMatch[1], 'Question image saved.'), ephemeral: true });
+  }
   return null;
 }
 
 async function handleTestingPanelAction(interaction, ctx) {
-  const editMatch = interaction.customId.match(/^mgmt:testing:(edit|delete):([a-f0-9]{32}):([a-f0-9]{32})$/);
+  const editMatch = interaction.customId.match(/^mgmt:testing:(edit|image|delete):([a-f0-9]{32}):([a-f0-9]{32})$/);
   if (!editMatch) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const [, action, panelId, questionId] = editMatch;
@@ -578,13 +718,16 @@ async function handleTestingPanelAction(interaction, ctx) {
   const question = ctx.db.prepare('SELECT * FROM testing_panel_questions WHERE panel_id = ? AND question_id = ?')
     .get(panelId, questionId);
   if (!question) return interaction.reply({ content: 'This question no longer exists.', ephemeral: true });
+  if (action === 'image') return interaction.showModal(testingQuestionImageModal(panelId, question));
   return interaction.showModal(testingQuestionModal(panelId, { ...question, answers: JSON.parse(question.answers_json) }));
 }
 
 module.exports = {
   createTestingPanel,
   configureTestingPanel,
+  configureTestingPanelPresentation,
   addOrUpdateTestingQuestion,
+  configureTestingQuestionImage,
   deleteTestingQuestion,
   setTestingPanelEnabled,
   testingPanelDashboardPayload,

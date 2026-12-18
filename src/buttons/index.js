@@ -25,7 +25,8 @@ async function handleButton(interaction, ctx) {
     return handleEconomyButton(interaction, ctx);
   }
 
-  if (interaction.customId.startsWith('gv:session_panel:')) {
+  if (interaction.customId.startsWith('gv:session_panel:')
+    || interaction.customId.startsWith('gv:session_extra:')) {
     return handleSessionPanelButton(interaction, ctx);
   }
 
