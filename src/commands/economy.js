@@ -2100,7 +2100,7 @@ function connectFourSetupModal(currencyName = 'Dollars') {
 function connectFourBoardText(board) {
   const pieces = { 0: '⚪', 1: '🟡', 2: '🔴' };
   return [
-    '`  1   2   3   4   5   6   7  `',
+    '1️⃣ 2️⃣ 3️⃣ 4️⃣ 5️⃣ 6️⃣ 7️⃣',
     board.map((row) => row.map((piece) => pieces[piece]).join(' ')).join('\n'),
   ].join('\n');
 }
@@ -2144,9 +2144,10 @@ function connectFourChallengePayload(db, match) {
 }
 
 function connectFourActiveComponents(match) {
+  const columnNumbers = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣'];
   const columns = Array.from({ length: COLUMNS }, (_, column) => new ButtonBuilder()
     .setCustomId(`gv:economy:c4_move:${match.match_id}:${column}`)
-    .setLabel(`Column ${column + 1}`)
+    .setLabel(columnNumbers[column])
     .setStyle(ButtonStyle.Secondary));
   return [
     new ActionRowBuilder().addComponents(columns.slice(0, 4)),

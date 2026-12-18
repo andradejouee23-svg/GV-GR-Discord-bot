@@ -1474,9 +1474,9 @@ test('Connect Four match options handle player actions and active board labels c
   const active = store.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(match.match_id);
 
   const payloadText = JSON.stringify(connectFourActivePayload(store.db, active));
-  assert.match(payloadText, /Column 1/);
-  assert.match(payloadText, /Column 7/);
-  assert.match(payloadText, /\u0060  1   2   3   4   5   6   7  \u0060/);
+  assert.match(payloadText, /"label":"1️⃣"/);
+  assert.match(payloadText, /"label":"7️⃣"/);
+  assert.match(payloadText, /1️⃣ 2️⃣ 3️⃣ 4️⃣ 5️⃣ 6️⃣ 7️⃣/);
 
   let replyPayload;
   const result = await handleEconomyGameSelect({
