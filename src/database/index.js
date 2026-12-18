@@ -1,4 +1,5 @@
 const path = require('node:path');
+const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const Database = require('better-sqlite3');
 const config = require('../../config');
@@ -76,6 +77,33 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled', 'cancelled', 'completed')),
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS giveaways (
+      giveaway_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      message_id TEXT,
+      prize TEXT NOT NULL,
+      winner_count INTEGER NOT NULL CHECK(winner_count > 0),
+      role_id TEXT,
+      entry_limit INTEGER NOT NULL DEFAULT 0 CHECK(entry_limit >= 0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'ended', 'cancelled')),
+      ends_at TEXT NOT NULL,
+      winners_json TEXT NOT NULL DEFAULT '[]',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS giveaway_entries (
+      giveaway_id TEXT NOT NULL REFERENCES giveaways(giveaway_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      entered_at TEXT NOT NULL,
+      PRIMARY KEY(giveaway_id, user_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS giveaway_entries_giveaway
+      ON giveaway_entries(giveaway_id);
 
     CREATE TABLE IF NOT EXISTS warnings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -698,6 +726,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       description TEXT NOT NULL DEFAULT '',
       destination_channel_id TEXT,
       review_role_ids_json TEXT NOT NULL DEFAULT '[]',
+      grant_role_id TEXT,
+      grant_certification_type TEXT CHECK(grant_certification_type IN ('atsv', 'driver_license')),
       confirmation_message TEXT NOT NULL DEFAULT '',
       workflow_type TEXT NOT NULL DEFAULT 'standard',
       passing_score INTEGER NOT NULL DEFAULT 7,
@@ -720,6 +750,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       required INTEGER NOT NULL DEFAULT 1 CHECK(required IN (0, 1)),
       options_json TEXT NOT NULL DEFAULT '[]',
       correct_option INTEGER,
+      description_text TEXT NOT NULL DEFAULT '',
+      divider_after_title INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_title IN (0, 1)),
+      divider_after_description INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_description IN (0, 1)),
+      divider_after_options INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_options IN (0, 1)),
       UNIQUE(form_id, position)
     );
 
@@ -788,6 +822,75 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
 
     CREATE INDEX IF NOT EXISTS universal_form_submission_history_submission
       ON universal_form_submission_history(submission_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS testing_panels (
+      panel_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      title_divider INTEGER NOT NULL DEFAULT 0 CHECK(title_divider IN (0, 1)),
+      description_divider INTEGER NOT NULL DEFAULT 0 CHECK(description_divider IN (0, 1)),
+      passing_score INTEGER NOT NULL DEFAULT 1,
+      results_channel_id TEXT,
+      pass_role_id TEXT,
+      confirmation_message TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+      deleted_at TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS testing_panel_questions (
+      question_id TEXT PRIMARY KEY,
+      panel_id TEXT NOT NULL REFERENCES testing_panels(panel_id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      divider_after_title INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_title IN (0, 1)),
+      divider_after_description INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_description IN (0, 1)),
+      answers_json TEXT NOT NULL DEFAULT '[]',
+      correct_answer INTEGER NOT NULL CHECK(correct_answer BETWEEN 0 AND 3),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(panel_id, position)
+    );
+
+    CREATE TABLE IF NOT EXISTS testing_panel_button_links (
+      guild_id TEXT NOT NULL,
+      component_id TEXT NOT NULL,
+      panel_id TEXT NOT NULL REFERENCES testing_panels(panel_id),
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(guild_id, component_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS testing_panel_drafts (
+      draft_id TEXT PRIMARY KEY,
+      panel_id TEXT NOT NULL REFERENCES testing_panels(panel_id),
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      question_index INTEGER NOT NULL DEFAULT 0,
+      answers_json TEXT NOT NULL DEFAULT '[]',
+      questions_json TEXT NOT NULL DEFAULT '[]',
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS testing_panel_submissions (
+      submission_id TEXT PRIMARY KEY,
+      draft_id TEXT NOT NULL UNIQUE,
+      panel_id TEXT NOT NULL REFERENCES testing_panels(panel_id),
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      answers_json TEXT NOT NULL,
+      result_score INTEGER NOT NULL,
+      result_status TEXT NOT NULL CHECK(result_status IN ('passed', 'failed')),
+      results_channel_id TEXT,
+      review_message_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS driver_certifications (
       guild_id TEXT NOT NULL,
@@ -1003,9 +1106,15 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   }
   const universalFormColumns = new Set(db.pragma('table_info(universal_forms)').map((column) => column.name));
   if (!universalFormColumns.has('workflow_type')) db.exec("ALTER TABLE universal_forms ADD COLUMN workflow_type TEXT NOT NULL DEFAULT 'standard'");
+  if (!universalFormColumns.has('grant_role_id')) db.exec('ALTER TABLE universal_forms ADD COLUMN grant_role_id TEXT');
+  if (!universalFormColumns.has('grant_certification_type')) db.exec("ALTER TABLE universal_forms ADD COLUMN grant_certification_type TEXT CHECK(grant_certification_type IN ('atsv', 'driver_license'))");
   if (!universalFormColumns.has('passing_score')) db.exec('ALTER TABLE universal_forms ADD COLUMN passing_score INTEGER NOT NULL DEFAULT 7');
   const universalQuestionColumns = new Set(db.pragma('table_info(universal_form_questions)').map((column) => column.name));
   if (!universalQuestionColumns.has('correct_option')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN correct_option INTEGER');
+  if (!universalQuestionColumns.has('description_text')) db.exec("ALTER TABLE universal_form_questions ADD COLUMN description_text TEXT NOT NULL DEFAULT ''");
+  if (!universalQuestionColumns.has('divider_after_title')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_title INTEGER NOT NULL DEFAULT 0');
+  if (!universalQuestionColumns.has('divider_after_description')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_description INTEGER NOT NULL DEFAULT 0');
+  if (!universalQuestionColumns.has('divider_after_options')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_options INTEGER NOT NULL DEFAULT 0');
   const universalSubmissionColumns = new Set(db.pragma('table_info(universal_form_submissions)').map((column) => column.name));
   if (!universalSubmissionColumns.has('result_score')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_score INTEGER');
   if (!universalSubmissionColumns.has('result_status')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_status TEXT');
@@ -1056,6 +1165,34 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     );
     CREATE INDEX IF NOT EXISTS economy_game_publications_expiry
       ON economy_game_publications(status, expires_at);
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS connect_four_matches (
+      match_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      host_id TEXT NOT NULL,
+      opponent_id TEXT,
+      entry_fee INTEGER NOT NULL CHECK(entry_fee >= 0),
+      prize_pool INTEGER NOT NULL CHECK(prize_pool >= 0),
+      timer_seconds INTEGER,
+      turn_user_id TEXT,
+      board_json TEXT NOT NULL DEFAULT '[]',
+      move_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK(status IN ('waiting','active','won','draw','cancelled','forfeit')),
+      winner_id TEXT,
+      channel_id TEXT,
+      message_id TEXT,
+      turn_started_at TEXT,
+      add_funds_json TEXT NOT NULL DEFAULT '{}',
+      payout_status TEXT NOT NULL DEFAULT 'none',
+      refund_status TEXT NOT NULL DEFAULT 'none',
+      post_status TEXT NOT NULL DEFAULT 'none',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS connect_four_status
+      ON connect_four_matches(status, created_at);
   `);
   db.exec(`
     CREATE INDEX IF NOT EXISTS temporary_admin_trial_expiration
@@ -1198,6 +1335,23 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     `).run();
   })();
 
+  const quickCheck = db.pragma('quick_check')[0]?.quick_check ?? 'unknown';
+  const tableCount = db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table'").get().count;
+  db._gvStorageVerification = {
+    databasePath: resolvedPath,
+    quickCheck,
+    tableCount,
+    persistentVolume: Boolean(process.env.RAILWAY_VOLUME_MOUNT_PATH),
+  };
+  const backupDirectory = path.join(path.dirname(resolvedPath), 'backups');
+  fs.mkdirSync(backupDirectory, { recursive: true });
+  const backupPath = path.join(backupDirectory, `database-${new Date().toISOString().replace(/[:.]/g, '')}.sqlite`);
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    fs.copyFileSync(resolvedPath, backupPath);
+  } catch (error) {
+    console.error('Could not create SQLite startup backup:', error.message);
+  }
   return db;
 }
 

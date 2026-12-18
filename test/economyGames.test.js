@@ -23,6 +23,7 @@ const {
   resolveChickenAction,
   startChickenRoad,
 } = require('../src/services/economyGames');
+const { createChallenge, dropPiece, getWinner } = require('../src/services/connectFour');
 
 function makeStore(t) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-games-'));
@@ -61,6 +62,48 @@ test('blackjack wager and session survive restart and settle exactly once', (t) 
   assert.equal(getWallet(db, 'blackjack-player').wallet_balance, 1100);
   assert.equal(resolveBlackjackAction(db, 'blackjack-player', started.gameId, 'stand').reason, 'resolved');
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'blackjack_payout'").get().count, 1);
+});
+
+test('Connect Four board drops pieces and detects horizontal, vertical, and diagonal wins', (t) => {
+  const board = Array.from({ length: 6 }, () => Array(7).fill(0));
+  let next = board;
+  for (let row = 0; row < 4; row += 1) {
+    const dropped = dropPiece(next, row, 1);
+    assert.equal(dropped.ok, true);
+    next = dropped.board;
+  }
+  assert.equal(getWinner(next), 1);
+
+  const vertical = Array.from({ length: 6 }, () => Array(7).fill(0));
+  let verticalBoard = vertical;
+  for (let row = 0; row < 4; row += 1) {
+    const dropped = dropPiece(verticalBoard, 0, 2);
+    verticalBoard = dropped.board;
+  }
+  assert.equal(getWinner(verticalBoard), 2);
+
+  const diagonal = Array.from({ length: 6 }, () => Array(7).fill(0));
+  diagonal[5][0] = 1;
+  diagonal[5][1] = 2;
+  diagonal[4][1] = 1;
+  diagonal[5][2] = 2;
+  diagonal[4][2] = 2;
+  diagonal[3][2] = 1;
+  diagonal[5][3] = 2;
+  diagonal[4][3] = 2;
+  diagonal[3][3] = 2;
+  diagonal[2][3] = 1;
+  assert.equal(getWinner(diagonal), 1);
+});
+
+test('Connect Four challenge persists with its selected timer', (t) => {
+  const store = makeStore(t);
+  const match = createChallenge(store.db, '1551269087492047058', 'host-user', 250, 60);
+  assert.equal(match.status, 'waiting');
+  assert.equal(match.timer_seconds, 60);
+  assert.equal(match.entry_fee, 250);
+  const reopened = store.reopen();
+  assert.equal(reopened.prepare('SELECT status FROM connect_four_matches WHERE match_id = ?').get(match.match_id).status, 'waiting');
 });
 
 test('coin flip and roulette apply their documented payouts and standard wheel colors', (t) => {

@@ -323,7 +323,7 @@ test('panel editor turns available server sticker IDs into panel images and reje
 
 test('panel editor exposes editable arcade and game-result templates while citation facts remain separate', (t) => {
   const env = setup(t);
-  for (const key of ['economy_games', 'economy_game_result', 'ticket_citation']) {
+  for (const key of ['economy_games', 'economy_game_result', 'connect_four_challenge', 'connect_four_active', 'connect_four_completed', 'ticket_citation']) {
     assert.ok(panelDefinitions[key], `Missing panel editor template: ${key}`);
   }
 

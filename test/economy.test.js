@@ -19,6 +19,8 @@ const {
   getEconomyLeaderboard,
   getEconomySettings,
   economyPanelPayload,
+  connectFourActivePayload,
+  connectFourCompletedPayload,
   getWallet,
   handleEconomyButton,
   handleEconomyGameSelect,
@@ -41,6 +43,7 @@ const {
   withdrawFromBank,
 } = require('../src/commands/economy');
 const { setConfigValue } = require('../src/utils/discord');
+const { createChallenge } = require('../src/services/connectFour');
 
 test('economy panel places all action buttons inside its Components V2 container', (t) => {
   const store = makeTempDatabase(t);
@@ -860,7 +863,7 @@ test('economy game slash commands and decision buttons connect to persistent gam
   const gameButtons = panelButtons(gameMenu);
   assert.deepEqual(gameButtons.map((button) => button.data.label), [
     'Blackjack', 'Coin Flip', 'Roulette', 'Chicken Road', 'Dice Duel',
-    'Scratch Card', 'Lucky Slots', 'Mines', 'Risk Roll', 'Lucky Draw',
+    'Scratch Card', 'Lucky Slots', 'Mines', 'Risk Roll', 'Lucky Draw', 'Connect Four',
   ]);
   assert.ok(gameButtons.every((button) => button.data.custom_id.startsWith('gv:economy:')));
   let minesWagerModal;
@@ -876,6 +879,13 @@ test('economy game slash commands and decision buttons connect to persistent gam
     showModal: async (modal) => { wagerModal = modal; return modal; },
   }, { db: store.db });
   assert.equal(wagerModal.data.custom_id, 'gv:economy:modal:game:dice');
+  let connectFourModal;
+  await handleEconomyGameSelect({
+    customId: 'gv:economy:games:select',
+    values: ['connect_four'],
+    showModal: async (modal) => { connectFourModal = modal; return modal; },
+  }, { db: store.db });
+  assert.equal(connectFourModal.data.custom_id, 'gv:economy:modal:connect_four:setup');
 
   let modal;
   await handleButton({ customId: 'gv:economy:chicken', showModal: async (value) => { modal = value; } }, { db: store.db });
@@ -1302,6 +1312,178 @@ test('a configured starting balance is awarded once even if account creation rep
   assert.equal(repeated.wallet_balance, 250);
   assert.equal(repeated.created_at, '2026-10-31T12:00:00.000Z');
   assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM economy_accounts WHERE user_id = ?').get('one-time-starter').count, 1);
+});
+
+test('Connect Four publishing is idempotent and cancellation is host-only', async (t) => {
+  const store = makeTempDatabase(t);
+  const hostId = 'connect-host';
+  const otherId = 'connect-other';
+  const channelId = '1666064708795306159';
+  setConfigValue(store.db, 'ECONOMY_VICTORY_CHANNEL_ID', channelId);
+  const match = createChallenge(store.db, '1551269087492047058', hostId, 0, null);
+  let sent = 0;
+  let deleted = 0;
+  const message = {
+    id: 'challenge-message',
+    delete: async () => { deleted += 1; },
+  };
+  const channel = {
+    id: channelId,
+    isTextBased: () => true,
+    send: async () => { sent += 1; return message; },
+    messages: { fetch: async () => message },
+  };
+  const client = { channels: { fetch: async () => channel } };
+  const publish = async (userId) => handleEconomyButton({
+    customId: `gv:economy:c4_publish:${match.match_id}`,
+    user: { id: userId },
+    client,
+    reply: async (payload) => payload,
+  }, { db: store.db });
+
+  assert.match((await publish(hostId)).content, /published/i);
+  assert.equal(sent, 1);
+  assert.match((await publish(hostId)).content, /already been published/i);
+  assert.equal(sent, 1);
+
+  const denied = await handleEconomyButton({
+    customId: `gv:economy:c4_cancel:${match.match_id}`,
+    user: { id: otherId },
+    client,
+    reply: async (payload) => payload,
+  }, { db: store.db });
+  assert.match(denied.content, /Only the challenge host/i);
+  assert.equal(deleted, 0);
+
+  const cancelled = await handleEconomyButton({
+    customId: `gv:economy:c4_cancel:${match.match_id}`,
+    user: { id: hostId },
+    client,
+    reply: async (payload) => payload,
+  }, { db: store.db });
+  assert.match(cancelled.content, /cancelled/i);
+  assert.equal(deleted, 1);
+});
+
+test('Connect Four has no Add Funds or Post Your Win controls or routes', async (t) => {
+  const store = makeTempDatabase(t);
+  const match = createChallenge(store.db, '1551269087492047058', 'host-user', 100, 60);
+  store.db.prepare("UPDATE connect_four_matches SET opponent_id = ?, status = 'active', turn_user_id = ?, board_json = ? WHERE match_id = ?")
+    .run('opponent-user', 'host-user', JSON.stringify(Array.from({ length: 6 }, () => Array(7).fill(0))), match.match_id);
+  const active = store.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(match.match_id);
+  const activePayload = connectFourActivePayload(store.db, active);
+  const activeText = JSON.stringify(activePayload);
+  assert.doesNotMatch(activeText, /Add Funds/);
+
+  store.db.prepare("UPDATE connect_four_matches SET status = 'won', winner_id = ? WHERE match_id = ?")
+    .run('host-user', match.match_id);
+  const completed = store.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(match.match_id);
+  const completedText = JSON.stringify(connectFourCompletedPayload(store.db, completed));
+  assert.doesNotMatch(completedText, /Post Your Win/);
+
+  const removedRoute = await handleEconomyButton({
+    customId: `gv:economy:c4_addfunds:${match.match_id}`,
+    user: { id: 'host-user' },
+    reply: async (payload) => payload,
+  }, { db: store.db });
+  assert.match(removedRoute.content, /not available/i);
+});
+
+test('Connect Four recovers stale publishing markers and successful moves acknowledge silently', async (t) => {
+  const store = makeTempDatabase(t);
+  const hostId = 'connect-host';
+  const opponentId = 'connect-opponent';
+  const channelId = '1666064708795306159';
+  setConfigValue(store.db, 'ECONOMY_VICTORY_CHANNEL_ID', channelId);
+  const stale = createChallenge(store.db, '1551269087492047058', hostId, 0, null);
+  store.db.prepare("UPDATE connect_four_matches SET channel_id = 'publishing', message_id = 'publishing', updated_at = ? WHERE match_id = ?")
+    .run(new Date(Date.now() - 60_000).toISOString(), stale.match_id);
+  let sent = 0;
+  const channel = {
+    id: channelId,
+    isTextBased: () => true,
+    send: async () => { sent += 1; return { id: 'published-challenge' }; },
+  };
+  const published = await handleEconomyButton({
+    customId: `gv:economy:c4_publish:${stale.match_id}`,
+    user: { id: hostId },
+    client: { channels: { fetch: async () => channel } },
+    reply: async (payload) => payload,
+  }, { db: store.db });
+  assert.match(published.content, /published/i);
+  assert.equal(sent, 1);
+
+  const active = createChallenge(store.db, '1551269087492047058', hostId, 0, null);
+  store.db.prepare(`
+    UPDATE connect_four_matches SET opponent_id = ?, status = 'active', turn_user_id = ?, channel_id = ?, message_id = ?, board_json = ?, updated_at = ?
+    WHERE match_id = ?
+  `).run(opponentId, hostId, channelId, 'active-message', JSON.stringify(Array.from({ length: 6 }, () => Array(7).fill(0))),
+    new Date().toISOString(), active.match_id);
+  let deferred = false;
+  let edited = false;
+  let replied = false;
+  const activeChannel = {
+    id: channelId,
+    isTextBased: () => true,
+    messages: { fetch: async () => ({ edit: async () => { edited = true; } }) },
+  };
+  const moveResult = await handleEconomyButton({
+    customId: `gv:economy:c4_move:${active.match_id}:0`,
+    user: { id: hostId },
+    client: { channels: { fetch: async () => activeChannel } },
+    deferUpdate: async () => { deferred = true; },
+    reply: async () => { replied = true; },
+  }, { db: store.db });
+  assert.equal(moveResult, undefined);
+  assert.equal(deferred, true);
+  assert.equal(edited, true);
+  assert.equal(replied, false);
+});
+
+test('Connect Four join reserves wagers and winner payout occurs exactly once', async (t) => {
+  const store = makeTempDatabase(t);
+  const hostId = 'connect-host';
+  const opponentId = 'connect-opponent';
+  getWallet(store.db, hostId);
+  getWallet(store.db, opponentId);
+  store.db.prepare('UPDATE economy_accounts SET wallet_balance = 1000 WHERE user_id IN (?, ?)').run(hostId, opponentId);
+  const match = createChallenge(store.db, '1551269087492047058', hostId, 100, 60);
+  store.db.prepare("UPDATE connect_four_matches SET channel_id = ?, message_id = ? WHERE match_id = ?")
+    .run('challenge-channel', 'challenge-message', match.match_id);
+  const message = { edit: async () => {} };
+  const channel = {
+    id: 'challenge-channel',
+    isTextBased: () => true,
+    messages: { fetch: async () => message },
+  };
+  const client = { channels: { fetch: async () => channel } };
+  const joined = await handleEconomyButton({
+    customId: `gv:economy:c4_join:${match.match_id}`,
+    guildId: '1551269087492047058',
+    user: { id: opponentId },
+    client,
+    reply: async (payload) => payload,
+  }, { db: store.db });
+  assert.match(joined.content, /Challenge accepted/i);
+  assert.equal(getWallet(store.db, hostId).wallet_balance, 900);
+  assert.equal(getWallet(store.db, opponentId).wallet_balance, 900);
+
+  for (const [index, column] of [0, 1, 0, 1, 0, 1, 0].entries()) {
+    const playerId = index % 2 === 0 ? hostId : opponentId;
+    await handleEconomyButton({
+      customId: `gv:economy:c4_move:${match.match_id}:${column}`,
+      user: { id: playerId },
+      client,
+      deferUpdate: async () => {},
+      reply: async (payload) => payload,
+    }, { db: store.db });
+  }
+  const completed = store.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(match.match_id);
+  assert.equal(completed.status, 'won');
+  assert.equal(completed.winner_id, hostId);
+  assert.equal(completed.payout_status, 'paid');
+  assert.equal(getWallet(store.db, hostId).wallet_balance, 1100);
+  assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'connect_four_payout'").get().count, 1);
 });
 
 test('economy schema upgrades legacy wallet rows additively without resetting balances', (t) => {

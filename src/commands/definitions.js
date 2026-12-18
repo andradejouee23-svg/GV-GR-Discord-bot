@@ -159,7 +159,11 @@ const commandBuilders = [
         ))
       .addStringOption((option) => option.setName('action').setDescription('Add or remove this role').setRequired(true)
         .addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' }))
-      .addRoleOption((option) => option.setName('role').setDescription('Role to update').setRequired(true))),
+      .addRoleOption((option) => option.setName('role').setDescription('Role to update').setRequired(true)))
+    .addSubcommand((subcommand) => subcommand.setName('toggle').setDescription('Enable or disable a bot system.')
+      .addStringOption((option) => option.setName('setting').setDescription('System setting').setRequired(true)
+        .addChoices({ name: 'Ticket system', value: 'TICKET_SYSTEM_ENABLED' }))
+      .addBooleanOption((option) => option.setName('enabled').setDescription('Enable or disable the system').setRequired(true))),
   new SlashCommandBuilder()
     .setName('vehicle')
     .setDescription('Register and manage GV GR roleplay vehicles.')
@@ -386,6 +390,28 @@ const commandBuilders = [
     .addSubcommand((subcommand) => subcommand.setName('resume').setDescription('Resume salaries with a fresh 30-minute schedule.'))
     .addSubcommand((subcommand) => subcommand.setName('history').setDescription('View recent salary payments.')
       .addRoleOption((option) => option.setName('role').setDescription('Filter by Town Job role'))),
+  new SlashCommandBuilder()
+    .setName('giveaway')
+    .setDescription('Create and manage persistent giveaways (management).')
+    .addSubcommand((subcommand) => subcommand.setName('create').setDescription('Create a giveaway.')
+      .addStringOption((option) => option.setName('prize').setDescription('Prize name').setRequired(true).setMaxLength(256))
+      .addChannelOption((option) => option.setName('channel').setDescription('Giveaway channel').setRequired(true))
+      .addIntegerOption((option) => option.setName('duration').setDescription('Duration in minutes').setRequired(true).setMinValue(1).setMaxValue(10080))
+      .addIntegerOption((option) => option.setName('winners').setDescription('Number of winners').setRequired(true).setMinValue(1).setMaxValue(20))
+      .addIntegerOption((option) => option.setName('entry-limit').setDescription('Maximum entries, 0 for unlimited').setMinValue(0).setMaxValue(100000))
+      .addRoleOption((option) => option.setName('role').setDescription('Optional required role')))
+    .addSubcommand((subcommand) => subcommand.setName('list').setDescription('List active giveaways.'))
+    .addSubcommand((subcommand) => subcommand.setName('reroll').setDescription('Reroll an ended giveaway.')
+      .addStringOption((option) => option.setName('giveaway-id').setDescription('Giveaway ID').setRequired(true))),
+  new SlashCommandBuilder()
+    .setName('emergency')
+    .setDescription('Run authorized recovery checks and command resets (management).')
+    .addSubcommand((subcommand) => subcommand.setName('status').setDescription('Show database and bot recovery status.'))
+    .addSubcommand((subcommand) => subcommand.setName('reset-commands').setDescription('Re-register all slash commands.'))
+    .addSubcommand((subcommand) => subcommand.setName('reload-panels').setDescription('Refresh existing configured panels.'))
+    .addSubcommand((subcommand) => subcommand.setName('reload-settings').setDescription('Reload and verify saved settings.'))
+    .addSubcommand((subcommand) => subcommand.setName('restart').setDescription('Exit the bot process for a Railway restart.')
+      .addBooleanOption((option) => option.setName('confirm').setDescription('Confirm the restart').setRequired(true))),
 ];
 
 const managementCommands = new Set([
@@ -404,6 +430,8 @@ const managementCommands = new Set([
   'police-dashboard',
   'townjobs',
   'salary',
+  'giveaway',
+  'emergency',
 ]);
 const commands = [
   ...commandBuilders.filter((command) => !managementCommands.has(command.name)),

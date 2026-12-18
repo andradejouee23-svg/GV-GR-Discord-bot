@@ -7,10 +7,12 @@ const { createDatabase } = require('../src/database');
 const {
   answerPageModal,
   addOrUpdateQuestion,
+  configureForm,
   createUniversalForm,
   deleteQuestion,
   duplicateForm,
   formDashboardPayload,
+  formDetailsPayload,
   formLinkPickerPayload,
   handleFormReviewButton,
   handleFormReviewModal,
@@ -18,12 +20,16 @@ const {
   handleUniversalFormsButton,
   handleUniversalFormsModal,
   handleUniversalFormsSelect,
+  handleTestingAnswer,
   knownFormButtonOptions,
   linkFormToButton,
   questionRows,
   reorderQuestion,
   setFormEnabled,
+  setFormGrantRole,
+  startFormDraft,
   submitFormPage,
+  validateQuestion,
 } = require('../src/commands/universalForms');
 const { setConfigValue } = require('../src/utils/discord');
 
@@ -32,6 +38,128 @@ const managerId = '1666064708795306156';
 const memberId = '1666064708795306157';
 const reviewerRoleId = '1666064708795306158';
 const channelId = '1666064708795306159';
+
+test('A/B/C/D choice parser preserves four custom buttons and settings', () => {
+  const result = validateQuestion('Choose a response', 'choice',
+    'settings:change=yes,multiple=no\nA|Option A|✅|success\nB|Option B|❌|danger\nC|Option C||secondary\nD|Option D||primary');
+  assert.equal(result.error, undefined);
+  assert.equal(result.question.options.length, 4);
+  assert.equal(result.question.options[0].label, 'Option A');
+  assert.equal(result.question.options[0].emoji, '✅');
+  assert.equal(result.question.options[0].style, 'success');
+  assert.equal(result.question.options[0].buttonChoice, true);
+  assert.equal(result.question.options[0].allowChange, true);
+  assert.equal(result.question.options[0].allowMultiple, false);
+});
+
+test('Testing answer clicks advance and submit once', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Submit Test',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'testing',
+    passingScore: 1,
+  });
+  addOrUpdateQuestion(db, formId, null, {
+    label: 'Which answer is correct?',
+    answerType: 'choice',
+    required: true,
+    options: 'settings:change=no,multiple=no\nA|Wrong||primary\nB|Correct||success\nC|Wrong||danger\nD|Wrong||secondary',
+    correctOption: 1,
+  });
+  setFormEnabled(db, formId, true);
+  const form = db.prepare('SELECT * FROM universal_forms WHERE form_id = ?').get(formId);
+  const draft = startFormDraft(db, form, memberId);
+  let updated;
+  const first = await handleTestingAnswer({
+    customId: `gv:form:testing:${draft.draft_id}:${draft.questions[0].question_id}:1`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: memberId },
+    client: { channels: { fetch: async () => ({ id: channelId, isTextBased: () => true, send: async () => ({ id: 'result-copy' }) }) } },
+    update: async (payload) => { updated = payload; return payload; },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.ok(first);
+  assert.match(updated?.content ?? first.content, /PASSED|Testing complete/);
+  const submissions = db.prepare('SELECT * FROM universal_form_submissions WHERE form_id = ? AND user_id = ?').all(formId, memberId);
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].result_status, 'passed');
+});
+
+test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and enables', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const testingId = createUniversalForm(db, guildId, managerId, {
+    name: 'Staff Testing',
+    description: 'A guided test.',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'testing',
+    passingScore: 2,
+  });
+  const guild = managerGuild();
+  const setup = await handleUniversalFormsButton({
+    customId: `mgmt:uf:testing:${testingId}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(setup.data.custom_id, `mgmt:uf:modal:testing:${testingId}`);
+  await handleUniversalFormsModal({
+    customId: setup.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    fields: { getTextInputValue: (key) => ({
+      passing: '2',
+      channel: channelId,
+      roles: reviewerRoleId,
+      'pass-role': reviewerRoleId,
+      confirmation: 'Testing complete.',
+    }[key] ?? '') },
+    reply: async (payload) => payload,
+  }, { db });
+  for (const [title, description, answers, correct] of [
+    ['What is 2+2?', 'Choose the correct answer.', 'A|3||secondary\nB|4||success\nC|5||primary\nD|6||danger', '2'],
+    ['Which is a color?', 'Choose the correct answer.', 'A|Table||secondary\nB|Blue||success\nC|Car||primary\nD|Phone||danger', '2'],
+  ]) {
+    const add = await handleUniversalFormsButton({
+      customId: `mgmt:uf:testing_add:${testingId}`,
+      guildId,
+      guild,
+      user: { id: managerId },
+      showModal: async (modal) => modal,
+    }, { db });
+    await handleUniversalFormsModal({
+      customId: add.data.custom_id,
+      guildId,
+      guild,
+      user: { id: managerId },
+      fields: { getTextInputValue: (key) => ({
+        title,
+        description,
+        answers,
+        correct,
+        dividers: 'yes,yes',
+      }[key] ?? '') },
+      reply: async (payload) => payload,
+    }, { db });
+  }
+  assert.deepEqual(setFormEnabled(db, testingId, true), { enabled: true });
+
+  const roleGrantId = createUniversalForm(db, guildId, managerId, {
+    name: 'Role Grant',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'role_grant',
+  });
+  const roleDetails = formDetailsPayload(db, roleGrantId);
+  assert.equal(JSON.stringify(roleDetails.components).includes('Easy A/B/C/D Panel'), false);
+});
 
 function openStore(t) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-universal-forms-'));
@@ -59,19 +187,10 @@ test('universal forms paginate private answers, persist a single submission, and
   setConfigValue(db, 'role_management', [reviewerRoleId]);
   const knownOptions = new Set(knownFormButtonOptions(db, guildId).map((option) => option.value));
   assert.ok(knownOptions.has('gv:vehicle:register'));
-  assert.ok(knownOptions.has('gv:application:driver_license'));
+  assert.equal(knownOptions.has('gv:application:driver_license'), false);
+  assert.equal(knownOptions.has('gv:application:atsv'), false);
   const dashboard = formDashboardPayload(db, guildId);
-  assert.ok(dashboard.components[0].components.some((button) => button.data.custom_id === 'mgmt:uf:official:driver_license'));
-  let officialForm;
-  await handleUniversalFormsButton({
-    customId: 'mgmt:uf:official:driver_license',
-    guildId,
-    guild: managerGuild(),
-    user: { id: managerId },
-    update: async (payload) => { officialForm = payload; return payload; },
-  }, { db });
-  assert.match(officialForm.embeds[0].data.description, /Official Driver License Test Center workflow selected/);
-  assert.match(officialForm.embeds[0].data.description, /2 required short-answer identity questions/);
+  assert.equal(dashboard.components[0].components.some((button) => button.data.custom_id === 'mgmt:uf:official:driver_license'), false);
   const atsvForm = db.prepare(`
     SELECT form_id FROM universal_forms WHERE guild_id = ? AND workflow_type = 'atsv'
   `).get(guildId);
@@ -112,7 +231,7 @@ test('universal forms paginate private answers, persist a single submission, and
   assert.match(linkFormToButton(db, guildId, 'gv:vehicle:register', formId, managerId).error, /Enable this form/);
   assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
   assert.equal(linkFormToButton(db, guildId, 'gv:vehicle:register', formId, managerId).componentId, 'gv:vehicle:register');
-  assert.match(formLinkPickerPayload(db, guildId, formId).embeds[0].data.description, /`gv:application:driver_license`/);
+  assert.doesNotMatch(formLinkPickerPayload(db, guildId, formId).embeds[0].data.description, /gv:application:(?:driver_license|atsv)/);
   assert.match(linkFormToButton(db, guildId, 'mgmt:owner', formId, managerId).error, /Internal management/);
   assert.match(linkFormToButton(db, guildId, 'gv:custom_panel:edit:1234', formId, managerId).error, /Internal management/);
   const customButtonId = `gv:custom_panel:button:${'a'.repeat(32)}`;
@@ -293,11 +412,120 @@ test('universal form questions support select types, safe reorder, and duplicati
   assert.equal(db.prepare('SELECT enabled FROM universal_forms WHERE form_id = ?').get(duplicateId).enabled, 0);
 });
 
+test('Review & Grant Role forms require settings and grant the role on approval', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Driver Verification',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'role_grant',
+  });
+  addOrUpdateQuestion(db, formId, null, { label: 'Roblox username', answerType: 'short', required: true });
+  assert.match(setFormEnabled(db, formId, true).error, /review channel and a role to grant/i);
+  let grantRoleModal;
+  await handleUniversalFormsButton({
+    customId: `mgmt:uf:grant_role:${formId}`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    showModal: async (modal) => { grantRoleModal = modal; return modal; },
+  }, { db });
+  assert.ok(grantRoleModal.toJSON().components.some((row) => row.components.some((component) => component.custom_id === 'certification-type')));
+  await handleUniversalFormsModal({
+    customId: grantRoleModal.data.custom_id,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    fields: { getTextInputValue: (key) => ({ role: reviewerRoleId, 'certification-type': 'driver_license' })[key] },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.match(formDetailsPayload(db, formId).embeds[0].data.description, /also verifies Driver Certification/);
+  assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
+
+  const submissionId = 'a'.repeat(32);
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO universal_form_submissions
+      (submission_id, draft_id, form_id, guild_id, user_id, answers_json, destination_channel_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?)
+  `).run(submissionId, 'b'.repeat(32), formId, guildId, memberId, channelId, now, now);
+
+  const grantedRoles = [];
+  const applicant = { id: memberId, roles: { cache: new Map(), add: async (role) => grantedRoles.push(role.id) } };
+  const reviewer = { id: managerId, roles: { cache: new Map([[reviewerRoleId, {}]]) } };
+  const guild = {
+    members: {
+      me: { permissions: { has: () => true }, roles: { highest: { comparePositionTo: () => 1 } } },
+      fetch: async (id) => id === managerId ? reviewer : applicant,
+    },
+    roles: { fetch: async (id) => ({ id, name: 'Driver', managed: false, permissions: { has: () => false } }) },
+  };
+  let notification;
+  const client = { users: { fetch: async () => ({ send: async (message) => { notification = message; } }) } };
+  const accepted = await handleFormReviewButton({
+    customId: `gv:formreview:${submissionId}:accepted`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    client,
+    update: async (payload) => payload,
+  }, { db });
+  assert.equal(accepted.embeds[0].data.description.includes('ACCEPTED'), true);
+  assert.deepEqual(grantedRoles, [reviewerRoleId]);
+  assert.match(notification, /granted the \*\*Driver\*\* role/);
+  assert.match(notification, /Driver certification is now verified/);
+  const certification = require('../src/commands/applications').certificationEmbed(db, guildId, memberId);
+  assert.match(certification.data.description, /Driver Application:\*\* ✅ Certified/);
+  assert.deepEqual(JSON.parse(db.prepare(`
+    SELECT details_json FROM universal_form_submission_history WHERE submission_id = ? AND action = 'accepted'
+  `).get(submissionId).details_json), { roleId: reviewerRoleId });
+});
+
+test('Ticket Forms require a review channel and create tracked review submissions', async (t) => {
+  const db = openStore(t);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Police Support Ticket',
+    description: 'Request a private review from the police team.',
+    workflowType: 'ticket',
+  });
+  addOrUpdateQuestion(db, formId, null, { label: 'What do you need help with?', answerType: 'long', required: true });
+  assert.match(setFormEnabled(db, formId, true).error, /review channel/i);
+  configureForm(db, formId, {
+    name: 'Police Support Ticket',
+    description: 'Request a private review from the police team.',
+    destinationChannelId: channelId,
+    reviewRoleIds: reviewerRoleId,
+    confirmationMessage: 'Your ticket is in the review queue.',
+  });
+  assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
+  const form = db.prepare('SELECT * FROM universal_forms WHERE form_id = ?').get(formId);
+  const draft = startFormDraft(db, form, memberId);
+  const sent = [];
+  const client = {
+    channels: { fetch: async () => ({ isTextBased: () => true, send: async (payload) => { sent.push(payload); return { id: 'ticket-review-message' }; } }) },
+  };
+  const response = await submitFormPage({
+    customId: `gv:form:submit:${draft.draft_id}:0`,
+    guildId,
+    user: { id: memberId },
+    client,
+    fields: { getTextInputValue: () => 'I need help with a vehicle citation.' },
+    reply: async (payload) => payload,
+  }, { db, client });
+  assert.match(response.content, /ticket is in the review queue/);
+  assert.match(response.content, /review team has been notified/);
+  const submission = db.prepare('SELECT status, review_message_id FROM universal_form_submissions WHERE form_id = ?').get(formId);
+  assert.deepEqual(submission, { status: 'pending', review_message_id: 'ticket-review-message' });
+  assert.equal(sent.length, 1);
+  assert.match(formDetailsPayload(db, formId).embeds[0].data.description, /Custom ticket form/);
+});
+
 test('Universal Form Builder opens create, question, and blank-settings modals for management', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [reviewerRoleId]);
   const guild = managerGuild();
-  const createModal = await handleUniversalFormsButton({
+  const typePicker = await handleUniversalFormsButton({
     customId: 'mgmt:uf:create',
     guildId,
     guild,
@@ -305,7 +533,16 @@ test('Universal Form Builder opens create, question, and blank-settings modals f
     showModal: async (modal) => modal,
     reply: async (payload) => payload,
   }, { db });
-  assert.equal(createModal.toJSON().custom_id, 'mgmt:uf:modal:create');
+  assert.equal(typePicker.components[0].components[0].data.custom_id, 'mgmt:uf:workflow');
+  const createModal = await handleUniversalFormsSelect({
+    customId: 'mgmt:uf:workflow',
+    values: ['role_grant'],
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(createModal.toJSON().custom_id, 'mgmt:uf:modal:create:role_grant');
 
   const formId = createUniversalForm(db, guildId, managerId, { name: 'Blank Settings' });
   const questionModal = await handleUniversalFormsButton({
@@ -379,6 +616,7 @@ test('form manager creates and enables a form, adds a typed question, and links 
     reply: async (payload) => payload,
   }, { db });
   const toggleButton = withQuestion.components[0].components[3].data.custom_id;
+  assert.match(toggleButton, /^mgmt:uf:enable:[a-f0-9]{32}$/);
   const enabled = await handleUniversalFormsButton({
     customId: toggleButton,
     guildId,
@@ -387,6 +625,23 @@ test('form manager creates and enables a form, adds a typed question, and links 
     update: async (payload) => payload,
   }, { db });
   assert.match(enabled.embeds[0].data.description, /Status:\*\* Enabled/);
+  const disableButton = enabled.components[0].components[3].data.custom_id;
+  assert.match(disableButton, /^mgmt:uf:disable:[a-f0-9]{32}$/);
+  const disabled = await handleUniversalFormsButton({
+    customId: disableButton,
+    guildId,
+    guild,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  assert.match(disabled.embeds[0].data.description, /Status:\*\* Disabled/);
+  await handleUniversalFormsButton({
+    customId: `mgmt:uf:enable:${formId}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
 
   const panelId = 'c'.repeat(32);
   const customButtonId = 'a'.repeat(32);

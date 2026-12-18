@@ -154,6 +154,17 @@ async function staffConfig(interaction, ctx) {
     });
     return interaction.reply({ content: `Updated **${setting}** to <#${channel.id}>. The change is saved in SQLite.`, ephemeral: true });
   }
+  if (subcommand === 'toggle') {
+    const setting = interaction.options.getString('setting', true);
+    const enabled = interaction.options.getBoolean('enabled', true);
+    const previous = Boolean(getConfigValue(ctx.db, setting));
+    setConfigValue(ctx.db, setting, enabled);
+    logAudit(ctx.db, {
+      action: 'permission_change', targetId: interaction.guildId, actorId: interaction.user.id,
+      reason: `Updated ${setting}`, previousValue: String(previous), newValue: String(enabled),
+    });
+    return interaction.reply({ content: `Ticket system ${enabled ? 'enabled' : 'disabled'}. Existing records are preserved.`, ephemeral: true });
+  }
 
   const group = interaction.options.getString('group', true);
   const action = interaction.options.getString('action', true);

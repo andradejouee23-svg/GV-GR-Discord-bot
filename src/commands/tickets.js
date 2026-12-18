@@ -8,6 +8,7 @@ const {
   PermissionFlagsBits,
   SeparatorBuilder,
   SeparatorSpacingSize,
+  StringSelectMenuBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -389,10 +390,38 @@ async function listPoliceTickets(interaction, ctx) {
     FROM tickets WHERE guild_id = ? AND status = 'open'
     ORDER BY created_at DESC LIMIT 20
   `).all(interaction.guild.id);
+  const components = rows.length
+    ? [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId('gv:police:notify_select')
+      .setPlaceholder('Choose a citation to notify its player')
+      .addOptions(rows.slice(0, 25).map((ticket) => ({
+        label: `Ticket #${ticket.ticket_id} • ${formatFine(ticket.fine_amount)}`.slice(0, 100),
+        value: String(ticket.ticket_id),
+      }))))]
+    : [];
   return interaction.reply({
     embeds: [ticketListEmbed(rows, '🎫 Open Citations')],
+    components,
     ephemeral: true,
   });
+}
+
+async function handlePoliceSelect(interaction, ctx) {
+  if (interaction.customId !== 'gv:police:notify_select') return null;
+  if (!await ensurePolice(interaction, ctx.db)) return;
+  const ticketId = Number(interaction.values[0]);
+  const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ? AND guild_id = ? AND status = ?')
+    .get(ticketId, interaction.guildId, 'open');
+  if (!ticket) return interaction.reply({ content: 'That citation is no longer open.', ephemeral: true });
+  return interaction.showModal(new ModalBuilder()
+    .setCustomId(`gv:police:notify_submit:${ticketId}`)
+    .setTitle(`Notify Ticket #${ticketId}`)
+    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+      .setCustomId('message')
+      .setLabel('Private notification')
+      .setStyle(TextInputStyle.Paragraph)
+      .setRequired(true)
+      .setMaxLength(1000))));
 }
 
 async function getPublicTicketChannel(interaction, ctx) {
@@ -492,6 +521,9 @@ async function issueTicketCommand(interaction, ctx) {
 }
 
 async function handleTicketCommand(interaction, ctx) {
+  if (getConfigValue(ctx.db, 'TICKET_SYSTEM_ENABLED') === false) {
+    return interaction.reply({ content: 'The ticket system is currently disabled. Existing records are preserved.', ephemeral: true });
+  }
   const action = interaction.options.getSubcommand();
   if (action === 'issue') return issueTicketCommand(interaction, ctx);
   if (action === 'mine') return listPlayerTickets(interaction, ctx);
@@ -758,6 +790,9 @@ function findVehicleLookupMatches(db, normalized) {
 }
 
 async function handlePoliceButton(interaction, ctx, routedCustomId = interaction.customId) {
+  if (getConfigValue(ctx.db, 'TICKET_SYSTEM_ENABLED') === false) {
+    return interaction.reply({ content: 'The ticket system is currently disabled. Existing records are preserved.', ephemeral: true });
+  }
   if (routedCustomId === 'gv:economy:tickets') return listPlayerTickets(interaction, ctx);
   if (routedCustomId === 'gv:police:tickets') return listPoliceTickets(interaction, ctx);
   const revokeMatch = routedCustomId.match(/^gv:police:vehicle-revoke:(\d+)$/);
@@ -862,6 +897,30 @@ async function handlePoliceUserSelect(interaction, ctx) {
 }
 
 async function handlePoliceModal(interaction, ctx) {
+  const notifyMatch = interaction.customId.match(/^gv:police:notify_submit:(\d+)$/);
+  if (notifyMatch) {
+    if (!await ensurePolice(interaction, ctx.db)) return;
+    const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ? AND guild_id = ? AND status = ?')
+      .get(Number(notifyMatch[1]), interaction.guildId, 'open');
+    if (!ticket) return interaction.reply({ content: 'That citation is no longer open.', ephemeral: true });
+    const message = interaction.fields.getTextInputValue('message').trim();
+    if (!message) return interaction.reply({ content: 'Enter a notification message.', ephemeral: true });
+    try {
+      const user = await interaction.client.users.fetch(ticket.user_id);
+      await user.send({
+        content: `Private notice about Citation #${ticket.ticket_id}:\n\n${message}`,
+        allowedMentions: { parse: [] },
+      });
+      ctx.db.prepare(`
+        INSERT INTO ticket_events (ticket_id, actor_id, action, details_json, created_at)
+        VALUES (?, ?, 'notified_user', ?, ?)
+      `).run(ticket.ticket_id, interaction.user.id, JSON.stringify({ message }), new Date().toISOString());
+      return interaction.reply({ content: `A private notification was sent to <@${ticket.user_id}>.`, ephemeral: true });
+    } catch (error) {
+      console.error(`Could not DM ticket recipient ${ticket.user_id}:`, error.message);
+      return interaction.reply({ content: 'I could not DM that player. Confirm their privacy settings and try again.', ephemeral: true });
+    }
+  }
   const citationMatch = interaction.customId.match(/^gv:police:create_ticket:(\d{17,20})$/);
   if (citationMatch) {
     if (!await ensurePolice(interaction, ctx.db)) return;
@@ -947,6 +1006,7 @@ module.exports = {
   openPoliceDashboard: handlePoliceDashboardCommand,
   handlePoliceButton,
   handlePoliceModal,
+  handlePoliceSelect,
   handlePoliceUserSelect,
   handleTicketModal,
   handleTicketCommandRouter,

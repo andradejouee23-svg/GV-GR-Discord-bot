@@ -72,6 +72,44 @@ function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFr
         .setStyle(ButtonStyle.Success));
     }
   }
+  for (const [extraIndex, extra] of (defaults.extraButtons ?? []).entries()) {
+    const type = extra.type ?? (extra.url ? 'link' : 'reply');
+    if (type === 'link' && extra.url) {
+      const button = new ButtonBuilder().setLabel(extra.label).setStyle(ButtonStyle.Link).setURL(extra.url);
+      if (extra.emoji) button.setEmoji(extra.emoji);
+      buttons.push(button);
+    } else if (type === 'reward' && Number.isSafeInteger(extra.amount) && extra.amount > 0) {
+      buttons.push(new ButtonBuilder()
+        .setCustomId(`gv:session_reward:${sessionId}`)
+        .setLabel(extra.label)
+        .setEmoji(extra.emoji || '💵')
+        .setStyle(ButtonStyle.Success));
+    } else if (type === 'economy') {
+      buttons.push(new ButtonBuilder()
+        .setCustomId(`gv:economy:${extra.target || 'wallet'}`)
+        .setLabel(extra.label)
+        .setEmoji(extra.emoji || '💰')
+        .setStyle(ButtonStyle.Secondary));
+    } else if (type === 'panel') {
+      buttons.push(new ButtonBuilder()
+        .setCustomId(`gv:premade_action:session:${buttons.length}`)
+        .setLabel(extra.label)
+        .setEmoji(extra.emoji || '📋')
+        .setStyle(ButtonStyle.Secondary));
+    } else if (type === 'form') {
+      buttons.push(new ButtonBuilder()
+        .setCustomId(`gv:form:open:${extra.target}`)
+        .setLabel(extra.label)
+        .setEmoji(extra.emoji || '📝')
+        .setStyle(ButtonStyle.Primary));
+    } else if (type === 'reply' || type === 'dm') {
+      buttons.push(new ButtonBuilder()
+        .setCustomId(`gv:session_extra:${sessionId}:${type}:${extraIndex}`)
+        .setLabel(extra.label)
+        .setEmoji(extra.emoji || 'ℹ️')
+        .setStyle(ButtonStyle.Secondary));
+    }
+  }
   return [new ActionRowBuilder().addComponents(...buttons)];
 }
 
@@ -97,6 +135,10 @@ function getSessionQuickStartDefaultsFromConfig() {
     buttonUrlLabel: 'Open Greenville RP',
     buttonUrlEmoji: '🎮',
     rewardAmount: 50,
+    extraButtons: [],
+    titleTemplate: '{{name}}',
+    dividerEnabled: false,
+    joinEnabled: true,
   };
 }
 
@@ -114,6 +156,10 @@ function getSessionQuickStartDefaults(db) {
     buttonUrlLabel: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_LABEL'),
     buttonUrlEmoji: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_EMOJI'),
     rewardAmount: getConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT'),
+    extraButtons: getConfigValue(db, 'SESSION_QUICK_START_EXTRA_BUTTONS'),
+    titleTemplate: getConfigValue(db, 'SESSION_QUICK_START_TITLE'),
+    dividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_DIVIDER_ENABLED'),
+    joinEnabled: getConfigValue(db, 'SESSION_QUICK_START_JOIN_ENABLED'),
   };
   const colorHex = saved.colorHex ?? `#${defaults.color.toString(16).padStart(6, '0')}`;
   const color = /^#?[0-9a-f]{6}$/i.test(colorHex) ? Number.parseInt(colorHex.replace(/^#/, ''), 16) : defaults.color;
@@ -131,6 +177,10 @@ function getSessionQuickStartDefaults(db) {
     buttonUrlLabel: saved.buttonUrlLabel ?? defaults.buttonUrlLabel,
     buttonUrlEmoji: saved.buttonUrlEmoji ?? defaults.buttonUrlEmoji,
     rewardAmount: Number.isSafeInteger(rewardAmount) && rewardAmount >= 0 ? rewardAmount : defaults.rewardAmount,
+    extraButtons: Array.isArray(saved.extraButtons) ? saved.extraButtons : defaults.extraButtons,
+    titleTemplate: saved.titleTemplate ?? defaults.titleTemplate,
+    dividerEnabled: saved.dividerEnabled === null ? defaults.dividerEnabled : Boolean(saved.dividerEnabled),
+    joinEnabled: saved.joinEnabled === null ? defaults.joinEnabled : Boolean(saved.joinEnabled),
   };
 }
 
@@ -268,6 +318,26 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
 }
 
 async function handleSessionPanelButton(interaction, ctx) {
+  const extraMatch = interaction.customId.match(/^gv:session_extra:(\d+):(reply|dm):(\d+)$/);
+  if (extraMatch) {
+    const [, sessionId, type, rawIndex] = extraMatch;
+    const defaults = getSessionQuickStartDefaults(ctx.db);
+    const extra = defaults.extraButtons[Number(rawIndex)];
+    if (!extra || extra.type !== type) {
+      return interaction.reply({ content: 'This session button is no longer available.', ephemeral: true });
+    }
+    const session = ctx.db.prepare('SELECT * FROM sessions WHERE id = ? AND status = ?').get(Number(sessionId), 'active');
+    if (!session) return interaction.reply({ content: 'This session has ended.', ephemeral: true });
+    if (type === 'dm') {
+      try {
+        await interaction.user.send({ content: extra.target, allowedMentions: { parse: [] } });
+        return interaction.reply({ content: 'I sent you a private message.', ephemeral: true });
+      } catch {
+        return interaction.reply({ content: 'I could not send you a DM. Check your server privacy settings.', ephemeral: true });
+      }
+    }
+    return interaction.reply({ content: extra.target, ephemeral: true, allowedMentions: { parse: [] } });
+  }
   if (interaction.customId === 'gv:session_panel:quick-start') {
     const host = await fetchGuildMember(interaction.guild, interaction.user.id);
     if (!host || !getStaffRoleName(host, ctx.db)) {

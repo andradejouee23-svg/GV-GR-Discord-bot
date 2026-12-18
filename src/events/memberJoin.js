@@ -17,18 +17,22 @@ function buildWelcomeEmbed(member) {
 }
 
 function buildWelcomeComponents(guildId, howToJoinChannelId, rulesChannelId) {
-  return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
+  const buttons = [];
+  if (validId(howToJoinChannelId)) {
+    buttons.push(new ButtonBuilder()
       .setLabel('How to Join')
       .setEmoji('📘')
       .setStyle(ButtonStyle.Link)
-      .setURL(`https://discord.com/channels/${guildId}/${howToJoinChannelId}`),
-    new ButtonBuilder()
+      .setURL(`https://discord.com/channels/${guildId}/${howToJoinChannelId}`));
+  }
+  if (validId(rulesChannelId)) {
+    buttons.push(new ButtonBuilder()
       .setLabel('Server Rules')
       .setEmoji('📜')
       .setStyle(ButtonStyle.Link)
-      .setURL(`https://discord.com/channels/${guildId}/${rulesChannelId}`),
-  )];
+      .setURL(`https://discord.com/channels/${guildId}/${rulesChannelId}`));
+  }
+  return buttons.length ? [new ActionRowBuilder().addComponents(buttons)] : [];
 }
 
 async function welcomeNewMember(member, db, client) {
@@ -36,27 +40,20 @@ async function welcomeNewMember(member, db, client) {
   const channelId = getConfigValue(db, 'WELCOME_CHANNEL_ID');
   const howToJoinChannelId = getConfigValue(db, 'HOW_TO_JOIN_CHANNEL_ID');
   const rulesChannelId = getConfigValue(db, 'SERVER_RULES_CHANNEL_ID');
-  if (![channelId, howToJoinChannelId, rulesChannelId].every(validId)) {
-    console.warn('Welcome message skipped: configure welcome, how-to-join, and server-rules channels with /staffconfig channel.');
+  if (!validId(channelId)) {
+    console.warn('Welcome message skipped: configure the welcome channel with /staffconfig channel.');
     return null;
   }
 
   let welcomeChannel;
-  let howToJoinChannel;
-  let rulesChannel;
   try {
-    [welcomeChannel, howToJoinChannel, rulesChannel] = await Promise.all([
-      client.channels.fetch(channelId),
-      member.guild.channels.fetch(howToJoinChannelId),
-      member.guild.channels.fetch(rulesChannelId),
-    ]);
+    welcomeChannel = await client.channels.fetch(channelId);
   } catch (error) {
-    console.error('Could not fetch a configured welcome channel:', error.message);
+    console.error('Could not fetch the configured welcome channel:', error.message);
     return null;
   }
-  if (welcomeChannel?.guildId !== member.guild.id || !welcomeChannel.isTextBased() || !welcomeChannel.send
-    || !howToJoinChannel?.isTextBased() || !rulesChannel?.isTextBased()) {
-    console.error('Welcome message skipped: configured welcome, how-to-join, and rules channels must be text channels in this server.');
+  if (welcomeChannel?.guildId !== member.guild.id || !welcomeChannel.isTextBased() || !welcomeChannel.send) {
+    console.error('Welcome message skipped: the configured welcome channel must be a text channel in this server.');
     return null;
   }
   const botMember = member.guild.members.me;
@@ -68,7 +65,14 @@ async function welcomeNewMember(member, db, client) {
     return null;
   }
 
-  const customized = applyPanelCustomization(db, 'welcome', buildWelcomeEmbed(member), buildWelcomeComponents(member.guild.id, howToJoinChannelId, rulesChannelId));
+  const customized = applyPanelCustomization(db, 'welcome', buildWelcomeEmbed(member), buildWelcomeComponents(member.guild.id, howToJoinChannelId, rulesChannelId), {
+    member: `<@${member.id}>`,
+    member_id: member.id,
+    member_name: member.user.username ?? member.user.globalName ?? member.id,
+    member_count: String(member.guild.memberCount ?? ''),
+    server_name: member.guild.name,
+    server_id: member.guild.id,
+  });
   const panel = getPanelEditorConfig(db, 'welcome');
   if (panel.headerImageUrl && panel.headerImagePosition === 'top') {
     await welcomeChannel.send({ embeds: [new EmbedBuilder().setImage(panel.headerImageUrl)], allowedMentions: { parse: [] } });

@@ -2,6 +2,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  MessageFlags,
   ModalBuilder,
   StringSelectMenuBuilder,
   TextInputBuilder,
@@ -11,6 +12,7 @@ const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, makeEmbed, setConfigValue } = require('../utils/discord');
 const { formDashboardPayload } = require('./universalForms');
+const { testingPanelDashboardPayload } = require('./testingPanels');
 
 const formCatalog = {
   report: {
@@ -62,11 +64,18 @@ function formsDashboardPayload(db) {
       .setCustomId('mgmt:forms:select')
       .setPlaceholder('Choose a form')
       .addOptions(Object.entries(formCatalog).map(([value, form]) => ({ label: form.label, value })))),
-    new ActionRowBuilder().addComponents(new ButtonBuilder()
-      .setCustomId('mgmt:uf:dashboard')
-      .setLabel('Open Universal Form Builder')
-      .setEmoji('🧩')
-      .setStyle(ButtonStyle.Primary))],
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('mgmt:uf:dashboard')
+        .setLabel('Open Universal Form Builder')
+        .setEmoji('🧩')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId('mgmt:testing:dashboard')
+        .setLabel('Open Testing Panel Builder')
+        .setEmoji('🧪')
+        .setStyle(ButtonStyle.Secondary),
+    )],
   };
 }
 
@@ -113,10 +122,16 @@ function saveQuestion(db, formKey, questionKey, label, placeholder) {
 
 async function handleFormsCommand(interaction, ctx) {
   if (interaction.commandName !== 'forms') return null;
-  if (!await ensureManagement(interaction, ctx.db)) return;
   const action = interaction.options.getSubcommand();
+  if (action === 'builder' && typeof interaction.deferReply === 'function') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  }
+  if (!await ensureManagement(interaction, ctx.db)) return;
   if (action === 'builder') {
-    return interaction.reply({ ...formDashboardPayload(ctx.db, interaction.guildId), ephemeral: true });
+    const payload = formDashboardPayload(ctx.db, interaction.guildId);
+    return interaction.deferred
+      ? interaction.editReply({ ...payload, flags: MessageFlags.Ephemeral })
+      : interaction.reply({ ...payload, ephemeral: true });
   }
   if (action === 'list') {
     const formKey = interaction.options.getString('form');
@@ -140,8 +155,19 @@ async function handleFormsCommand(interaction, ctx) {
 }
 
 async function openFormsDashboard(interaction, ctx) {
+  if (typeof interaction.deferReply === 'function') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  }
+
   if (!await ensureManagement(interaction, ctx.db)) return;
-  return interaction.reply({ ...formsDashboardPayload(ctx.db), ephemeral: true });
+  const payload = formsDashboardPayload(ctx.db);
+  return interaction.deferred
+    ? interaction.editReply({ ...payload, flags: MessageFlags.Ephemeral })
+    : interaction.reply({ ...payload, ephemeral: true });
+}
+
+function testingDashboardPayload(db, guildId) {
+  return testingPanelDashboardPayload(db, guildId);
 }
 
 async function handleFormsSelect(interaction, ctx) {
@@ -177,4 +203,5 @@ module.exports = {
   handleFormsCommand,
   handleFormsSelect,
   openFormsDashboard,
+  testingDashboardPayload,
 };

@@ -30,6 +30,10 @@ const panelDefinitions = {
   economy_daily: { label: 'Daily Economy Panel', title: '💰 GV GR | DAILY ECONOMY', description: 'Wallet, games, and shop.', color: '#1F7AE0' },
   economy_games: { label: 'Games Arcade', title: '🎮 GV GR Games Arcade', description: 'Choose a game below. Wagers are limited to {{max_bet}}. Completed results are private unless you choose to share them.', color: '#1F7AE0' },
   economy_game_result: { label: 'Economy Game Results', title: '🎮 {{game_name}} Result', description: '<@{{player_id}}> {{result}}\n\n**Wager:** {{wager}}\n**Payout:** {{payout}}', color: '#1F7AE0' },
+  giveaway: { label: 'Giveaway', title: '🎁 {{prize}}', description: '**Winners:** {{winner_count}}\n**Entries:** {{entries}}\n**Ends:** {{ends_at}}', color: '#F1C40F' },
+  connect_four_challenge: { label: 'Connect Four Challenge', title: '🟡 CONNECT FOUR CHALLENGE', description: 'A player is looking for an opponent!', color: '#F1C40F' },
+  connect_four_active: { label: 'Connect Four Active Match', title: '🔴 CONNECT FOUR', description: 'Match in progress.', color: '#E74C3C' },
+  connect_four_completed: { label: 'Connect Four Completed Match', title: '🏆 CONNECT FOUR COMPLETE', description: 'The match has finished.', color: '#36A765' },
   ticket_citation: { label: 'Public Citation Ticket', title: '🚔 Citation • Ticket #{{ticket_id}}', description: 'A citation was issued to {{member}}. Review the details below and pay using your GV GR wallet.', color: '#E6B83F' },
   police_dashboard: { label: 'Police Dashboard', title: '🚓 GV GR Police Dashboard', description: 'Public dashboard • Police and Management controls are role-restricted. Ticket results and lookups are private.', color: '#8B63C7' },
   shop: { label: 'Economy Shop', title: '🛍️ GV GR Shop', description: 'Browse available GV GR products.', color: '#9B5DE5', buttonPosition: 'inside' },
@@ -68,6 +72,20 @@ function interpolatePanelText(value, variables = {}) {
   return String(value ?? '').replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (token, key) => (
     Object.hasOwn(variables, key) ? String(variables[key]) : token
   ));
+}
+
+function panelVariables(variables = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    member: '@Example Member',
+    member_id: '',
+    member_name: '',
+    member_count: '',
+    server_name: '',
+    server_id: config.SERVER_ID,
+    current_time: `<t:${now}:F>`,
+    ...variables,
+  };
 }
 
 function renderPanelEmbed(db, panelKey, variables = {}) {
@@ -116,6 +134,7 @@ function getPanelEditorConfig(db, panelKey) {
 function applyPanelCustomization(db, panelKey, embed, components = [], variables = {}) {
   const row = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
   if (!row) return { embed, components };
+  variables = panelVariables(variables);
   const color = parseHex(row.color_hex);
   if (row.title) embed.setTitle(interpolatePanelText(row.title, variables));
   if (row.description != null) embed.setDescription(interpolatePanelText(row.description, variables) || ' ');

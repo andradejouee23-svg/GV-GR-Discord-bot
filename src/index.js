@@ -29,7 +29,18 @@ const {
   handleTownJobsManagementModal,
   handleTownJobsManagementSelect,
 } = require('./commands/townJobs');
-const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleShopPurchaseRoleSelect, handleTransferUserSelect, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
+const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleShopPurchaseRoleSelect, handleTransferUserSelect, processConnectFourTimers, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
+const { handleGiveawayButton, handleGiveawayCommand, processGiveaways } = require('./commands/giveaways');
+const {
+  handleTestingPanelAnswer,
+  handleTestingPanelAction,
+  handleTestingPanelButton,
+  handleTestingPanelLinkedButton,
+  handleTestingPanelModal,
+  handleTestingPanelSelect,
+  openTestingPanelById,
+} = require('./commands/testingPanels');
+const { handleEmergencyCommand } = require('./commands/emergencyRecovery');
 const { handlePanelEditorButton, handlePanelEditorChannelSelect, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
 const {
   handleCustomPanelButton,
@@ -46,6 +57,8 @@ const {
   handleUniversalFormsButtonAction,
   handleUniversalFormsModal,
   handleUniversalFormsSelect,
+  handleTestingAnswer,
+  handleButtonChoiceAnswer,
   submitFormPage,
 } = require('./commands/universalForms');
 const { handleSalaryCommand } = require('./commands/salaries');
@@ -81,6 +94,7 @@ const {
 } = require('./commands/staffManagement');
 const { logMessageDeletion } = require('./events/messageDelete');
 const { welcomeNewMember } = require('./events/memberJoin');
+const { acknowledgeModalSubmit } = require('./utils/interaction');
 
 function requireSetup() {
   const missing = [];
@@ -97,11 +111,15 @@ function requireSetup() {
 
 if (requireSetup()) {
   const db = createDatabase(config.DATABASE_PATH);
+  const storageVerification = db._gvStorageVerification;
+  console.log(`SQLite storage: ${storageVerification.databasePath}`);
+  console.log(`SQLite verification: ${storageVerification.quickCheck}; ${storageVerification.tableCount} tables; persistentVolume=${storageVerification.persistentVolume}`);
   const completePastEvents = () => {
     db.prepare("UPDATE events SET status = 'completed' WHERE status = 'scheduled' AND starts_at <= ?")
       .run(new Date().toISOString());
   };
   const runStaffTasks = async () => {
+    try { await processGiveaways(client, db); } catch (error) { console.error('Giveaway processing failed:', error); }
     try {
       await processTicketDeadlines(client, db);
     } catch (error) {
@@ -140,8 +158,10 @@ if (requireSetup()) {
   });
   const context = { client, db, config };
   const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+  context.rest = rest;
   let isClosing = false;
   let staffTaskTimer;
+  let connectFourTimerTask;
 
   async function closeBot() {
     if (isClosing) return;
@@ -149,6 +169,7 @@ if (requireSetup()) {
     try {
       clearInterval(eventStatusTimer);
       if (staffTaskTimer) clearInterval(staffTaskTimer);
+      if (connectFourTimerTask) clearInterval(connectFourTimerTask);
       client.destroy();
       db.close();
     } catch (error) {
@@ -165,6 +186,10 @@ if (requireSetup()) {
     await runStaffTasks();
     staffTaskTimer = setInterval(runStaffTasks, 15 * 60 * 1000);
     staffTaskTimer.unref();
+    connectFourTimerTask = setInterval(() => {
+      processConnectFourTimers(client, db).catch((error) => console.error('Connect Four timer processing failed:', error));
+    }, 10_000);
+    connectFourTimerTask.unref();
     try {
       await rest.put(
         Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, config.SERVER_ID),
@@ -186,7 +211,7 @@ if (requireSetup()) {
       }
 
       if (interaction.isChatInputCommand()) {
-        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleSafetyCommand];
+        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleGiveawayCommand, handleEmergencyCommand, handleSafetyCommand];
         for (const handler of handlers) {
           const result = await handler(interaction, context);
           if (result !== null && result !== undefined) return;
@@ -199,6 +224,26 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
+        if (interaction.customId.startsWith('gv:testing_panel:')) {
+          const testingAnswer = await handleTestingPanelAnswer(interaction, context);
+          if (testingAnswer !== null && testingAnswer !== undefined) return testingAnswer;
+        }
+        if (interaction.customId.startsWith('gv:testing_panel:open:')) {
+          const panelId = interaction.customId.split(':').at(-1);
+          return openTestingPanelById(interaction, context, panelId);
+        }
+        const testingPanelLink = await handleTestingPanelLinkedButton(interaction, context);
+        if (testingPanelLink !== null && testingPanelLink !== undefined) return testingPanelLink;
+        const giveawayResult = await handleGiveawayButton(interaction, context);
+        if (giveawayResult !== null && giveawayResult !== undefined) return giveawayResult;
+        if (interaction.customId.startsWith('gv:form:testing:')) {
+          const testingResult = await handleTestingAnswer(interaction, context);
+          if (testingResult !== null && testingResult !== undefined) return testingResult;
+        }
+        if (interaction.customId.startsWith('gv:form:abcd')) {
+          const abcdResult = await handleButtonChoiceAnswer(interaction, context);
+          if (abcdResult !== null && abcdResult !== undefined) return abcdResult;
+        }
         const linkedFormResult = await handleLinkedFormButton(interaction, context);
         if (linkedFormResult !== null) return linkedFormResult;
         if (interaction.customId.startsWith('gv:custom_panel:')) return handleCustomPanelButton(interaction, context);
@@ -209,6 +254,11 @@ if (requireSetup()) {
           const result = await handleUniversalFormsButtonAction(interaction, context);
           if (result !== null) return result;
           return handleUniversalFormsButton(interaction, context);
+        }
+        if (interaction.customId.startsWith('mgmt:testing:')) {
+          const actionResult = await handleTestingPanelAction(interaction, context);
+          if (actionResult !== null && actionResult !== undefined) return actionResult;
+          return handleTestingPanelButton(interaction, context);
         }
         if (interaction.customId === 'mgmt:economy') return handleEconomyManagementButton(interaction, context);
         if (interaction.customId.startsWith('mgmt:applications:')) return handleApplicationsDashboardButton(interaction, context);
@@ -249,6 +299,9 @@ if (requireSetup()) {
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:uf:')) {
         return handleUniversalFormsSelect(interaction, context);
       }
+      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:testing:')) {
+        return handleTestingPanelSelect(interaction, context);
+      }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:custom_panel:')) {
         return handleCustomPanelSelect(interaction, context);
       }
@@ -270,6 +323,9 @@ if (requireSetup()) {
       if (interaction.isStringSelectMenu() && interaction.customId === 'gv:economy:games:select') {
         return handleEconomyGameSelect(interaction, context);
       }
+      if (interaction.isStringSelectMenu() && interaction.customId === 'gv:police:notify_select') {
+        return require('./commands/tickets').handlePoliceSelect(interaction, context);
+      }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:vehicle:')) {
         return require('./commands/vehicles').handleVehicleManagementSelect(interaction, context);
       }
@@ -289,6 +345,8 @@ if (requireSetup()) {
         if (interaction.customId === 'owner:select_staff') return handleOwnerHistorySelect(interaction, context);
       }
       if (interaction.isModalSubmit()) {
+        await acknowledgeModalSubmit(interaction);
+        if (interaction.customId.startsWith('mgmt:testing:modal:')) return handleTestingPanelModal(interaction, context);
         if (interaction.customId.startsWith('gv:ticket:')) return handleTicketModal(interaction, context);
         if (interaction.customId.startsWith('gv:police:')) return handlePoliceModal(interaction, context);
         if (interaction.customId.startsWith('gv:form:submit:')) return submitFormPage(interaction, context);
@@ -309,6 +367,10 @@ if (requireSetup()) {
         if (interaction.customId.startsWith('mgmt:shift_modal:')) return handleManagementShiftModal(interaction, context);
       }
     } catch (error) {
+      if (error?.code === 10062) {
+        console.warn('Discord interaction expired before it could be acknowledged.');
+        return;
+      }
       console.error('Interaction failed:', error);
       if (!interaction.isRepliable() || interaction.replied || interaction.deferred) {
         if (interaction.isRepliable() && (interaction.replied || interaction.deferred)) {

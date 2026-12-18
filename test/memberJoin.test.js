@@ -83,3 +83,35 @@ test('welcome embed preserves the avatar while panel editor customizes buttons l
   assert.equal(sent[0].embeds[0].data.thumbnail.url, avatarUrl);
   assert.deepEqual(sent[0].components[0].components.map((button) => button.data.label), ['Start Here', 'Community Rules']);
 });
+
+test('welcome delivery works with only the welcome channel configured', async (t) => {
+  const db = makeTempDatabase(t);
+  setConfigValue(db, 'WELCOME_CHANNEL_ID', welcomeId);
+  const guild = {
+    id: config.SERVER_ID,
+    name: 'Greenville Roleplay',
+    memberCount: 123,
+    members: { me: {} },
+  };
+  const member = {
+    id: 'player-id',
+    guild,
+    user: { displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/player/avatar.png' },
+  };
+  const sent = [];
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: welcomeId,
+        guildId: guild.id,
+        isTextBased: () => true,
+        permissionsFor: () => ({ has: () => true }),
+        send: async (payload) => { sent.push(payload); return payload; },
+      }),
+    },
+  };
+  const result = await welcomeNewMember(member, db, client);
+  assert.ok(result);
+  assert.equal(result.components.length, 0);
+  assert.equal(sent.length, 1);
+});

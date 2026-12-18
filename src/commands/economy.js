@@ -40,6 +40,13 @@ const {
   startChickenRoad,
 } = require('../services/economyGames');
 const {
+  COLUMNS,
+  createChallenge,
+  dropPiece,
+  getBoard,
+  getWinner,
+} = require('../services/connectFour');
+const {
   getConfigValue,
   getInteractionMember,
   makeEmbed,
@@ -1738,9 +1745,54 @@ async function handleDailyRewardCommand(interaction, ctx) {
   return interaction.reply({ embeds: [makeEmbed(config.EMBED_COLORS.active, '🎁 Daily Reward Claimed', `You claimed **${formatCurrency(result.amount, settings.currencyName)}**.\n**Wallet:** ${formatCurrency(result.walletAfter, settings.currencyName)}`)], ephemeral: true });
 }
 
-async function handleEconomyGameSelect(interaction) {
+async function handleEconomyGameSelect(interaction, ctx) {
+  const c4Menu = interaction.customId.match(/^gv:economy:c4_menu:([a-f0-9-]{36})$/);
+  if (c4Menu && ctx) {
+    const match = ctx.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(c4Menu[1]);
+    if (!match || (interaction.user.id !== match.host_id && interaction.user.id !== match.opponent_id)) {
+      return interaction.reply({ content: 'Only match players can use match options.', ephemeral: true });
+    }
+    const action = interaction.values[0];
+    if (action === 'addfunds') {
+      return interaction.showModal(connectFourAddFundsModal(match.match_id));
+    }
+    if (action === 'info') {
+      return interaction.reply({
+        content: `**Connect Four Match \`${match.match_id.slice(0, 8)}\`**\nHost: <@${match.host_id}>\nOpponent: ${match.opponent_id ? `<@${match.opponent_id}>` : 'Waiting'}\nEntry: ${formatCurrency(match.entry_fee, getEconomySettings(ctx.db).currencyName)}\nPrize pool: ${formatCurrency(match.prize_pool, getEconomySettings(ctx.db).currencyName)}\nTimer: ${connectFourTimerText(match)}\nMoves: ${match.move_count}\nStatus: ${match.status}`,
+        ephemeral: true,
+      });
+    }
+    if (action === 'leave') {
+      return interaction.reply({
+        content: 'Leaving forfeits the match. Confirm below.',
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`gv:economy:c4_leave_confirm:${match.match_id}:${interaction.user.id}`).setLabel('Confirm Forfeit').setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId(`gv:economy:c4_leave_cancel:${match.match_id}`).setLabel('Stay').setStyle(ButtonStyle.Secondary),
+        )],
+        ephemeral: true,
+      });
+    }
+    if (action === 'notify') {
+      const now = new Date();
+      const key = `connect_four_notify:${match.match_id}:${interaction.user.id}:${match.move_count}`;
+      if (ctx.db.prepare("SELECT 1 FROM economy_transactions WHERE idempotency_key = ?").get(key)) {
+        return interaction.reply({ content: 'A turn notification was already sent for this move.', ephemeral: true });
+      }
+      try {
+        const recipient = await interaction.client.users.fetch(match.turn_user_id);
+        await recipient.send({ content: `It is your turn in Connect Four match \`${match.match_id.slice(0, 8)}\`.`, allowedMentions: { parse: [] } });
+        const account = ensureEconomyAccount(ctx.db, interaction.user.id, now.toISOString());
+        recordEconomyTransaction(ctx.db, { userId: interaction.user.id, relatedUserId: match.turn_user_id, type: 'connect_four_notify', amount: 0, walletAfter: account.wallet_balance, bankAfter: account.bank_balance, description: 'Connect Four turn notification', metadata: { matchId: match.match_id }, idempotencyKey: key, now: now.toISOString() });
+        return interaction.reply({ content: 'Turn notification sent.', ephemeral: true });
+      } catch (error) {
+        console.error('Could not send Connect Four turn notification:', error.message);
+        return interaction.reply({ content: 'I could not send the turn notification.', ephemeral: true });
+      }
+    }
+  }
   if (interaction.customId !== 'gv:economy:games:select') return null;
   const gameType = interaction.values[0];
+  if (gameType === 'connect_four') return interaction.showModal(connectFourSetupModal());
   if (!['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw'].includes(gameType)) {
     return interaction.reply({ content: 'Choose a game from the available list.', ephemeral: true });
   }
@@ -1850,6 +1902,7 @@ function economyGamesMenu() {
     { label: 'Mines', value: 'mines', emoji: '💎' },
     { label: 'Risk Roll', value: 'risk_roll', emoji: '🎯' },
     { label: 'Lucky Draw', value: 'lucky_draw', emoji: '🍀' },
+    { label: 'Connect Four', value: 'connect_four', emoji: '🔴' },
   ];
   return Array.from({ length: Math.ceil(games.length / 5) }, (_, row) => (
     new ActionRowBuilder().addComponents(games.slice(row * 5, row * 5 + 5).map((game) => (
@@ -1860,6 +1913,145 @@ function economyGamesMenu() {
         .setStyle(game.value === 'mines' ? ButtonStyle.Success : ButtonStyle.Secondary)
     ))
   )));
+}
+
+function connectFourSetupModal(currencyName = 'Dollars') {
+  return new ModalBuilder()
+    .setCustomId('gv:economy:modal:connect_four:setup')
+    .setTitle(`Connect Four Setup • ${currencyName}`)
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder()
+        .setCustomId('wager')
+        .setLabel('Entry wager')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setMaxLength(12)
+        .setPlaceholder('0, 100, 250, 500, or 1000')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder()
+        .setCustomId('timer')
+        .setLabel('Turn timer: 30, 60, 120, 300, or 0')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setMaxLength(3)
+        .setValue('60')),
+    );
+}
+
+function connectFourBoardText(board) {
+  const pieces = { 0: '⚪', 1: '🟡', 2: '🔴' };
+  return board.map((row) => row.map((piece) => pieces[piece]).join(' ')).join('\n');
+}
+
+function connectFourTimerText(match) {
+  if (!match.timer_seconds) return 'No limit';
+  return `${match.timer_seconds} seconds`;
+}
+
+function connectFourChallengePayload(db, match) {
+  const settings = getEconomySettings(db);
+  const variables = {
+    game_name: 'Connect Four',
+    host: `<@${match.host_id}>`,
+    opponent: match.opponent_id ? `<@${match.opponent_id}>` : 'Waiting',
+    entry_fee: formatCurrency(match.entry_fee, settings.currencyName),
+    prize_pool: formatCurrency(match.prize_pool, settings.currencyName),
+    potential_prize_pool: formatCurrency(match.entry_fee * 2, settings.currencyName),
+    turn_timer: connectFourTimerText(match),
+    current_turn: match.turn_user_id ? `<@${match.turn_user_id}>` : 'Waiting',
+    game_status: match.status === 'waiting' ? 'Waiting for Player' : match.status,
+    winner: match.winner_id ? `<@${match.winner_id}>` : 'None',
+    match_id: match.match_id,
+    move_count: String(match.move_count),
+  };
+  const embed = renderPanelEmbed(db, 'connect_four_challenge', variables);
+  const container = new ContainerBuilder().setAccentColor(embed.data.color ?? config.EMBED_COLORS.warning);
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `${embed.data.title ? `## ${embed.data.title}` : '## 🟡 CONNECT FOUR CHALLENGE'}\n${embed.data.description || 'A player is looking for an opponent!'}`,
+  ));
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `**Host:** <@${match.host_id}>\n**Entry Fee:** ${formatCurrency(match.entry_fee, settings.currencyName)}\n**Potential Prize Pool:** ${formatCurrency(match.entry_fee * 2, settings.currencyName)}\n**Turn Timer:** ${connectFourTimerText(match)}\n**Players:** 1/2\n**Status:** Waiting for Player\n**Match ID:** \`${match.match_id.slice(0, 8)}\``,
+  ));
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`gv:economy:c4_join:${match.match_id}`).setLabel('Join Challenge').setEmoji('⚔️').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`gv:economy:c4_cancel:${match.match_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
+  ));
+  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
+}
+
+function connectFourActiveComponents(match) {
+  const columns = Array.from({ length: COLUMNS }, (_, column) => new ButtonBuilder()
+    .setCustomId(`gv:economy:c4_move:${match.match_id}:${column}`)
+    .setLabel(String(column + 1))
+    .setEmoji(['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣'][column])
+    .setStyle(ButtonStyle.Secondary));
+  return [
+    new ActionRowBuilder().addComponents(columns.slice(0, 5)),
+    new ActionRowBuilder().addComponents(columns.slice(5)),
+    new ActionRowBuilder().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`gv:economy:c4_menu:${match.match_id}`)
+        .setPlaceholder('Match options')
+        .addOptions(
+          { label: 'Leave Match', value: 'leave', description: 'Confirm a forfeit' },
+          { label: 'Notify Player', value: 'notify', description: 'Remind the current player' },
+          { label: 'Game Info', value: 'info', description: 'View private match details' },
+        )),
+  ];
+}
+
+function connectFourActivePayload(db, match) {
+  const settings = getEconomySettings(db);
+  const board = getBoard(match);
+  const variables = {
+    game_name: 'Connect Four',
+    host: `<@${match.host_id}>`,
+    opponent: `<@${match.opponent_id}>`,
+    entry_fee: formatCurrency(match.entry_fee, settings.currencyName),
+    prize_pool: formatCurrency(match.prize_pool, settings.currencyName),
+    turn_timer: connectFourTimerText(match),
+    current_turn: `<@${match.turn_user_id}>`,
+    game_status: 'Active',
+    winner: 'None',
+    match_id: match.match_id,
+    move_count: String(match.move_count),
+  };
+  const embed = renderPanelEmbed(db, 'connect_four_active', variables);
+  const container = new ContainerBuilder().setAccentColor(embed.data.color ?? config.EMBED_COLORS.error);
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `${embed.data.title ? `## ${embed.data.title}` : '## 🔴 CONNECT FOUR'}\n**Host:** <@${match.host_id}>  •  **Opponent:** <@${match.opponent_id}>`,
+  ));
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(connectFourBoardText(board)));
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `**Current Turn:** <@${match.turn_user_id}>  •  **Moves:** ${match.move_count}\n**Entry Fee:** ${formatCurrency(match.entry_fee, settings.currencyName)}  •  **Prize Pool:** ${formatCurrency(match.prize_pool, settings.currencyName)}\n**Turn Timer:** ${connectFourTimerText(match)}  •  **Match:** \`${match.match_id.slice(0, 8)}\``,
+  ));
+  for (const row of connectFourActiveComponents(match)) container.addActionRowComponents(row);
+  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
+}
+
+function connectFourCompletedPayload(db, match) {
+  const settings = getEconomySettings(db);
+  const variables = {
+    game_name: 'Connect Four',
+    host: `<@${match.host_id}>`,
+    opponent: `<@${match.opponent_id}>`,
+    winner: match.winner_id ? `<@${match.winner_id}>` : 'Draw',
+    entry_fee: formatCurrency(match.entry_fee, settings.currencyName),
+    prize_pool: formatCurrency(match.prize_pool, settings.currencyName),
+    match_id: match.match_id,
+    move_count: String(match.move_count),
+  };
+  const embed = renderPanelEmbed(db, 'connect_four_completed', variables);
+  const container = new ContainerBuilder().setAccentColor(embed.data.color ?? config.EMBED_COLORS.active);
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `${embed.data.title ? `## ${embed.data.title}` : '## 🏆 CONNECT FOUR COMPLETE'}\n**Winner:** ${match.winner_id ? `<@${match.winner_id}>` : 'Draw'}  •  **Moves:** ${match.move_count}\n**Prize Pool:** ${formatCurrency(match.prize_pool, settings.currencyName)}  •  **Match:** \`${match.match_id.slice(0, 8)}\``,
+  ));
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(connectFourBoardText(getBoard(match))));
+  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
 }
 
 function gameBetModal(gameType) {
@@ -2227,9 +2419,250 @@ async function startQuickGame(interaction, ctx, gameType, bet, choice) {
   return interaction.reply(completedGamePayload(ctx.db, interaction, gameType, details[gameType], bet, result.payout, embed));
 }
 
+async function processConnectFourTimers(client, db, now = new Date()) {
+  const matches = db.prepare("SELECT * FROM connect_four_matches WHERE status = 'active' AND timer_seconds IS NOT NULL").all();
+  for (const match of matches) {
+    if (!match.turn_started_at || !match.turn_user_id) continue;
+    const deadline = Date.parse(match.turn_started_at) + match.timer_seconds * 1000;
+    if (deadline > now.getTime()) continue;
+    const result = db.transaction(() => {
+      const current = db.prepare("SELECT * FROM connect_four_matches WHERE match_id = ? AND status = 'active'").get(match.match_id);
+      if (!current || current.turn_started_at !== match.turn_started_at) return null;
+      const winnerId = current.host_id === current.turn_user_id ? current.opponent_id : current.host_id;
+      const account = ensureEconomyAccount(db, winnerId, now.toISOString());
+      const walletAfter = account.wallet_balance + current.prize_pool;
+      db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+        .run(walletAfter, account.lifetime_earnings + current.prize_pool, winnerId);
+      recordEconomyTransaction(db, { userId: winnerId, relatedUserId: current.turn_user_id, type: 'connect_four_timeout_payout', amount: current.prize_pool, walletAfter, bankAfter: account.bank_balance, description: `Connect Four timeout win for match ${current.match_id}`, metadata: { matchId: current.match_id }, idempotencyKey: `c4:${current.match_id}:timeout-payout`, now: now.toISOString() });
+      db.prepare("UPDATE connect_four_matches SET status = 'won', winner_id = ?, turn_user_id = NULL, payout_status = 'paid', resolved_at = ?, updated_at = ? WHERE match_id = ? AND status = 'active'")
+        .run(winnerId, now.toISOString(), now.toISOString(), current.match_id);
+      return db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(current.match_id);
+    })();
+    if (!result) continue;
+    try {
+      const channel = await client.channels.fetch(result.channel_id);
+      const message = channel?.isTextBased() ? await channel.messages.fetch(result.message_id) : null;
+      if (message) await message.edit(connectFourCompletedPayload(db, result));
+    } catch (error) {
+      console.error('Could not update timed-out Connect Four match:', error.message);
+    }
+  }
+}
+
 async function handleGameButton(interaction, ctx) {
   const shareMatch = interaction.customId.match(/^gv:economy:share:([a-f0-9-]{36})$/);
   if (shareMatch) return shareGameResult(interaction, ctx, shareMatch[1]);
+  const c4Publish = interaction.customId.match(/^gv:economy:c4_publish:([a-f0-9-]{36})$/);
+  if (c4Publish) {
+    const matchId = c4Publish[1];
+    const match = ctx.db.prepare("SELECT * FROM connect_four_matches WHERE match_id = ? AND host_id = ? AND status = 'waiting'")
+      .get(matchId, interaction.user.id);
+    if (!match) return interaction.reply({ content: 'This Connect Four challenge is no longer available.', ephemeral: true });
+    const isPublishing = match.channel_id === 'publishing' && match.message_id === 'publishing';
+    if (isPublishing && Date.parse(match.updated_at) + 30_000 > Date.now()) {
+      return interaction.reply({ content: 'This Connect Four challenge is already being published.', ephemeral: true });
+    }
+    if (isPublishing) {
+      ctx.db.prepare("UPDATE connect_four_matches SET channel_id = NULL, message_id = NULL WHERE match_id = ?").run(matchId);
+    }
+    if (!isPublishing && match.channel_id && match.message_id) {
+      return interaction.reply({ content: 'This Connect Four challenge has already been published.', ephemeral: true });
+    }
+    const claimed = ctx.db.prepare(`
+      UPDATE connect_four_matches SET channel_id = 'publishing', message_id = 'publishing', updated_at = ?
+      WHERE match_id = ? AND host_id = ? AND status = 'waiting' AND channel_id IS NULL AND message_id IS NULL
+    `).run(new Date().toISOString(), matchId, interaction.user.id);
+    if (!claimed.changes) {
+      const current = ctx.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ? AND host_id = ?').get(matchId, interaction.user.id);
+      const content = current?.channel_id && current?.message_id
+        ? 'This Connect Four challenge has already been published.'
+        : 'This Connect Four challenge is no longer available.';
+      return interaction.reply({ content, ephemeral: true });
+    }
+    const settings = getEconomySettings(ctx.db);
+    const channelId = settings.victoryChannelId || settings.channelId;
+    if (!validId(channelId)) {
+      ctx.db.prepare("UPDATE connect_four_matches SET channel_id = NULL, message_id = NULL WHERE match_id = ?").run(matchId);
+      return interaction.reply({ content: 'Configure the Economy Victory Channel or Economy Panel Channel before publishing challenges.', ephemeral: true });
+    }
+    try {
+      const channel = await interaction.client.channels.fetch(channelId);
+      if (!channel?.isTextBased() || !channel.send) {
+        ctx.db.prepare("UPDATE connect_four_matches SET channel_id = NULL, message_id = NULL WHERE match_id = ?").run(matchId);
+        return interaction.reply({ content: 'The configured public game channel is unavailable.', ephemeral: true });
+      }
+      const payload = connectFourChallengePayload(ctx.db, match);
+      payload.allowedMentions = { parse: [] };
+      const message = await channel.send(payload);
+      const saved = ctx.db.prepare(`
+        UPDATE connect_four_matches SET channel_id = ?, message_id = ?, updated_at = ?
+        WHERE match_id = ? AND status = 'waiting' AND channel_id = 'publishing' AND message_id = 'publishing'
+      `).run(channel.id, message.id, new Date().toISOString(), matchId);
+      if (!saved.changes) {
+        await message.delete().catch(() => {});
+        return interaction.reply({ content: 'The challenge changed before it could be published.', ephemeral: true });
+      }
+      return interaction.reply({ content: `Connect Four challenge published in <#${channel.id}>.`, ephemeral: true });
+    } catch (error) {
+      ctx.db.prepare("UPDATE connect_four_matches SET channel_id = NULL, message_id = NULL WHERE match_id = ?").run(matchId);
+      console.error('Could not publish Connect Four challenge:', error.message);
+      return interaction.reply({ content: 'I could not publish the challenge. Check channel permissions.', ephemeral: true });
+    }
+  }
+  const c4Cancel = interaction.customId.match(/^gv:economy:c4_cancel:([a-f0-9-]{36})$/);
+  if (c4Cancel) {
+    const match = ctx.db.prepare("SELECT * FROM connect_four_matches WHERE match_id = ? AND status = 'waiting'")
+      .get(c4Cancel[1]);
+    if (!match) return interaction.reply({ content: 'This Connect Four challenge is no longer available.', ephemeral: true });
+    if (match.host_id !== interaction.user.id) {
+      return interaction.reply({ content: 'Only the challenge host can cancel this match.', ephemeral: true });
+    }
+    const changed = ctx.db.prepare("UPDATE connect_four_matches SET status = 'cancelled', updated_at = ?, resolved_at = ? WHERE match_id = ? AND host_id = ? AND status = 'waiting'")
+      .run(new Date().toISOString(), new Date().toISOString(), c4Cancel[1], interaction.user.id);
+    if (!changed.changes) return interaction.reply({ content: 'This challenge cannot be cancelled.', ephemeral: true });
+    if (match.channel_id && match.message_id && match.channel_id !== 'publishing') {
+      try {
+        const channel = await interaction.client.channels.fetch(match.channel_id);
+        const message = channel?.isTextBased() ? await channel.messages.fetch(match.message_id) : null;
+        if (message) await message.delete();
+      } catch (error) {
+        console.error(`Could not delete cancelled Connect Four challenge ${match.match_id}:`, error.message);
+      }
+    }
+    return interaction.reply({ content: 'Connect Four challenge cancelled.', ephemeral: true });
+  }
+  const c4Join = interaction.customId.match(/^gv:economy:c4_join:([a-f0-9-]{36})$/);
+  if (c4Join) {
+    const matchId = c4Join[1];
+    const now = new Date();
+    let result;
+    try {
+      result = ctx.db.transaction(() => {
+        const match = ctx.db.prepare("SELECT * FROM connect_four_matches WHERE match_id = ? AND status = 'waiting'").get(matchId);
+        if (!match) return { ok: false, reason: 'missing' };
+        if (match.host_id === interaction.user.id) return { ok: false, reason: 'host' };
+        if (match.opponent_id) return { ok: false, reason: 'joined' };
+        const fee = match.entry_fee;
+        const host = ensureEconomyAccount(ctx.db, match.host_id, now.toISOString());
+        const opponent = ensureEconomyAccount(ctx.db, interaction.user.id, now.toISOString());
+        if (fee > 0 && (host.wallet_balance < fee || opponent.wallet_balance < fee)) return { ok: false, reason: 'funds' };
+        if (fee > 0) {
+          const hostAfter = host.wallet_balance - fee;
+          const opponentAfter = opponent.wallet_balance - fee;
+          ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = ? WHERE user_id = ?').run(hostAfter, match.host_id);
+          ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = ? WHERE user_id = ?').run(opponentAfter, interaction.user.id);
+          recordEconomyTransaction(ctx.db, { userId: match.host_id, relatedUserId: interaction.user.id, type: 'connect_four_entry', amount: fee, walletAfter: hostAfter, bankAfter: host.bank_balance, description: `Connect Four entry for match ${matchId}`, metadata: { matchId }, idempotencyKey: `c4:${matchId}:host`, now: now.toISOString() });
+          recordEconomyTransaction(ctx.db, { userId: interaction.user.id, relatedUserId: match.host_id, type: 'connect_four_entry', amount: fee, walletAfter: opponentAfter, bankAfter: opponent.bank_balance, description: `Connect Four entry for match ${matchId}`, metadata: { matchId }, idempotencyKey: `c4:${matchId}:opponent`, now: now.toISOString() });
+        }
+        const activated = ctx.db.prepare(`
+          UPDATE connect_four_matches SET opponent_id = ?, prize_pool = ?, status = 'active', turn_user_id = ?, turn_started_at = ?, board_json = ?, move_count = 0, updated_at = ?
+          WHERE match_id = ? AND status = 'waiting'
+        `).run(interaction.user.id, fee * 2, match.host_id, now.toISOString(), JSON.stringify(Array.from({ length: 6 }, () => Array(7).fill(0))), now.toISOString(), matchId);
+        if (!activated.changes) return { ok: false, reason: 'missing' };
+        return { ok: true, match: ctx.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(matchId) };
+      })();
+    } catch (error) {
+      return interaction.reply({ content: error.message, ephemeral: true });
+    }
+    if (!result.ok) {
+      const messages = { missing: 'This challenge is no longer waiting.', host: 'The challenge host cannot join their own match.', joined: 'This challenge already has an opponent.', funds: 'Both players need enough wallet funds to join this wager.' };
+      return interaction.reply({ content: messages[result.reason] ?? 'Could not join challenge.', ephemeral: true });
+    }
+    try {
+      const channel = await interaction.client.channels.fetch(result.match.channel_id);
+      const message = channel?.isTextBased() ? await channel.messages.fetch(result.match.message_id) : null;
+      if (message) await message.edit(connectFourActivePayload(ctx.db, result.match));
+    } catch (error) {
+      console.error('Could not activate Connect Four message:', error.message);
+    }
+    return interaction.reply({ content: 'Challenge accepted. The match panel has started.', ephemeral: true });
+  }
+  const c4Move = interaction.customId.match(/^gv:economy:c4_move:([a-f0-9-]{36}):([0-6])$/);
+  if (c4Move) {
+    const [, matchId, rawColumn] = c4Move;
+    const now = new Date();
+    const result = ctx.db.transaction(() => {
+      const match = ctx.db.prepare("SELECT * FROM connect_four_matches WHERE match_id = ? AND status = 'active'").get(matchId);
+      if (!match) return { ok: false, reason: 'missing' };
+      if (!match.opponent_id || match.turn_user_id !== interaction.user.id) return { ok: false, reason: 'turn' };
+      const board = getBoard(match);
+      const playerNumber = match.host_id === interaction.user.id ? 1 : 2;
+      const dropped = dropPiece(board, Number(rawColumn), playerNumber);
+      if (!dropped.ok) return { ok: false, reason: dropped.reason };
+      const moveCount = match.move_count + 1;
+      const winner = getWinner(dropped.board);
+      const draw = !winner && dropped.board.every((row) => row.every((piece) => piece !== 0));
+      if (winner) {
+        const winnerId = playerNumber === 1 ? match.host_id : match.opponent_id;
+        const account = ensureEconomyAccount(ctx.db, winnerId, now.toISOString());
+        const walletAfter = account.wallet_balance + match.prize_pool;
+        ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+          .run(walletAfter, account.lifetime_earnings + match.prize_pool, winnerId);
+        recordEconomyTransaction(ctx.db, { userId: winnerId, relatedUserId: playerNumber === 1 ? match.opponent_id : match.host_id, type: 'connect_four_payout', amount: match.prize_pool, walletAfter, bankAfter: account.bank_balance, description: `Connect Four prize for match ${matchId}`, metadata: { matchId, moveCount }, idempotencyKey: `c4:${matchId}:payout`, now: now.toISOString() });
+        ctx.db.prepare("UPDATE connect_four_matches SET board_json = ?, move_count = ?, status = 'won', winner_id = ?, turn_user_id = NULL, payout_status = 'paid', resolved_at = ?, updated_at = ? WHERE match_id = ? AND status = 'active'")
+          .run(JSON.stringify(dropped.board), moveCount, winnerId, now.toISOString(), now.toISOString(), matchId);
+        return { ok: true, match: ctx.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(matchId) };
+      }
+      if (draw) {
+        for (const [userId, key] of [[match.host_id, 'host'], [match.opponent_id, 'opponent']]) {
+          const account = ensureEconomyAccount(ctx.db, userId, now.toISOString());
+          const walletAfter = account.wallet_balance + match.entry_fee;
+          ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = ? WHERE user_id = ?').run(walletAfter, userId);
+          recordEconomyTransaction(ctx.db, { userId, type: 'connect_four_refund', amount: match.entry_fee, walletAfter, bankAfter: account.bank_balance, description: `Connect Four draw refund for match ${matchId}`, metadata: { matchId, refundKey: key }, idempotencyKey: `c4:${matchId}:draw:${key}`, now: now.toISOString() });
+        }
+        ctx.db.prepare("UPDATE connect_four_matches SET board_json = ?, move_count = ?, status = 'draw', turn_user_id = NULL, payout_status = 'draw_refunded', resolved_at = ?, updated_at = ? WHERE match_id = ? AND status = 'active'")
+          .run(JSON.stringify(dropped.board), moveCount, now.toISOString(), now.toISOString(), matchId);
+        return { ok: true, match: ctx.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(matchId) };
+      }
+      const nextTurn = match.host_id === interaction.user.id ? match.opponent_id : match.host_id;
+      ctx.db.prepare("UPDATE connect_four_matches SET board_json = ?, move_count = ?, turn_user_id = ?, turn_started_at = ?, updated_at = ? WHERE match_id = ? AND status = 'active'")
+        .run(JSON.stringify(dropped.board), moveCount, nextTurn, now.toISOString(), now.toISOString(), matchId);
+      return { ok: true, match: ctx.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(matchId) };
+    })();
+    if (!result.ok) {
+      const messages = { missing: 'This match is no longer active.', turn: 'It is not your turn or you are not a player.', column: 'That column is invalid.', full: 'That column is full.' };
+      return interaction.reply({ content: messages[result.reason] ?? 'That move is unavailable.', ephemeral: true });
+    }
+    try {
+      if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
+      const channel = await interaction.client.channels.fetch(result.match.channel_id);
+      const message = channel?.isTextBased() ? await channel.messages.fetch(result.match.message_id) : null;
+      if (message) {
+        const completed = ['won', 'draw', 'forfeit', 'cancelled'].includes(result.match.status);
+        await message.edit(completed ? connectFourCompletedPayload(ctx.db, result.match) : connectFourActivePayload(ctx.db, result.match));
+      }
+    } catch (error) {
+      console.error('Could not update Connect Four message:', error.message);
+    }
+    return { handled: true };
+  }
+  const c4LeaveCancel = interaction.customId.match(/^gv:economy:c4_leave_cancel:([a-f0-9-]{36})$/);
+  if (c4LeaveCancel) return interaction.update({ content: 'Stayed in the match.', embeds: [], components: [] });
+  const c4LeaveConfirm = interaction.customId.match(/^gv:economy:c4_leave_confirm:([a-f0-9-]{36}):(\d{17,20})$/);
+  if (c4LeaveConfirm) {
+    const [, matchId, forfeitingId] = c4LeaveConfirm;
+    if (interaction.user.id !== forfeitingId) return interaction.reply({ content: 'Only the player leaving can confirm this forfeit.', ephemeral: true });
+    const result = ctx.db.transaction(() => {
+      const match = ctx.db.prepare("SELECT * FROM connect_four_matches WHERE match_id = ? AND status = 'active'").get(matchId);
+      if (!match || (interaction.user.id !== match.host_id && interaction.user.id !== match.opponent_id)) return { ok: false };
+      const winnerId = interaction.user.id === match.host_id ? match.opponent_id : match.host_id;
+      const account = ensureEconomyAccount(ctx.db, winnerId, new Date().toISOString());
+      const walletAfter = account.wallet_balance + match.prize_pool;
+      ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+        .run(walletAfter, account.lifetime_earnings + match.prize_pool, winnerId);
+      recordEconomyTransaction(ctx.db, { userId: winnerId, relatedUserId: forfeitingId, type: 'connect_four_forfeit_payout', amount: match.prize_pool, walletAfter, bankAfter: account.bank_balance, description: `Connect Four forfeit prize for match ${matchId}`, metadata: { matchId }, idempotencyKey: `c4:${matchId}:forfeit-payout`, now: new Date().toISOString() });
+      ctx.db.prepare("UPDATE connect_four_matches SET status = 'forfeit', winner_id = ?, turn_user_id = NULL, payout_status = 'paid', resolved_at = ?, updated_at = ? WHERE match_id = ? AND status = 'active'")
+        .run(winnerId, new Date().toISOString(), new Date().toISOString(), matchId);
+      return { ok: true, match: ctx.db.prepare('SELECT * FROM connect_four_matches WHERE match_id = ?').get(matchId) };
+    })();
+    if (!result.ok) return interaction.reply({ content: 'This match is no longer active.', ephemeral: true });
+    try {
+      const channel = await interaction.client.channels.fetch(result.match.channel_id);
+      const message = channel?.isTextBased() ? await channel.messages.fetch(result.match.message_id) : null;
+      if (message) await message.edit(connectFourCompletedPayload(ctx.db, result.match));
+    } catch {}
+    return interaction.reply({ content: 'Match forfeited. The opponent received the prize pool.', ephemeral: true });
+  }
   const mines = interaction.customId.match(/^gv:economy:game:mines:([a-f0-9-]{36}):(reveal):(\d{1,2})$/);
   const minesCashout = interaction.customId.match(/^gv:economy:game:mines:([a-f0-9-]{36}):(cashout)$/);
   if (mines || minesCashout) {
@@ -3036,6 +3469,42 @@ async function handleEconomyModal(interaction, ctx) {
       return interaction.reply({ content: error.message, ephemeral: true });
     }
   }
+  if (interaction.customId === 'gv:economy:modal:connect_four:setup') {
+    const wager = Number(interaction.fields.getTextInputValue('wager').trim());
+    const timerValue = Number(interaction.fields.getTextInputValue('timer').trim());
+    const maximumBet = getEconomySettings(ctx.db).maximumBet;
+    if (!Number.isSafeInteger(wager) || wager < 0 || wager > maximumBet) {
+      return interaction.reply({ content: `Enter a whole-number wager from 0 to ${maximumBet.toLocaleString('en-US')}.`, ephemeral: true });
+    }
+    if (![0, 30, 60, 120, 300].includes(timerValue)) {
+      return interaction.reply({ content: 'Enter a timer of 30, 60, 120, 300, or 0 for no limit.', ephemeral: true });
+    }
+    if (wager > 0 && ensureEconomyAccount(ctx.db, interaction.user.id).wallet_balance < wager) {
+      return interaction.reply({ content: 'You do not have enough wallet funds for that entry wager.', ephemeral: true });
+    }
+    const match = createChallenge(ctx.db, interaction.guildId, interaction.user.id, wager, timerValue === 0 ? null : timerValue);
+    const settings = getEconomySettings(ctx.db);
+    const preview = renderPanelEmbed(ctx.db, 'connect_four_challenge', {
+      game_name: 'Connect Four',
+      host: `<@${interaction.user.id}>`,
+      entry_fee: formatCurrency(wager, settings.currencyName),
+      potential_prize_pool: formatCurrency(wager * 2, settings.currencyName),
+      turn_timer: timerValue === 0 ? 'No limit' : `${timerValue} seconds`,
+      player_count: '1',
+      game_status: 'Waiting for Player',
+      match_id: match.match_id,
+      move_count: '0',
+      prize_pool: formatCurrency(wager * 2, settings.currencyName),
+    });
+    return interaction.reply({
+      embeds: [preview],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:economy:c4_publish:${match.match_id}`).setLabel('Publish Challenge').setEmoji('📣').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`gv:economy:c4_cancel:${match.match_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
+      )],
+      ephemeral: true,
+    });
+  }
   const gameMatch = interaction.customId.match(/^gv:economy:modal:game:(blackjack|coinflip|roulette|chicken|dice|scratch|slots|mines|risk_roll|lucky_draw)$/);
   if (gameMatch) {
     const bet = Number(interaction.fields.getTextInputValue('bet'));
@@ -3084,6 +3553,7 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
   const purchaseAction = await handleShopPurchaseActionButton(interaction, ctx, routedCustomId);
   if (purchaseAction) return purchaseAction;
   const gameAction = await handleGameButton(interaction, ctx);
+  if (gameAction?.handled) return;
   if (gameAction) return gameAction;
   const transferConfirmation = routedCustomId.match(/^gv:economy:transfer:(confirm|cancel):([a-f0-9-]{36})$/);
   if (transferConfirmation) return handleTransferConfirmation(interaction, ctx, transferConfirmation[1], transferConfirmation[2]);
@@ -3141,8 +3611,9 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
     const result = economyTransactionsEmbed(ctx.db, targetId, targetId === viewerId ? 'Your Transactions' : 'Member Transactions', Number(rawPage), viewerId);
     return interaction.update({ embeds: [result.embed], components: result.components });
   }
-  if (['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw'].some((game) => routedCustomId === `gv:economy:${game}`)) {
+  if (['blackjack', 'coinflip', 'roulette', 'chicken', 'dice', 'scratch', 'slots', 'mines', 'risk_roll', 'lucky_draw', 'connect_four'].some((game) => routedCustomId === `gv:economy:${game}`)) {
     const game = routedCustomId.split(':').at(-1);
+    if (game === 'connect_four') return interaction.showModal(connectFourSetupModal(getEconomySettings(ctx.db).currencyName));
     return interaction.showModal(gameBetModal(game));
   }
   const shopPage = routedCustomId.match(/^gv:economy:shop:page:(\d+)$/);
@@ -3259,8 +3730,11 @@ module.exports = {
   ensureEconomyManagement: ensureManagement,
   getEconomyTransactions,
   processEconomyDailyPanel,
+  processConnectFourTimers,
   sendEconomyDailyPanel,
   economyGamesMenu,
+  connectFourActivePayload,
+  connectFourCompletedPayload,
   handleEconomyGameSelect,
   getPlayerInventory,
   getPlayerPurchaseHistory,
