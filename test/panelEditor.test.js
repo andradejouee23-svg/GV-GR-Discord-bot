@@ -277,22 +277,34 @@ test('Panel review ratings advance once per member and switch to a disabled succ
   }), { db: env.db });
   const values = {
     enabled: 'yes',
-    'button-label': 'Rate this panel',
+    'button-label': '',
     'button-emoji': '👍',
     'rating-emojis': '⭐|☆',
     'success-emoji': '🏆',
   };
+  const acknowledgements = [];
   const save = await handlePanelEditorModal(managerInteraction(env, {
     customId: modal.data.custom_id,
     guildId: config.SERVER_ID,
     fields: { getTextInputValue: (key) => values[key] },
-    deferUpdate: async function deferUpdate() { this.deferred = true; },
-    editReply: async (payload) => payload,
+    deferUpdate: async () => { acknowledgements.push('deferred'); },
+    editReply: async (payload) => { acknowledgements.push(payload.content); return payload; },
   }), { db: env.db });
   assert.match(save.content, /review rating settings saved/i);
+  assert.equal(acknowledgements[0], 'deferred');
+  assert.match(acknowledgements[1], /Updating the published panel/);
+  assert.match(acknowledgements[2], /published panel was updated/i);
   let latestPayload = env.edits[0];
   assert.match(JSON.stringify(latestPayload.components.map((component) => component.toJSON())),
     /Rating: ☆☆☆☆☆/);
+  const allComponents = (components) => components.flatMap((component) => [
+    component,
+    ...allComponents(component.components ?? []),
+  ]);
+  const reviewButton = allComponents(latestPayload.components)
+    .find((component) => component.data?.custom_id === 'gv:panel_review:vote:permanent:economy');
+  assert.equal(reviewButton.data.label, undefined);
+  assert.equal(reviewButton.data.emoji.name, '👍');
 
   const vote = async (userId) => handlePanelReviewButton({
     customId: 'gv:panel_review:vote:permanent:economy',
@@ -316,10 +328,6 @@ test('Panel review ratings advance once per member and switch to a disabled succ
 
   assert.equal(getReviewCount(env.db, config.SERVER_ID, 'permanent', 'economy'), 5);
   assert.match(JSON.stringify(latestPayload.components.map((component) => component.toJSON())), /Rating: 🏆/);
-  const allComponents = (components) => components.flatMap((component) => [
-    component,
-    ...allComponents(component.components ?? []),
-  ]);
   const ratingButton = allComponents(latestPayload.components)
     .find((component) => component.data?.custom_id === 'gv:panel_review:vote:permanent:economy');
   assert.equal(ratingButton.data.disabled, true);
@@ -735,21 +743,28 @@ test('Quick Start editor exposes its guide, reaction-gated reward, and enableabl
   const ratingFields = (enabled) => ({
     getTextInputValue: (key) => ({
       enabled,
-      'button-label': 'Rate this session',
+      'button-label': '',
       'button-emoji': '👍',
       'rating-emojis': '⭐|☆',
       'success-emoji': '🏆',
     }[key]),
   });
+  const quickStartAcknowledgements = [];
   await handlePanelEditorModal(managerInteraction(env, {
     customId: ratingModal.data.custom_id,
     guildId: config.SERVER_ID,
     fields: ratingFields('yes'),
-    deferUpdate: async () => {},
-    editReply: async (payload) => payload,
+    deferUpdate: async () => { quickStartAcknowledgements.push('deferred'); },
+    editReply: async (payload) => { quickStartAcknowledgements.push(payload.content); return payload; },
   }), { db: env.db });
-  assert.ok(env.edits.at(-1).components.flatMap((row) => row.components ?? [])
-    .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
+  assert.equal(quickStartAcknowledgements[0], 'deferred');
+  assert.match(quickStartAcknowledgements[1], /Updating the published panel/);
+  assert.match(quickStartAcknowledgements[2], /published panel was updated/i);
+  const quickStartReviewButton = env.edits.at(-1).components.flatMap((row) => row.components ?? [])
+    .find((button) => button.data.custom_id === 'gv:panel_review:vote:session:1');
+  assert.ok(quickStartReviewButton);
+  assert.equal(quickStartReviewButton.data.label, undefined);
+  assert.equal(quickStartReviewButton.data.emoji.name, '👍');
   let quickStartReviewReply;
   await handlePanelReviewButton({
     customId: 'gv:panel_review:vote:session:1',

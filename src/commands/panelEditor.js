@@ -1411,15 +1411,16 @@ async function handlePanelEditorModal(interaction, ctx) {
     const buttonEmoji = interaction.fields.getTextInputValue('button-emoji').trim();
     const ratingEmojis = interaction.fields.getTextInputValue('rating-emojis').split('|').map((emoji) => emoji.trim());
     const successEmoji = interaction.fields.getTextInputValue('success-emoji').trim();
-    if (!['yes', 'no'].includes(enabledInput) || !buttonLabel || buttonLabel.length > 80
+    if (!['yes', 'no'].includes(enabledInput) || buttonLabel.length > 80
       || ratingEmojis.length !== 2 || !validateReviewEmoji(buttonEmoji)
       || !validateReviewEmoji(ratingEmojis[0]) || !validateReviewEmoji(ratingEmojis[1])
       || !validateReviewEmoji(successEmoji)) {
       return interaction.reply({
-        content: 'Enter yes or no, a 1–80 character label, and valid Unicode/custom emojis. The rating symbols must be two emojis separated by |.',
+        content: 'Enter yes or no, an optional label up to 80 characters, and valid Unicode/custom emojis. The rating symbols must be two emojis separated by |.',
         ephemeral: true,
       });
     }
+    if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
     const now = new Date().toISOString();
     ctx.db.prepare(`
       INSERT INTO panel_review_settings
@@ -1441,7 +1442,9 @@ async function handlePanelEditorModal(interaction, ctx) {
       draft.data.reviewEnabled = enabledInput === 'yes';
       saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
     }
-    if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
+    await interaction.editReply({
+      content: `${draft.panel_key} review rating settings saved. Updating the published panel…`,
+    });
     let refreshed = { refreshed: false };
     try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, draft.data); }
     catch (error) { console.error(`Could not refresh ${draft.panel_key} review rating settings:`, error); }
