@@ -181,8 +181,10 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   setConfigValue(db, 'role_management', [managerRoleId]);
   setConfigValue(db, 'SESSION_CHANNEL_ID', sessionChannelId);
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL', 'https://example.com/join');
+  setConfigValue(db, 'SESSION_QUICK_START_NAME', 'Cruise Night • {{checkin_count}}');
   setConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION',
-    'Meet at the main dealership. Counter: {{checkin_count}}. Last: {{last_checkin}}. Sent: {{sent_at}}.');
+    'Meet at the main dealership. Last: {{last_checkin}}.');
+  setConfigValue(db, 'SESSION_QUICK_START_FOOTER', 'Published: {{sent_at}}');
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL', 'Join the convoy');
   setConfigValue(db, 'SESSION_QUICK_START_CHECKIN_LABEL', 'Check in + money');
   setConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT', 50);
@@ -242,7 +244,9 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   assert.equal(sent.filter((payload) => payload.components).length, 1);
   const buttons = sessionButtons({ components: publishedMessage.components });
   assert.ok(!buttons.some((button) => button.custom_id === 'gv:session_join:1'));
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /Counter: 0\. Last: Not yet\. Sent: <t:\d+:f>/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /## Cruise Night • 0/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Last: Not yet\./);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Published: <t:\d+:f>/);
   assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /Check-ins:|Last check-in:/);
   assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /SESSION LIVE|Host|Started|Session\s+#/);
   assert.equal(buttons[0].style, 5);
@@ -264,7 +268,10 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   }, { db, client });
   assert.match(firstClaim.content, /You are checked in!/);
   assert.match(firstClaim.content, /received \*\*\$50 Dollars\*\*/);
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /Counter: 1\. Last: [^.]+\. Sent: <t:\d+:f>/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /## Cruise Night • 1/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Last: [A-Z][a-z]{2} \d{1,2}, \d{4},/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Published: <t:\d+:f>/);
+  assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /Check-ins:|Last check-in:/);
   assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /Check-ins:|Last check-in:/);
   assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('player-id').wallet_balance, 50);
   assert.equal(db.prepare('SELECT lifetime_earnings FROM economy_accounts WHERE user_id = ?').get('player-id').lifetime_earnings, 50);

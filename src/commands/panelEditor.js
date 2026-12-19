@@ -347,9 +347,15 @@ function editorPreview(draft) {
   if (draft.panel_key === 'session_quick_start') {
     const color = data.color;
     const operations = require('./operations');
-    const title = operations.sessionQuickStartTitle(data.name);
-    const embed = makeEmbed(color, title ? `Preview • ${title}` : 'Preview • No title', data.description || ' ')
-      .setFooter({ text: operations.sessionFooterText(data.footer, 0, null) });
+    const previewTime = new Date().toISOString();
+    const variables = operations.sessionVariableValues(12, previewTime, previewTime);
+    const templates = [data.name, data.description, data.footer];
+    const placedVariables = operations.sessionTemplateVariables(...templates);
+    const title = operations.renderSessionTemplate(operations.sessionQuickStartTitle(data.name), variables);
+    const description = operations.renderSessionTemplate(data.description, variables);
+    const footer = operations.sessionFooterText(data.footer, 12, previewTime, previewTime, placedVariables);
+    const embed = makeEmbed(color, title ? `Preview • ${title}` : 'Preview • No title', description || ' ')
+      .setFooter({ text: footer });
     if (data.imageUrl && isHttpsUrl(data.imageUrl)) embed.setImage(data.imageUrl);
     embed.addFields(
       {

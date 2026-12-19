@@ -488,6 +488,18 @@ test('testing question editor handles maximum fields, correct answers, image lay
   assert.equal(question.options[0].emoji, '🚸');
   assert.equal(setFormEnabled(db, formId, true).enabled, true);
 
+  const imageAndDividersButton = formDetailsPayload(db, formId).components
+    .flatMap((row) => row.components)
+    .find((button) => button.data.label === 'Question Image & Dividers');
+  const directImageModal = await handleUniversalFormsButton({
+    customId: imageAndDividersButton.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(directImageModal.data.custom_id, `mgmt:uf:modal:testing_image:${formId}:${question.question_id}`);
+
   const questionDetails = await handleUniversalFormsSelect({
     customId: `mgmt:uf:question:${formId}`,
     values: [question.question_id],
@@ -510,7 +522,7 @@ test('testing question editor handles maximum fields, correct answers, image lay
   const imagePrefix = 'https://cdn.example.com/';
   const maxImageUrl = `${imagePrefix}${'x'.repeat(500 - imagePrefix.length - 4)}.png`;
   assert.equal(maxImageUrl.length, 500);
-  const maxSideText = 'L'.repeat(1000);
+  const maxSideText = `**${'L'.repeat(996)}**`;
   const submitImage = async (image, sideText, layout) => handleUniversalFormsModal({
     customId: imageModal.data.custom_id,
     guildId,
@@ -553,18 +565,32 @@ test('testing question editor handles maximum fields, correct answers, image lay
     showModal: async (modal) => modal,
   }, { db });
   assert.equal(editModal.toJSON().components.length, 4);
-  const editedTitle = 'Updated question';
+  const editedTitle = '### 🚸 **Updated question**';
+  const editedDescription = '## **Updated question description**\n> Look both ways.';
   await submitQuestion(editModal.data.custom_id, {
     title: editedTitle,
-    description: 'Updated question description.',
+    description: editedDescription,
     answers: 'A|🚸|primary\nB|⚠️|secondary\nC|🛑|success\nD|🚦|danger',
   }, 1);
   question = questionRows(db, formId)[0];
   assert.equal(question.label, editedTitle);
-  assert.equal(question.description_text, 'Updated question description.');
+  assert.equal(question.description_text, editedDescription);
   assert.equal(question.correct_option, 1);
   assert.equal(question.image_url, maxImageUrl);
   assert.equal(question.image_section_enabled, 1);
+
+  let editedPrompt;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { editedPrompt = payload; return payload; },
+  }, { db }, formId);
+  const editedQuestionText = editedPrompt.components[0].toJSON().components
+    .filter((component) => component.type === 10)
+    .map((component) => component.content);
+  assert.ok(editedQuestionText.includes('## 🚸 **Updated question**'));
+  assert.ok(editedQuestionText.includes('## **Updated question description**\n> Look both ways.\n\n**Question 1 of 1**'));
+  assert.ok(JSON.stringify(editedPrompt.components[0].toJSON()).includes(maxSideText));
 
   const updatedLayoutButton = (await handleUniversalFormsSelect({
     customId: `mgmt:uf:question:${formId}`,
@@ -711,6 +737,28 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
   assert.match(questionRows(db, testingId)[0].description_text, /A\. Three/);
   assert.equal(questionRows(db, testingId)[0].correct_option, 2);
   assert.equal(questionRows(db, testingId)[0].image_position, 'right');
+  const details = formDetailsPayload(db, testingId);
+  const imageAndDividersButton = details.components.flatMap((row) => row.components)
+    .find((button) => button.data.label === 'Question Image & Dividers');
+  const layoutPicker = await handleUniversalFormsButton({
+    customId: imageAndDividersButton.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  assert.equal(layoutPicker.components[0].components[0].data.custom_id, `mgmt:uf:testing_layout_select:${testingId}`);
+  assert.equal(layoutPicker.components[0].components[0].options.length, 3);
+  const selectedQuestionImageModal = await handleUniversalFormsSelect({
+    customId: layoutPicker.components[0].components[0].data.custom_id,
+    values: [questionRows(db, testingId)[0].question_id],
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(selectedQuestionImageModal.data.custom_id,
+    `mgmt:uf:modal:testing_image:${testingId}:${questionRows(db, testingId)[0].question_id}`);
   const enabled = await handleUniversalFormsButton({
     customId: `mgmt:uf:enable:${testingId}`,
     guildId,

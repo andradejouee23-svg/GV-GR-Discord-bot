@@ -324,6 +324,37 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
   assert.deepEqual(operations.getSessionQuickStartDefaults(env.db).extraButtons, []);
 });
 
+test('Quick Start preview moves check-in variables with their text instead of retaining footer copies', async (t) => {
+  const env = setup(t);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['session_quick_start'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const contentButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':session_content:'));
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: contentButton.data.custom_id,
+    showModal: async (value) => value,
+  }), { db: env.db });
+  const updated = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      name: 'Community Session {{checkin_count}}',
+      description: 'Last check-in: {{last_checkin}}',
+      image: '',
+      color: '#112233',
+      footer: 'Published {{sent_at}}',
+    }[key]) },
+    update: async (payload) => payload,
+  }), { db: env.db });
+
+  assert.equal(updated.embeds[0].data.title, 'Preview • Community Session 12');
+  assert.match(updated.embeds[0].data.description, /Last check-in: [A-Z][a-z]{2} \d{1,2}, \d{4}/);
+  assert.match(updated.embeds[0].data.footer.text, /^Published <t:\d+:f>$/);
+  assert.doesNotMatch(updated.embeds[0].data.footer.text, /Check-ins:|Last check-in:/);
+});
+
 test('Quick Start Panel Editor clears its optional title when the title field is blank', async (t) => {
   const env = setup(t);
   const preview = await handlePanelEditorSelect(managerInteraction(env, {
