@@ -1413,6 +1413,64 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     { label: 'May you speed to pass another vehicle?', options: ['Yes, briefly to complete the pass.', 'Yes, if you signal first.', 'No, speeding to pass is not permitted.', 'The speed limit does not apply while passing.'], correct: 2 },
     { label: 'Which GV GR vehicle rule is correct?', options: ['RVs are restricted everywhere; Tesla limits are location-specific.', 'Shelby/Tesla vehicles are generally restricted; RV limits apply only in Brookmere and Horton.', 'Limousines are restricted everywhere; sheds are allowed locally.', 'These GV GR restrictions are Wisconsin state laws.'], correct: 1 },
   ];
+  const driverKnowledgeQuestions = [
+    {
+      label: 'What must you do at the octagonal STOP sign?',
+      options: ['Slow down and continue if the intersection looks empty.', 'Stop completely at the line, check all directions, and proceed only when safe.', 'Stop only when another vehicle is present.', 'Yield without stopping if you are turning right.'],
+      correct: 1,
+      imageUrl: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f6d1.png',
+      imageText: 'STOP sign: come to a complete stop, then proceed only when safe.',
+    },
+    {
+      label: 'How should you respond to an inverted-triangle YIELD sign?',
+      options: ['Maintain speed because the other road must stop.', 'Stop every time, even when the road is clear.', 'Slow down, give right-of-way, and stop if needed to avoid a conflict.', 'Use your horn before entering the intersection.'],
+      correct: 2,
+      imageUrl: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f53b.png',
+      imageText: 'Yield sign: slow down and give right-of-way to conflicting traffic.',
+    },
+    {
+      label: 'What does a children-at-play crossing sign warn you about?',
+      options: ['A school bus will always stop in your lane.', 'The road is closed to through traffic.', 'Children may cross; slow down and watch carefully for people entering the road.', 'Pedestrians must wait until you wave them across.'],
+      correct: 2,
+      imageUrl: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f6b8.png',
+      imageText: 'Children crossing: reduce speed and watch both sides of the roadway.',
+    },
+    {
+      label: 'What does a DO NOT ENTER sign mean?',
+      options: ['Enter only if you turn on hazard lights.', 'The road is one-way in your direction.', 'You may enter after yielding to oncoming traffic.', 'Do not drive onto that roadway from this direction.'],
+      correct: 3,
+      imageUrl: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/26d4.png',
+      imageText: 'Do not enter: this roadway is closed to traffic approaching from this direction.',
+    },
+    {
+      label: 'What should you do when orange road-work signs appear?',
+      options: ['Slow down, watch for workers and lane changes, and follow posted directions.', 'Keep your normal speed unless a worker is standing in your lane.', 'Pass other vehicles before the work zone begins.', 'Ignore temporary signs if the usual lane markings are visible.'],
+      correct: 0,
+      imageUrl: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f6a7.png',
+      imageText: 'Road work: expect changed conditions and follow temporary traffic controls.',
+    },
+    {
+      label: 'What must you do at a steady red traffic signal?',
+      options: ['Continue if no cross traffic is visible.', 'Stop before the limit line and proceed only when the signal and rules allow.', 'Stop past the crosswalk so you can see better.', 'Treat it as a yield sign when turning.'],
+      correct: 1,
+      imageUrl: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f6a6.png',
+      imageText: 'Traffic signal: obey the signal for your lane and stop before the limit line.',
+    },
+    {
+      label: 'A warning sign shows a slippery roadway. What is safest?',
+      options: ['Brake hard while turning to test traction.', 'Follow the vehicle ahead closely to stay in its tracks.', 'Reduce speed and avoid sudden braking or steering.', 'Accelerate through the slippery section.'],
+      correct: 2,
+      imageUrl: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/26a0.png',
+      imageText: 'Slippery road warning: lower speed and make smooth, gradual movements.',
+    },
+    {
+      label: 'What should you do at a marked pedestrian crossing?',
+      options: ['Proceed first if you are already moving.', 'Sound your horn so pedestrians wait.', 'Stop only if a crossing guard is present.', 'Yield to pedestrians in or entering the crosswalk, and proceed when clear.'],
+      correct: 3,
+      imageUrl: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f6b6.png',
+      imageText: 'Pedestrian crossing: yield and wait until people are safely out of your path.',
+    },
+  ];
   const insertAssessment = db.prepare(`
     INSERT OR IGNORE INTO universal_forms
       (form_id, guild_id, name, description, workflow_type, passing_score, enabled, created_by, created_at, updated_at)
@@ -1502,7 +1560,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const driverKnowledgeTestVersion = db.prepare(
     "SELECT value FROM settings WHERE key = 'driver_knowledge_test_content_version'",
   ).get()?.value;
-  if (driverKnowledgeTestVersion !== '4') {
+  if (!['4', '5'].includes(driverKnowledgeTestVersion)) {
     const formId = '00000000000040008000000000000003';
     const now = new Date().toISOString();
     const optionsStyles = ['primary', 'secondary', 'success', 'danger'];
@@ -1621,6 +1679,128 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       });
       db.prepare(`
         INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '4')
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run();
+    })();
+  }
+
+  if (driverKnowledgeTestVersion !== '5') {
+    const formId = '00000000000040008000000000000003';
+    const now = new Date().toISOString();
+    const optionStyles = ['primary', 'secondary', 'success', 'danger'];
+    const legacyImageTexts = [
+      'Look for traffic controls and yield to vehicles already at the intersection.',
+      'Watch for an approaching emergency vehicle and make room safely.',
+      'Choose a safe speed for the current weather and visibility.',
+      'Check the sign shape and color before deciding what action it requires.',
+      'Look for lane markings and nearby signs that affect right-of-way.',
+      'Compare the sign with the roadway and follow the safest instruction.',
+    ];
+    const knowledgeTestDescription = 'Official GV GR eight-question auto-graded driving-safety knowledge test. A score of 7/8 is required to pass. Passing records the test result only; it does not grant Driver Certification. Complete the separate Driver Application for management review.';
+    const legacySeedMatches = (row, index) => {
+      if (index >= 6) return false;
+      const oldQuestion = drivingQuestions[index];
+      const currentQuestion = driverKnowledgeQuestions[index];
+      const letters = ['A', 'B', 'C', 'D'];
+      const oldOptions = oldQuestion.options.map((_label, optionIndex) => ({
+        label: letters[optionIndex],
+        emoji: '',
+        style: optionStyles[optionIndex],
+        buttonChoice: true,
+        allowChange: false,
+        allowMultiple: false,
+      }));
+      const oldSeedQuestionMatches = row.label === oldQuestion.label
+        && row.answer_type === 'choice'
+        && row.required === 1
+        && row.options_json === JSON.stringify(oldOptions)
+        && row.correct_option === oldQuestion.correct
+        && row.description_text === oldQuestion.options.map((label, optionIndex) => `${letters[optionIndex]}. ${label}`).join('\n')
+        && row.divider_after_title === 1
+        && row.divider_after_description === 1
+        && row.image_url === ''
+        && row.image_position === 'right'
+        && row.image_section_enabled === 1
+        && row.image_section_text === legacyImageTexts[index]
+        && row.divider_after_image === 1;
+      const interruptedMigrationOptions = currentQuestion.options.map((label, optionIndex) => ({
+        label,
+        emoji: '',
+        style: optionStyles[optionIndex],
+        buttonChoice: true,
+        allowChange: false,
+        allowMultiple: false,
+      }));
+      const interruptedMigrationMatches = row.label === currentQuestion.label
+        && row.answer_type === 'choice'
+        && row.required === 1
+        && row.options_json === JSON.stringify(interruptedMigrationOptions)
+        && row.correct_option === currentQuestion.correct
+        && row.description_text === 'Choose the safest response.'
+        && row.divider_after_title === 1
+        && row.divider_after_description === 1
+        && row.image_url === ''
+        && row.image_position === 'right'
+        && row.image_section_enabled === 0
+        && row.image_section_text === ''
+        && row.divider_after_image === 0;
+      return oldSeedQuestionMatches || interruptedMigrationMatches;
+    };
+    const insertForm = db.prepare(`
+      INSERT OR IGNORE INTO universal_forms
+        (form_id, guild_id, name, description, workflow_type, passing_score, enabled, created_by, created_at, updated_at)
+      VALUES (?, ?, 'GV GR Driver License Knowledge Test', ?, 'testing', 7, 0, 'system', ?, ?)
+    `);
+    const updateForm = db.prepare(`
+      UPDATE universal_forms SET name = ?, description = ?, passing_score = ?, updated_at = ?
+      WHERE form_id = ? AND workflow_type = 'testing'
+    `);
+    const findQuestion = db.prepare('SELECT * FROM universal_form_questions WHERE form_id = ? AND position = ?');
+    const insertQuestion = db.prepare(`
+      INSERT INTO universal_form_questions
+        (question_id, form_id, position, label, answer_type, required, options_json, correct_option,
+         description_text, divider_after_title, divider_after_description, image_url, image_position,
+         image_section_enabled, image_section_text, divider_after_image)
+      VALUES (?, ?, ?, ?, 'choice', 1, ?, ?, ?, 1, 1, ?, 'right', 1, ?, 1)
+    `);
+    const updateQuestion = db.prepare(`
+      UPDATE universal_form_questions SET position = ?, label = ?, answer_type = 'choice', required = 1,
+        options_json = ?, correct_option = ?, description_text = ?, divider_after_title = 1,
+        divider_after_description = 1, image_url = ?, image_position = 'right',
+        image_section_enabled = 1, image_section_text = ?, divider_after_image = 1
+      WHERE question_id = ? AND form_id = ?
+    `);
+    db.transaction(() => {
+      insertForm.run(formId, config.SERVER_ID, knowledgeTestDescription, now, now);
+      updateForm.run('GV GR Driver License Knowledge Test', knowledgeTestDescription, 7, now, formId);
+      for (const [index, question] of driverKnowledgeQuestions.entries()) {
+        const letters = ['A', 'B', 'C', 'D'];
+        const options = letters.map((letter, optionIndex) => ({
+          label: letter,
+          emoji: '',
+          style: optionStyles[optionIndex],
+          buttonChoice: true,
+          allowChange: false,
+          allowMultiple: false,
+        }));
+        const description = question.options.map((option, optionIndex) => `${letters[optionIndex]}. ${option}`).join('\n');
+        const existing = findQuestion.get(formId, index);
+        const questionId = existing?.question_id ?? createHash('sha256')
+          .update(`${formId}:${index}`)
+          .digest('hex')
+          .slice(0, 32);
+        if (existing && !legacySeedMatches(existing, index)) continue;
+        if (existing) {
+          updateQuestion.run(index, question.label, JSON.stringify(options), question.correct,
+            description, question.imageUrl, question.imageText, questionId, formId);
+        } else {
+          insertQuestion.run(questionId, formId, index, question.label, JSON.stringify(options),
+            question.correct, description, question.imageUrl, question.imageText);
+        }
+      }
+      db.prepare('DELETE FROM universal_form_questions WHERE form_id = ? AND position >= 8').run(formId);
+      db.prepare(`
+        INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '5')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value
       `).run();
     })();
