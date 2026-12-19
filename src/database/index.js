@@ -1493,7 +1493,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const driverKnowledgeTestVersion = db.prepare(
     "SELECT value FROM settings WHERE key = 'driver_knowledge_test_content_version'",
   ).get()?.value;
-  if (driverKnowledgeTestVersion !== '3') {
+  if (driverKnowledgeTestVersion !== '4') {
     const formId = '00000000000040008000000000000003';
     const now = new Date().toISOString();
     const optionsStyles = ['primary', 'secondary', 'success', 'danger'];
@@ -1501,6 +1501,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       'Look for traffic controls and yield to vehicles already at the intersection.',
       'Watch for an approaching emergency vehicle and make room safely.',
       'Choose a safe speed for the current weather and visibility.',
+      'Check the sign shape and color before deciding what action it requires.',
+      'Look for lane markings and nearby signs that affect right-of-way.',
+      'Compare the sign with the roadway and follow the safest instruction.',
     ];
     const insertForm = db.prepare(`
       INSERT OR IGNORE INTO universal_forms
@@ -1589,9 +1592,26 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
             JSON.stringify(options),
           );
         }
+        if (driverKnowledgeTestVersion === '3' && index < sampleImageTexts.length) {
+          db.prepare(`
+            UPDATE universal_form_questions
+            SET image_section_enabled = 1, image_section_text = ?
+            WHERE question_id = ? AND form_id = ? AND image_url = ''
+              AND image_section_enabled = 0 AND image_section_text = ''
+              AND image_position = 'right' AND divider_after_title = 1
+              AND divider_after_description = 1 AND divider_after_image = 1
+              AND description_text = ? AND options_json = ?
+          `).run(
+            sampleImageTexts[index],
+            questionId,
+            formId,
+            question.options.map((label, optionIndex) => `${letters[optionIndex]}. ${label}`).join('\n'),
+            JSON.stringify(options),
+          );
+        }
       });
       db.prepare(`
-        INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '3')
+        INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '4')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value
       `).run();
     })();

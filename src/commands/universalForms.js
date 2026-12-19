@@ -457,8 +457,9 @@ function formDetailsPayload(db, formId, notice = '') {
   const questions = questionRows(db, formId);
   const links = db.prepare('SELECT component_id FROM universal_form_button_links WHERE form_id = ? ORDER BY component_id').all(formId);
   const submissionCount = db.prepare('SELECT COUNT(*) AS count FROM universal_form_submissions WHERE form_id = ?').get(formId).count;
+  const visibleQuestions = questions.slice(0, 8);
   const questionSummary = questions.length
-    ? questions.map((question, index) => `${index + 1}. ${question.required ? '🔒' : '▫️'} **${question.label || 'Untitled question'}** · ${question.answer_type.replace('_', ' ')}${form.workflow_type === 'testing' ? ` · Image section ${question.image_section_enabled ? 'on' : 'off'}` : ''}`).join('\n')
+    ? `${visibleQuestions.map((question, index) => `${index + 1}. ${question.required ? '🔒' : '▫️'} **${question.label || 'Untitled question'}** · ${question.answer_type.replace('_', ' ')}${form.workflow_type === 'testing' ? ` · Image section ${question.image_section_enabled ? 'on' : 'off'}` : ''}`).join('\n')}${questions.length > visibleQuestions.length ? `\n… ${questions.length - visibleQuestions.length} more; use the question selector below to manage them.` : ''}`
     : 'No questions yet.';
   const workflowGuidance = form.workflow_type === 'atsv'
     ? 'Official ATSV assessment • requires a private review channel and exactly 10 required scored multiple-choice questions.'
@@ -475,7 +476,7 @@ function formDetailsPayload(db, formId, notice = '') {
     ? [
       '**Testing editor**',
       'Use **Add Testing Question** to create a question and choose the correct A/B/C/D answer. Enter each answer explanation in its description; the answer buttons are labeled A, B, C, and D. Select a saved question and use **Layout & Image** to set dividers, enable the optional road-sign section, and edit its left-side text and center-right image.',
-      'Use **Easy Testing Setup** for the passing score, result channel, reviewer roles, pass role, and custom submission message. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
+      'Questions are added individually. Image and divider options are edited separately from **Layout & Image**; score, result channel, reviewer roles, pass role, and result text are in **Easy Testing Setup**. Forms allow up to 25 questions, shown one at a time during a test. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
     ].join('\n')
     : form.workflow_type === 'role_grant'
       ? '**Role-Grant editor**\nUse **Add Question** for applicant questions, then **Set Role to Grant** for approval settings.'
@@ -495,8 +496,11 @@ function formDetailsPayload(db, formId, notice = '') {
     '`C|Option C||secondary`',
     '`D|Option D||primary`',
   ].join('\n');
-  const embed = makeEmbed(config.EMBED_COLORS.info, `📝 ${form.name}`,
-    `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Form ID:** \`${form.form_id}\`\n**Workflow:** ${workflowGuidance}\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}\n\n${questionTypeGuide}`);
+  const detailsDescription = `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Form ID:** \`${form.form_id}\`\n**Workflow:** ${workflowGuidance}\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}\n\n${questionTypeGuide}`;
+  const safeDescription = detailsDescription.length <= 4096
+    ? detailsDescription
+    : `${detailsDescription.slice(0, 4093).trimEnd()}...`;
+  const embed = makeEmbed(config.EMBED_COLORS.info, `📝 ${form.name}`, safeDescription);
   const buttons = [
     form.workflow_type === 'testing'
       ? new ButtonBuilder().setCustomId(`mgmt:uf:testing_add:${formId}`).setLabel('Add Testing Question').setEmoji('➕').setStyle(ButtonStyle.Success)

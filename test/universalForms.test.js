@@ -15,6 +15,7 @@ const {
   formDashboardPayload,
   formDetailsPayload,
   formLinkPickerPayload,
+  formPreviewPayload,
   handleFormReviewButton,
   handleFormReviewModal,
   handleButtonChoiceAnswer,
@@ -232,8 +233,8 @@ test('seeded driver knowledge test is separate, disabled, and has six auto-grade
     && question.description_text.includes('A. ')
     && question.image_url === ''
     && question.image_position === 'right'
-    && question.image_section_enabled === Number(index < 3)
-    && (index >= 3 || Boolean(question.image_section_text))));
+    && question.image_section_enabled === 1
+    && Boolean(question.image_section_text)));
   assert.equal(driverApplication.name, 'GV GR Driver Application');
   assert.equal(questionRows(db, driverApplication.form_id).length, 12);
 });
@@ -285,7 +286,7 @@ test('seeded knowledge test upgrades old answer labels without overwriting edite
   assert.notDeepEqual(upgraded[1].options.map((option) => option.label), ['A', 'B', 'C', 'D']);
   assert.equal(db.prepare(`
     SELECT value FROM settings WHERE key = 'driver_knowledge_test_content_version'
-  `).get().value, '3');
+  `).get().value, '4');
 
   const editedQuestion = upgraded[1];
   const answerLetters = ['A', 'B', 'C', 'D'];
@@ -315,6 +316,39 @@ test('seeded knowledge test upgrades old answer labels without overwriting edite
   assert.equal(sampled[1].image_section_enabled, 1);
   assert.equal(sampled[2].image_section_enabled, 0);
   assert.equal(sampled[2].description_text, 'Manager-edited explanation.');
+});
+
+test('seeded knowledge test adds more image placeholders without replacing a customized section', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-knowledge-images-'));
+  const databasePath = path.join(directory, 'forms.sqlite');
+  let db = createDatabase(databasePath);
+  t.after(() => {
+    if (db.open) db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const formId = '00000000000040008000000000000003';
+  const questions = questionRows(db, formId);
+  db.prepare(`
+    UPDATE universal_form_questions
+    SET image_section_enabled = 0, image_section_text = ''
+    WHERE question_id = ?
+  `).run(questions[3].question_id);
+  db.prepare(`
+    UPDATE universal_form_questions
+    SET image_section_enabled = 0, image_section_text = 'Manager custom road-sign notes.'
+    WHERE question_id = ?
+  `).run(questions[4].question_id);
+  db.prepare(`
+    UPDATE settings SET value = '3' WHERE key = 'driver_knowledge_test_content_version'
+  `).run();
+  db.close();
+
+  db = createDatabase(databasePath);
+  const upgraded = questionRows(db, formId);
+  assert.equal(upgraded[3].image_section_enabled, 1);
+  assert.match(upgraded[3].image_section_text, /sign shape and color/);
+  assert.equal(upgraded[4].image_section_enabled, 0);
+  assert.equal(upgraded[4].image_section_text, 'Manager custom road-sign notes.');
 });
 
 test('testing questions support right-side image thumbnails and explicitly clearing an image', async (t) => {
@@ -717,6 +751,66 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
   });
   const roleDetails = formDetailsPayload(db, roleGrantId);
   assert.equal(JSON.stringify(roleDetails.components).includes('Easy A/B/C/D Panel'), false);
+});
+
+test('large testing forms keep editor responses within Discord limits and use image placeholders per question', async (t) => {
+  const db = openStore(t);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Large Driving Test',
+    description: 'Driving safety context. '.repeat(40),
+    destinationChannelId: channelId,
+    workflowType: 'testing',
+    passingScore: 25,
+  });
+  const options = 'settings:change=no,multiple=no\nA|A||primary\nB|B||secondary\nC|C||success\nD|D||danger';
+  const componentIds = [];
+  for (let index = 0; index < 25; index += 1) {
+    const result = addOrUpdateQuestion(db, formId, null, {
+      label: `${String(index + 1).padStart(2, '0')} ${'Q'.repeat(42)}`,
+      answerType: 'choice',
+      required: true,
+      options,
+      correctOption: index % 4,
+    });
+    assert.ok(result.questionId);
+    db.prepare(`
+      UPDATE universal_form_questions
+      SET image_section_enabled = 1, image_position = 'right'
+      WHERE question_id = ?
+    `).run(result.questionId);
+    componentIds.push(`gv:custom:${String(index).padStart(2, '0')}-${'x'.repeat(80)}`);
+  }
+  assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
+  for (const componentId of componentIds) {
+    assert.equal(linkFormToButton(db, guildId, componentId, formId, managerId).error, undefined);
+  }
+
+  const details = formDetailsPayload(db, formId, 'Test question saved.');
+  assert.ok(details.embeds[0].data.description.length <= 4096);
+  assert.match(details.embeds[0].data.description, /17 more; use the question selector/);
+  const questionPicker = details.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id === `mgmt:uf:question:${formId}`);
+  assert.equal(questionPicker.options.length, 25);
+  assert.equal(formPreviewPayload(db, formId).embeds.length, 5);
+
+  let firstQuestion;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { firstQuestion = payload; return payload; },
+  }, { db }, formId);
+  assert.match(JSON.stringify(firstQuestion.components[0].toJSON()), /1f6b8\.png/);
+  const firstAnswer = firstQuestion.components[0].toJSON().components
+    .flatMap((component) => component.components ?? [])
+    .find((component) => component.custom_id?.startsWith('gv:form:testing:'));
+  let secondQuestion;
+  await handleTestingAnswer({
+    customId: firstAnswer.custom_id,
+    guildId,
+    user: { id: memberId },
+    update: async (payload) => { secondQuestion = payload; return payload; },
+  }, { db });
+  assert.match(JSON.stringify(secondQuestion.components[0].toJSON()), /1f6b8\.png/);
 });
 
 function openStore(t) {

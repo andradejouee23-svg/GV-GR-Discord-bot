@@ -119,7 +119,6 @@ if (requireSetup()) {
       .run(new Date().toISOString());
   };
   const runStaffTasks = async () => {
-    try { await processGiveaways(client, db); } catch (error) { console.error('Giveaway processing failed:', error); }
     try {
       await processTicketDeadlines(client, db);
     } catch (error) {
@@ -161,6 +160,7 @@ if (requireSetup()) {
   context.rest = rest;
   let isClosing = false;
   let staffTaskTimer;
+  let giveawayTaskTimer;
   let connectFourTimerTask;
 
   async function closeBot() {
@@ -169,6 +169,7 @@ if (requireSetup()) {
     try {
       clearInterval(eventStatusTimer);
       if (staffTaskTimer) clearInterval(staffTaskTimer);
+      if (giveawayTaskTimer) clearInterval(giveawayTaskTimer);
       if (connectFourTimerTask) clearInterval(connectFourTimerTask);
       client.destroy();
       db.close();
@@ -190,6 +191,16 @@ if (requireSetup()) {
         console.error('Daily startup bonus processing failed:', error);
       }
     }
+    const runGiveawayTasks = async () => {
+      try {
+        await processGiveaways(client, db);
+      } catch (error) {
+        console.error('Giveaway processing failed:', error);
+      }
+    };
+    await runGiveawayTasks();
+    giveawayTaskTimer = setInterval(runGiveawayTasks, 60_000);
+    giveawayTaskTimer.unref();
     await runStaffTasks();
     staffTaskTimer = setInterval(runStaffTasks, 15 * 60 * 1000);
     staffTaskTimer.unref();

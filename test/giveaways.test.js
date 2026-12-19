@@ -56,7 +56,20 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   const giveaway = db.prepare('SELECT * FROM giveaways').get();
   assert.equal(giveaway.message_id, 'giveaway-message');
 
-  const giveawayMessage = { edit: async (payload) => { editedPayload = payload; } };
+  let failFirstPanelEdit = true;
+  const giveawayMessage = {
+    edit: async (payload) => {
+      const serialized = JSON.stringify({
+        ...payload,
+        components: payload.components?.map((component) => component.toJSON()),
+      });
+      if (failFirstPanelEdit && serialized.includes('Ended')) {
+        failFirstPanelEdit = false;
+        throw new Error('Temporary message edit failure');
+      }
+      editedPayload = payload;
+    },
+  };
   const giveawayClient = {
     guilds: { cache: new Map([[guildId, guild]]) },
     channels: {
@@ -80,12 +93,26 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   }
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries').get().count, 2);
 
+  editedPayload = undefined;
   db.prepare('UPDATE giveaways SET ends_at = ? WHERE giveaway_id = ?')
     .run('2000-01-01T00:00:00.000Z', giveaway.giveaway_id);
   await processGiveaways(giveawayClient, db);
   assert.equal(db.prepare('SELECT status FROM giveaways WHERE giveaway_id = ?').get(giveaway.giveaway_id).status, 'ended');
+  assert.equal(db.prepare('SELECT ended_message_updated_at FROM giveaways WHERE giveaway_id = ?')
+    .get(giveaway.giveaway_id).ended_message_updated_at, null);
+  assert.equal(editedPayload, undefined);
+  await processGiveaways(giveawayClient, db);
   const firstWinners = JSON.parse(db.prepare('SELECT winners_json FROM giveaways WHERE giveaway_id = ?').get(giveaway.giveaway_id).winners_json);
   assert.equal(firstWinners.length, 1);
+  const endedPanelJson = JSON.stringify({
+    ...editedPayload,
+    components: editedPayload.components.map((component) => component.toJSON()),
+  });
+  assert.match(endedPanelJson, /Ended/);
+  assert.ok(endedPanelJson.includes(`<@${firstWinners[0]}>`));
+  assert.deepEqual(editedPayload.allowedMentions.users, firstWinners);
+  assert.ok(db.prepare('SELECT ended_message_updated_at FROM giveaways WHERE giveaway_id = ?')
+    .get(giveaway.giveaway_id).ended_message_updated_at);
   const endedButton = editedPayload.components[0].toJSON().components
     .find((component) => component.type === 1).components[0];
   assert.equal(endedButton.disabled, true);
@@ -107,6 +134,11 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   const rerolledWinners = JSON.parse(db.prepare('SELECT winners_json FROM giveaways WHERE giveaway_id = ?').get(giveaway.giveaway_id).winners_json);
   assert.equal(rerolledWinners.length, 1);
   assert.notEqual(rerolledWinners[0], firstWinners[0]);
+  const rerolledPanelJson = JSON.stringify({
+    ...editedPayload,
+    components: editedPayload.components.map((component) => component.toJSON()),
+  });
+  assert.ok(rerolledPanelJson.includes(`<@${rerolledWinners[0]}>`));
   const rerolledButton = editedPayload.components[0].toJSON().components
     .find((component) => component.type === 1).components[0];
   assert.equal(rerolledButton.disabled, true);
