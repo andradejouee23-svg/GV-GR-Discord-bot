@@ -792,6 +792,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       divider_after_options INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_options IN (0, 1)),
       image_url TEXT NOT NULL DEFAULT '',
       image_position TEXT NOT NULL DEFAULT 'description' CHECK(image_position IN ('description', 'title', 'right')),
+      image_section_enabled INTEGER NOT NULL DEFAULT 0 CHECK(image_section_enabled IN (0, 1)),
+      image_section_text TEXT NOT NULL DEFAULT '',
+      divider_after_image INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_image IN (0, 1)),
       UNIQUE(form_id, position)
     );
 
@@ -1204,6 +1207,16 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!universalQuestionColumns.has('divider_after_options')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_options INTEGER NOT NULL DEFAULT 0');
   if (!universalQuestionColumns.has('image_url')) db.exec("ALTER TABLE universal_form_questions ADD COLUMN image_url TEXT NOT NULL DEFAULT ''");
   if (!universalQuestionColumns.has('image_position')) db.exec("ALTER TABLE universal_form_questions ADD COLUMN image_position TEXT NOT NULL DEFAULT 'description'");
+  if (!universalQuestionColumns.has('image_section_enabled')) {
+    db.exec('ALTER TABLE universal_form_questions ADD COLUMN image_section_enabled INTEGER NOT NULL DEFAULT 0');
+    db.exec("UPDATE universal_form_questions SET image_section_enabled = 1 WHERE image_url <> ''");
+  }
+  if (!universalQuestionColumns.has('image_section_text')) {
+    db.exec("ALTER TABLE universal_form_questions ADD COLUMN image_section_text TEXT NOT NULL DEFAULT ''");
+  }
+  if (!universalQuestionColumns.has('divider_after_image')) {
+    db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_image INTEGER NOT NULL DEFAULT 0');
+  }
   const universalSubmissionColumns = new Set(db.pragma('table_info(universal_form_submissions)').map((column) => column.name));
   if (!universalSubmissionColumns.has('result_score')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_score INTEGER');
   if (!universalSubmissionColumns.has('result_status')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_status TEXT');
@@ -1440,7 +1453,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const driverKnowledgeTestVersion = db.prepare(
     "SELECT value FROM settings WHERE key = 'driver_knowledge_test_content_version'",
   ).get()?.value;
-  if (driverKnowledgeTestVersion !== '1') {
+  if (driverKnowledgeTestVersion !== '2') {
     const formId = '00000000000040008000000000000003';
     const now = new Date().toISOString();
     const optionsStyles = ['primary', 'secondary', 'success', 'danger'];
@@ -1452,8 +1465,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     const insertQuestion = db.prepare(`
       INSERT OR IGNORE INTO universal_form_questions
         (question_id, form_id, position, label, answer_type, required, options_json, correct_option,
-         description_text, divider_after_title, divider_after_description, image_url, image_position)
-      VALUES (?, ?, ?, ?, 'choice', 1, ?, ?, ?, 1, 1, '', 'right')
+         description_text, divider_after_title, divider_after_description, image_url, image_position,
+         image_section_enabled, image_section_text, divider_after_image)
+      VALUES (?, ?, ?, ?, 'choice', 1, ?, ?, ?, 1, 1, '', 'right', 0, '', 1)
     `);
     db.transaction(() => {
       insertForm.run(
@@ -1469,7 +1483,16 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
           .update(`${formId}:${index}`)
           .digest('hex')
           .slice(0, 32);
+        const letters = ['A', 'B', 'C', 'D'];
         const options = question.options.map((label, optionIndex) => ({
+          label: letters[optionIndex],
+          emoji: '',
+          style: optionsStyles[optionIndex],
+          buttonChoice: true,
+          allowChange: false,
+          allowMultiple: false,
+        }));
+        const previousOptions = question.options.map((label, optionIndex) => ({
           label,
           emoji: '',
           style: optionsStyles[optionIndex],
@@ -1484,11 +1507,26 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
           question.label,
           JSON.stringify(options),
           question.correct,
-          'Choose the safest response.',
+          question.options.map((label, optionIndex) => `${letters[optionIndex]}. ${label}`).join('\n'),
         );
+        if (driverKnowledgeTestVersion === '1') {
+          db.prepare(`
+            UPDATE universal_form_questions
+            SET options_json = ?, description_text = ?, divider_after_image = 1
+            WHERE question_id = ? AND form_id = ?
+              AND description_text = 'Choose the safest response.'
+              AND options_json = ?
+          `).run(
+            JSON.stringify(options),
+            question.options.map((label, optionIndex) => `${letters[optionIndex]}. ${label}`).join('\n'),
+            questionId,
+            formId,
+            JSON.stringify(previousOptions),
+          );
+        }
       });
       db.prepare(`
-        INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '1')
+        INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '2')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value
       `).run();
     })();

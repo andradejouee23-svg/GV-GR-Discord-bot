@@ -227,10 +227,59 @@ test('seeded driver knowledge test is separate, disabled, and has six auto-grade
     question.answer_type === 'choice'
     && Number.isSafeInteger(question.correct_option)
     && question.options.length === 4
+    && question.options.map((option) => option.label).join('') === 'ABCD'
+    && question.description_text.includes('A. ')
     && question.image_url === ''
     && question.image_position === 'right'));
   assert.equal(driverApplication.name, 'GV GR Driver Application');
   assert.equal(questionRows(db, driverApplication.form_id).length, 12);
+});
+
+test('seeded knowledge test upgrades old answer labels without overwriting edited questions', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-knowledge-migration-'));
+  const databasePath = path.join(directory, 'forms.sqlite');
+  let db = createDatabase(databasePath);
+  t.after(() => {
+    if (db.open) db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const formId = '00000000000040008000000000000003';
+  const rows = questionRows(db, formId);
+  for (const question of rows) {
+    const labels = question.description_text.split('\n').map((line) => line.replace(/^[A-D]\.\s*/, ''));
+    const oldOptions = labels.map((label, index) => ({
+      label,
+      emoji: '',
+      style: ['primary', 'secondary', 'success', 'danger'][index],
+      buttonChoice: true,
+      allowChange: false,
+      allowMultiple: false,
+    }));
+    db.prepare(`
+      UPDATE universal_form_questions
+      SET options_json = ?, description_text = 'Choose the safest response.', divider_after_image = 0
+      WHERE question_id = ?
+    `).run(JSON.stringify(oldOptions), question.question_id);
+  }
+  db.prepare(`
+    UPDATE universal_form_questions SET description_text = 'Manager-edited explanation.'
+    WHERE form_id = ? AND position = 1
+  `).run(formId);
+  db.prepare(`
+    UPDATE settings SET value = '1' WHERE key = 'driver_knowledge_test_content_version'
+  `).run();
+  db.close();
+
+  db = createDatabase(databasePath);
+  const upgraded = questionRows(db, formId);
+  assert.deepEqual(upgraded[0].options.map((option) => option.label), ['A', 'B', 'C', 'D']);
+  assert.match(upgraded[0].description_text, /^A\./);
+  assert.equal(upgraded[0].divider_after_image, 1);
+  assert.equal(upgraded[1].description_text, 'Manager-edited explanation.');
+  assert.notDeepEqual(upgraded[1].options.map((option) => option.label), ['A', 'B', 'C', 'D']);
+  assert.equal(db.prepare(`
+    SELECT value FROM settings WHERE key = 'driver_knowledge_test_content_version'
+  `).get().value, '2');
 });
 
 test('testing questions support right-side image thumbnails and explicitly clearing an image', async (t) => {
@@ -247,12 +296,22 @@ test('testing questions support right-side image thumbnails and explicitly clear
     label: 'Question with an image',
     answerType: 'choice',
     required: true,
-    options: 'settings:change=no,multiple=no\nA|One||primary\nB|Two||secondary\nC|Three||success\nD|Four||danger',
+    options: 'settings:change=no,multiple=no\nA|A||primary\nB|B||secondary\nC|C||success\nD|D||danger',
     correctOption: 0,
   }).questionId;
   db.prepare('UPDATE universal_form_questions SET image_url = ?, image_position = ? WHERE question_id = ?')
     .run('https://cdn.example.com/sign.png', 'right', questionId);
+  db.prepare('UPDATE universal_form_questions SET image_section_enabled = 1, image_section_text = ? WHERE question_id = ?')
+    .run('Watch for pedestrians.', questionId);
   assert.equal(setFormEnabled(db, formId, true).enabled, true);
+  const imageEditor = await handleUniversalFormsButton({
+    customId: `mgmt:uf:testing_image:${formId}:${questionId}`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.doesNotThrow(() => imageEditor.toJSON());
 
   let prompt;
   await openUniversalFormById({
@@ -264,6 +323,43 @@ test('testing questions support right-side image thumbnails and explicitly clear
   assert.ok(questionPanel.components.some((component) => component.type === 9
     && component.accessory?.type === 11
     && component.accessory.media.url === 'https://cdn.example.com/sign.png'));
+  assert.ok(JSON.stringify(questionPanel).includes('Watch for pedestrians.'));
+  assert.deepEqual(questionPanel.components
+    .flatMap((component) => component.components ?? [])
+    .filter((component) => component.type === 2)
+    .map((button) => button.label), ['A', 'B', 'C', 'D']);
+
+  await handleUniversalFormsModal({
+    customId: `mgmt:uf:modal:testing_image:${formId}:${questionId}`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    fields: {
+      getTextInputValue: (key) => key === 'side-text' ? 'Look carefully at the sign.' : '',
+      getRadioGroup: () => 'right',
+      getCheckboxGroup: () => ['enabled'],
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  const clearedQuestion = db.prepare(`
+    SELECT image_url, image_position, image_section_enabled, image_section_text
+    FROM universal_form_questions WHERE question_id = ?
+  `)
+    .get(questionId);
+  assert.equal(clearedQuestion.image_url, '');
+  assert.equal(clearedQuestion.image_position, 'right');
+  assert.equal(clearedQuestion.image_section_enabled, 1);
+  assert.equal(clearedQuestion.image_section_text, 'Look carefully at the sign.');
+
+  let placeholderPrompt;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { placeholderPrompt = payload; return payload; },
+  }, { db }, formId);
+  const placeholderPanel = placeholderPrompt.components[0].toJSON();
+  assert.ok(JSON.stringify(placeholderPanel)
+    .includes('cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f6b8.png'));
 
   await handleUniversalFormsModal({
     customId: `mgmt:uf:modal:testing_image:${formId}:${questionId}`,
@@ -273,13 +369,12 @@ test('testing questions support right-side image thumbnails and explicitly clear
     fields: {
       getTextInputValue: () => '',
       getRadioGroup: () => 'right',
+      getCheckboxGroup: () => [],
     },
     reply: async (payload) => payload,
   }, { db });
-  const clearedQuestion = db.prepare('SELECT image_url, image_position FROM universal_form_questions WHERE question_id = ?')
-    .get(questionId);
-  assert.equal(clearedQuestion.image_url, '');
-  assert.equal(clearedQuestion.image_position, 'right');
+  assert.equal(db.prepare('SELECT image_section_enabled FROM universal_form_questions WHERE question_id = ?')
+    .get(questionId).image_section_enabled, 0);
 });
 
 test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and enables', async (t) => {
@@ -329,9 +424,9 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
     reply: async (payload) => payload,
   }, { db });
   for (const [title, description, answers, correct] of [
-    ['What is 2+2?', 'Choose the correct answer.', 'A|3||secondary\nB|4||success\nC|5||primary\nD|6||danger', '2'],
-    ['Which is a color?', 'Choose the correct answer.', 'A|Table||secondary\nB|Blue||success\nC|Car||primary\nD|Phone||danger', '2'],
-    ['', 'A question with no title.', 'A|Oak||secondary\nB|Pine||success\nC|Maple||primary\nD|Birch||danger', '0'],
+    ['What is 2+2?', 'A. Three\nB. Four\nC. Five\nD. Six', 'A||secondary\nB||success\nC||primary\nD||danger', '2'],
+    ['Which is a color?', 'A. Table\nB. Blue\nC. Car\nD. Phone', 'A||secondary\nB||success\nC||primary\nD||danger', '2'],
+    ['', 'A. Oak\nB. Pine\nC. Maple\nD. Birch', 'A||secondary\nB||success\nC||primary\nD||danger', '0'],
   ]) {
     const add = await handleUniversalFormsButton({
       customId: `mgmt:uf:testing_add:${testingId}`,
@@ -340,6 +435,7 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
       user: { id: managerId },
       showModal: async (modal) => modal,
     }, { db });
+    assert.doesNotThrow(() => add.toJSON());
     await handleUniversalFormsModal({
       customId: add.data.custom_id,
       guildId,
@@ -358,6 +454,8 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
     }, { db });
   }
   assert.equal(questionRows(db, testingId)[2].label, 'Question 3');
+  assert.deepEqual(questionRows(db, testingId)[0].options.map((option) => option.label), ['A', 'B', 'C', 'D']);
+  assert.match(questionRows(db, testingId)[0].description_text, /A\. Three/);
   const enabled = await handleUniversalFormsButton({
     customId: `mgmt:uf:enable:${testingId}`,
     guildId,
@@ -615,6 +713,12 @@ test('universal form questions support select types, safe reorder, and duplicati
     required: true,
     options: 'Police\nFire\nCivilian',
   });
+  db.prepare(`
+    UPDATE universal_form_questions
+    SET image_url = ?, image_position = 'right', image_section_enabled = 1,
+        image_section_text = ?, divider_after_image = 1
+    WHERE question_id = ?
+  `).run('https://cdn.example.com/sign.png', 'Watch for pedestrians.', first.questionId);
   const second = addOrUpdateQuestion(db, formId, null, {
     label: 'Preferred shift',
     answerType: 'dropdown',
@@ -647,6 +751,10 @@ test('universal form questions support select types, safe reorder, and duplicati
   const duplicateQuestions = questionRows(db, duplicateId);
   assert.equal(duplicateQuestions.length, 3);
   assert.equal(duplicateQuestions[0].label, 'Preferred shift');
+  assert.equal(duplicateQuestions[1].image_url, 'https://cdn.example.com/sign.png');
+  assert.equal(duplicateQuestions[1].image_section_enabled, 1);
+  assert.equal(duplicateQuestions[1].image_section_text, 'Watch for pedestrians.');
+  assert.equal(duplicateQuestions[1].divider_after_image, 1);
   assert.equal(db.prepare('SELECT enabled FROM universal_forms WHERE form_id = ?').get(duplicateId).enabled, 0);
 });
 

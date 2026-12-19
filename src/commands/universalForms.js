@@ -30,6 +30,7 @@ const { fetchGuildMember, getConfigValue, hasRoleGroup, makeEmbed } = require('.
 
 const draftLifetimeMs = 30 * 60_000;
 const questionsPerPage = 5;
+const roadSignPlaceholderUrl = 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f6b8.png';
 const answerTypes = [
   { label: 'Short text', value: 'short' },
   { label: 'Long text', value: 'long' },
@@ -382,13 +383,16 @@ function duplicateForm(db, formId, actorId) {
     const insertQuestion = db.prepare(`
       INSERT INTO universal_form_questions
         (question_id, form_id, position, label, answer_type, required, options_json, correct_option,
-         description_text, divider_after_title, divider_after_description, divider_after_options)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         description_text, divider_after_title, divider_after_description, divider_after_options,
+         image_url, image_position, image_section_enabled, image_section_text, divider_after_image)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const question of questionRows(db, formId)) {
       insertQuestion.run(makeId(), newFormId, question.position, question.label, question.answer_type, question.required,
         question.options_json, question.correct_option, question.description_text,
-        question.divider_after_title, question.divider_after_description, question.divider_after_options);
+        question.divider_after_title, question.divider_after_description, question.divider_after_options,
+        question.image_url, question.image_position, question.image_section_enabled, question.image_section_text,
+        question.divider_after_image);
     }
     return newFormId;
   });
@@ -454,7 +458,7 @@ function formDetailsPayload(db, formId, notice = '') {
   const links = db.prepare('SELECT component_id FROM universal_form_button_links WHERE form_id = ? ORDER BY component_id').all(formId);
   const submissionCount = db.prepare('SELECT COUNT(*) AS count FROM universal_form_submissions WHERE form_id = ?').get(formId).count;
   const questionSummary = questions.length
-    ? questions.map((question, index) => `${index + 1}. ${question.required ? '🔒' : '▫️'} **${question.label || 'Untitled question'}** · ${question.answer_type.replace('_', ' ')}`).join('\n')
+    ? questions.map((question, index) => `${index + 1}. ${question.required ? '🔒' : '▫️'} **${question.label || 'Untitled question'}** · ${question.answer_type.replace('_', ' ')}${form.workflow_type === 'testing' ? ` · Image section ${question.image_section_enabled ? 'on' : 'off'}` : ''}`).join('\n')
     : 'No questions yet.';
   const workflowGuidance = form.workflow_type === 'atsv'
     ? 'Official ATSV assessment • requires a private review channel and exactly 10 required scored multiple-choice questions.'
@@ -470,7 +474,7 @@ function formDetailsPayload(db, formId, notice = '') {
   const questionTypeGuide = form.workflow_type === 'testing'
     ? [
       '**Testing editor**',
-      'Use **Add Testing Question**. Each question uses one title, one description, four labeled answers, one correct answer, optional dividers, and an optional question image. Images can be large under the title/in the description or a center-right thumbnail; leave the image URL blank to remove it.',
+      'Use **Add Testing Question** to create a question. Enter A/B/C/D explanations in its description; the four answer buttons are labeled A, B, C, and D. The optional road-sign/image section has editable left-side text, an image on the center-right, and an enable checkbox. Use **Question Image** to set or remove its image.',
       'Use **Easy Testing Setup** for the passing score, result channel, reviewer roles, pass role, and custom submission message. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
     ].join('\n')
     : form.workflow_type === 'role_grant'
@@ -802,22 +806,26 @@ function testingQuestionModal(formId, question = null) {
   const description = new TextInputBuilder().setCustomId('description').setLabel('Question description')
     .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false);
   if (question?.description_text) description.setValue(question.description_text);
-  const answers = new TextInputBuilder().setCustomId('answers').setLabel('A|label|emoji|style (four lines)')
+  const answers = new TextInputBuilder().setCustomId('answers').setLabel('A|emoji|style (four lines)')
     .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(true)
     .setValue(['A', 'B', 'C', 'D'].map((letter, index) =>
-      `${letter}|${options[index]?.label ?? ''}|${options[index]?.emoji ?? ''}|${options[index]?.style ?? ['primary', 'secondary', 'success', 'danger'][index]}`).join('\n'))
-    .setPlaceholder('A|First answer|✅|success\nB|Second answer||danger');
+      `${letter}|${options[index]?.emoji ?? ''}|${options[index]?.style ?? ['primary', 'secondary', 'success', 'danger'][index]}`).join('\n'))
+    .setPlaceholder('A|✅|success\nB||danger\nC||primary\nD||secondary');
   const correctOptions = ['A', 'B', 'C', 'D'].map((letter, index) => {
     const option = new RadioGroupOptionBuilder().setLabel(`Answer ${letter}`).setValue(String(index));
     if ((question?.correct_option ?? 0) === index) option.setDefault(true);
     return option;
   });
-  const dividers = new CheckboxGroupBuilder().setCustomId('dividers').setMinValues(0).setMaxValues(2)
+  const layout = new CheckboxGroupBuilder().setCustomId('dividers').setMinValues(0).setMaxValues(4)
     .setOptions([
       new CheckboxGroupOptionBuilder().setLabel('Add divider after title').setValue('title')
-        .setDefault(Boolean(question?.divider_after_title)),
+        .setDefault(question ? Boolean(question.divider_after_title) : true),
+      new CheckboxGroupOptionBuilder().setLabel('Enable optional road-sign/image section').setValue('image_section')
+        .setDefault(Boolean(question?.image_section_enabled)),
+      new CheckboxGroupOptionBuilder().setLabel('Add divider after image section').setValue('image')
+        .setDefault(question ? Boolean(question.divider_after_image) : true),
       new CheckboxGroupOptionBuilder().setLabel('Add divider after description').setValue('description')
-        .setDefault(Boolean(question?.divider_after_description)),
+        .setDefault(question ? Boolean(question.divider_after_description) : true),
     ]);
   return new ModalBuilder()
     .setCustomId(`mgmt:uf:modal:testing_question:${formId}:${question?.question_id ?? 'new'}`)
@@ -825,11 +833,11 @@ function testingQuestionModal(formId, question = null) {
     .addLabelComponents(
       new LabelBuilder().setLabel('Question title (optional)').setTextInputComponent(title),
       new LabelBuilder().setLabel('Question description').setTextInputComponent(description),
-      new LabelBuilder().setLabel('Four answer buttons').setTextInputComponent(answers),
+      new LabelBuilder().setLabel('Four A/B/C/D answer buttons').setTextInputComponent(answers),
       new LabelBuilder().setLabel('Choose the correct answer').setRadioGroupComponent(
         new RadioGroupBuilder().setCustomId('correct').setRequired(true).setOptions(correctOptions),
       ),
-      new LabelBuilder().setLabel('Question dividers').setCheckboxGroupComponent(dividers),
+      new LabelBuilder().setLabel('Question sections and dividers').setCheckboxGroupComponent(layout),
     );
 }
 
@@ -837,6 +845,14 @@ function testingImageModal(formId, question) {
   const image = new TextInputBuilder().setCustomId('image').setLabel('HTTPS image URL (blank removes it)')
     .setStyle(TextInputStyle.Short).setMaxLength(500).setRequired(false);
   if (question.image_url) image.setValue(question.image_url);
+  const sideText = new TextInputBuilder().setCustomId('side-text').setLabel('Optional text to the left of the image')
+    .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false);
+  if (question.image_section_text) sideText.setValue(question.image_section_text);
+  const section = new CheckboxGroupBuilder().setCustomId('section').setMinValues(0).setMaxValues(1)
+    .setOptions([
+      new CheckboxGroupOptionBuilder().setLabel('Show optional image section').setValue('enabled')
+        .setDefault(Boolean(question.image_section_enabled)),
+    ]);
   const positions = ['title', 'description', 'right'].map((position) => {
     const option = new RadioGroupOptionBuilder()
       .setLabel(position === 'title'
@@ -845,7 +861,7 @@ function testingImageModal(formId, question) {
           ? 'Center-right thumbnail'
           : 'In the description')
       .setValue(position);
-    if ((question.image_position || 'description') === position) option.setDefault(true);
+    if ((question.image_position || 'right') === position) option.setDefault(true);
     return option;
   });
   return new ModalBuilder()
@@ -853,9 +869,11 @@ function testingImageModal(formId, question) {
     .setTitle('Question Image')
     .addLabelComponents(
       new LabelBuilder().setLabel('Question image').setTextInputComponent(image),
+      new LabelBuilder().setLabel('Optional supporting text').setTextInputComponent(sideText),
       new LabelBuilder().setLabel('Image placement').setRadioGroupComponent(
         new RadioGroupBuilder().setCustomId('position').setRequired(true).setOptions(positions),
       ),
+      new LabelBuilder().setLabel('Image section').setCheckboxGroupComponent(section),
     );
 }
 function abcdQuestionModal(formId, question = null) {
@@ -1100,24 +1118,37 @@ function testingQuestionPanel(form, questions, draft) {
     return button;
   });
   const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info);
-  if (question.image_url && question.image_position === 'right') {
-    container.addSectionComponents(new SectionBuilder()
-      .addTextDisplayComponents(new TextDisplayBuilder()
-        .setContent(`## ${String(question.label).replace(/^#{1,6}\s*/, '')}`))
-      .setThumbnailAccessory(new ThumbnailBuilder()
-        .setURL(question.image_url)
-        .setDescription(`${question.label} image`)));
-  } else if (question.label) {
+  const imageSectionEnabled = Boolean(question.image_section_enabled);
+  const imageUrl = question.image_url || roadSignPlaceholderUrl;
+  const imageDescription = question.image_url
+    ? `${question.label} image`
+    : 'Road-sign image placeholder. Replace it in the form builder.';
+  if (question.label) {
     container.addTextDisplayComponents(new TextDisplayBuilder()
       .setContent(`## ${String(question.label).replace(/^#{1,6}\s*/, '')}`));
   }
   if (question.divider_after_title) {
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   }
-  if (question.image_url && question.image_position === 'title') {
+  if (imageSectionEnabled && question.image_position === 'right') {
+    container.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder()
+        .setContent(question.image_section_text
+          || (question.image_url ? 'Optional supporting image.' : 'Road-sign image placeholder. Add an image or optional text in the builder.')))
+      .setThumbnailAccessory(new ThumbnailBuilder()
+        .setURL(imageUrl)
+        .setDescription(imageDescription)));
+  }
+  if (imageSectionEnabled && question.image_position === 'title') {
+    if (question.image_section_text) {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(question.image_section_text));
+    }
     container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(question.image_url),
+      new MediaGalleryItemBuilder().setURL(imageUrl).setDescription(imageDescription),
     ));
+  }
+  if (imageSectionEnabled && question.image_position !== 'description' && question.divider_after_image) {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   }
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
     [question.description_text || 'Choose one answer.', `**Question ${questionIndex + 1} of ${questions.length}**`].join('\n\n'),
@@ -1125,10 +1156,16 @@ function testingQuestionPanel(form, questions, draft) {
   if (question.divider_after_description) {
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   }
-  if (question.image_url && question.image_position === 'description') {
+  if (imageSectionEnabled && question.image_position === 'description') {
+    if (question.image_section_text) {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(question.image_section_text));
+    }
     container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(question.image_url),
+      new MediaGalleryItemBuilder().setURL(imageUrl).setDescription(imageDescription),
     ));
+  }
+  if (imageSectionEnabled && question.image_position === 'description' && question.divider_after_image) {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   }
   for (let offset = 0; offset < buttons.length; offset += 4) {
     container.addActionRowComponents(new ActionRowBuilder().addComponents(buttons.slice(offset, offset + 4)));
@@ -2007,7 +2044,7 @@ async function handleUniversalFormsSelect(interaction, ctx) {
     }[question.image_position] || 'Large image in description';
     return interaction.update({
       embeds: [makeEmbed(config.EMBED_COLORS.info, `📝 ${question.label}`,
-        `**Type:** ${question.answer_type.replace('_', ' ')}\n**Required:** ${question.required ? 'Yes' : 'No'}\n**Options:** ${optionLabels.join(', ') || 'None'}${testing ? `\n**Image:** ${question.image_url ? imagePlacement : 'None (optional)'}` : ''}`)],
+        `**Type:** ${question.answer_type.replace('_', ' ')}\n**Required:** ${question.required ? 'Yes' : 'No'}\n**Options:** ${optionLabels.join(', ') || 'None'}${testing ? `\n**Image section:** ${question.image_section_enabled ? 'Enabled' : 'Disabled'}\n**Image:** ${question.image_url ? imagePlacement : 'Road-sign placeholder'}\n**Left-side text:** ${question.image_section_text || 'None'}` : ''}`)],
       components: [
         new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId(`mgmt:uf:editq:${questionMatch[1]}:${questionId}`).setLabel('Edit').setStyle(ButtonStyle.Primary),
@@ -2089,7 +2126,7 @@ async function handleUniversalFormsModal(interaction, ctx) {
     const description = interaction.fields.getTextInputValue('description').trim();
     const answersText = interaction.fields.getTextInputValue('answers').trim();
     const correct = Number(interaction.fields.getRadioGroup('correct', true));
-    const dividers = interaction.fields.getCheckboxGroup('dividers');
+    const layout = interaction.fields.getCheckboxGroup('dividers');
     if (title.length > 45) return interaction.reply({ content: 'Question titles can contain at most 45 characters.', ephemeral: true });
     if (![0, 1, 2, 3].includes(correct)) return interaction.reply({ content: 'Choose the correct answer: A, B, C, or D.', ephemeral: true });
     const lines = answersText.split('\n').map((line) => line.trim()).filter(Boolean);
@@ -2097,11 +2134,22 @@ async function handleUniversalFormsModal(interaction, ctx) {
     const options = [];
     const letters = ['A', 'B', 'C', 'D'];
     for (const [index, line] of lines.entries()) {
-      const [letter, label, emoji = '', style = 'primary'] = line.split('|').map((part) => part.trim());
-      if (!label || label.length > 100 || !['primary', 'secondary', 'success', 'danger'].includes(style.toLowerCase())) {
-        return interaction.reply({ content: `Answer ${letters[index]} needs a label and supported color: primary, secondary, success, or danger.`, ephemeral: true });
+      const parts = line.split('|').map((part) => part.trim());
+      const [letter, emoji, style] = parts.length === 4
+        ? [parts[0], parts[2], parts[3]]
+        : parts;
+      if (letter?.toUpperCase() !== letters[index] || !['primary', 'secondary', 'success', 'danger'].includes((style || '').toLowerCase())) {
+        return interaction.reply({ content: `Use four lines in A, B, C, D order. Each line needs a letter, optional emoji, and supported color (primary, secondary, success, or danger).`, ephemeral: true });
       }
-      options.push({ label, emoji, style: style.toLowerCase(), letter: letter || letters[index], buttonChoice: true, allowChange: true, allowMultiple: false });
+      options.push({
+        label: letters[index],
+        emoji: emoji || '',
+        style: style.toLowerCase(),
+        letter: letters[index],
+        buttonChoice: true,
+        allowChange: true,
+        allowMultiple: false,
+      });
     }
     const rawOptions = [
       'settings:change=no,multiple=no',
@@ -2109,7 +2157,8 @@ async function handleUniversalFormsModal(interaction, ctx) {
     ].join('\n');
     const currentQuestion = questionId === 'new'
       ? null
-      : ctx.db.prepare('SELECT label FROM universal_form_questions WHERE form_id = ? AND question_id = ?').get(formId, questionId);
+      : ctx.db.prepare('SELECT label, image_position FROM universal_form_questions WHERE form_id = ? AND question_id = ?').get(formId, questionId);
+    const imagePosition = currentQuestion?.image_position || 'right';
     const generatedTitle = title || currentQuestion?.label
       || `Question ${ctx.db.prepare('SELECT COUNT(*) AS count FROM universal_form_questions WHERE form_id = ?').get(formId).count + 1}`;
     const result = addOrUpdateQuestion(ctx.db, formId, questionId === 'new' ? null : questionId, {
@@ -2122,9 +2171,20 @@ async function handleUniversalFormsModal(interaction, ctx) {
     if (result.error) return interaction.reply({ content: result.error, ephemeral: true });
     const questionRowId = result.questionId;
     ctx.db.prepare(`
-      UPDATE universal_form_questions SET description_text = ?, divider_after_title = ?, divider_after_description = ?, options_json = ?
+      UPDATE universal_form_questions SET description_text = ?, divider_after_title = ?, divider_after_description = ?,
+        divider_after_image = ?, image_section_enabled = ?, image_position = ?, options_json = ?
       WHERE form_id = ? AND question_id = ?
-    `).run(description, Number(dividers.includes('title')), Number(dividers.includes('description')), JSON.stringify(options), formId, questionRowId);
+    `).run(
+      description,
+      Number(layout.includes('title')),
+      Number(layout.includes('description')),
+      Number(layout.includes('image')),
+      Number(layout.includes('image_section')),
+      imagePosition,
+      JSON.stringify(options),
+      formId,
+      questionRowId,
+    );
     return interaction.reply({ ...formDetailsPayload(ctx.db, formId, 'Testing question saved.'), ephemeral: true });
   }
 
@@ -2132,8 +2192,11 @@ async function handleUniversalFormsModal(interaction, ctx) {
   if (testingImageMatch) {
     const [, formId, questionId] = testingImageMatch;
     const imageUrl = interaction.fields.getTextInputValue('image').trim();
+    const sideText = interaction.fields.getTextInputValue('side-text').trim();
+    const sectionEnabled = interaction.fields.getCheckboxGroup('section').includes('enabled');
     const imagePosition = interaction.fields.getRadioGroup('position', true);
     if (imageUrl.length > 500) return interaction.reply({ content: 'Question image URLs must be no longer than 500 characters.', ephemeral: true });
+    if (sideText.length > 1000) return interaction.reply({ content: 'Optional image text must be no longer than 1,000 characters.', ephemeral: true });
     if (imageUrl) {
       try {
         const url = new URL(imageUrl);
@@ -2146,10 +2209,10 @@ async function handleUniversalFormsModal(interaction, ctx) {
       return interaction.reply({ content: 'Choose a valid question image placement.', ephemeral: true });
     }
     const changed = ctx.db.prepare(`
-      UPDATE universal_form_questions SET image_url = ?, image_position = ?
+      UPDATE universal_form_questions SET image_url = ?, image_position = ?, image_section_text = ?, image_section_enabled = ?
       WHERE form_id = ? AND question_id = ?
         AND EXISTS (SELECT 1 FROM universal_forms WHERE form_id = ? AND guild_id = ? AND workflow_type = 'testing' AND deleted_at IS NULL)
-    `).run(imageUrl, imagePosition, formId, questionId, formId, interaction.guildId).changes;
+    `).run(imageUrl, imagePosition, sideText, Number(sectionEnabled), formId, questionId, formId, interaction.guildId).changes;
     if (!changed) return interaction.reply({ content: 'This test question is no longer available.', ephemeral: true });
     return interaction.reply({ ...formDetailsPayload(ctx.db, formId, imageUrl ? 'Question image saved.' : 'Question image removed.'), ephemeral: true });
   }
