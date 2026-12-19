@@ -10,6 +10,7 @@ const {
   handleCustomPanelChannelSelect,
   handleCustomPanelModal,
   handleCustomPanelSelect,
+  executePanelAction,
   panelPreviewPayload,
   parsePanelButtons,
   parsePanelDropdown,
@@ -252,6 +253,93 @@ test('published custom-panel Staff Center actions preserve interaction methods a
     assert.equal(interaction.deferred, true);
     assert.ok(response, `Custom panel action ${button.button_id} should respond.`);
   }
+});
+
+test('custom-panel Economy and session actions preserve Discord interaction methods', async (t) => {
+  const db = openStore(t);
+  const panelId = 'a'.repeat(32);
+  const economyRoleId = '1666064708795306162';
+  const staffRoleId = '1666064708795306163';
+  const sessionChannelId = '1666064708795306164';
+  const roles = new Map([
+    [managerRoleId, {}],
+    [economyRoleId, {}],
+    [staffRoleId, {}],
+  ]);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  setConfigValue(db, 'role_staff', [staffRoleId]);
+  setConfigValue(db, 'ECONOMY_MANAGEMENT_ROLE_ID', economyRoleId);
+  setConfigValue(db, 'SESSION_CHANNEL_ID', sessionChannelId);
+  setConfigValue(db, 'STAFF_LOG_CHANNEL_ID', null);
+  setConfigValue(db, 'STAFF_ACTIVITY_CHANNEL_ID', null);
+  insertPanel(db, { panelId });
+
+  const sent = [];
+  const edited = [];
+  const channel = {
+    id: sessionChannelId,
+    isTextBased: () => true,
+    send: async (payload) => {
+      sent.push(payload);
+      return { id: `session-message-${sent.length}`, channelId: sessionChannelId };
+    },
+    messages: {
+      fetch: async () => ({
+        author: { id: 'panel-bot' },
+        edit: async (payload) => { edited.push(payload); },
+      }),
+    },
+  };
+  const client = {
+    user: { id: 'panel-bot' },
+    channels: { fetch: async () => channel },
+  };
+  const member = {
+    id: managerId,
+    roles: { cache: roles },
+  };
+  const guild = {
+    id: guildId,
+    ownerId: 'server-owner',
+    iconURL: () => null,
+    members: { fetch: async () => ({ ...member, user: { username: 'Panel Manager' } }) },
+  };
+  const interactionMethods = {
+    reply: async function (payload) { this.response = payload; return payload; },
+    showModal: async function (modal) { this.modal = modal; return modal; },
+  };
+  const interaction = Object.assign(Object.create(interactionMethods), {
+    customId: `gv:custom_panel:button:${'b'.repeat(32)}`,
+    guildId,
+    guild,
+    member,
+    user: { id: managerId, username: 'Panel Manager' },
+    client,
+  });
+  const parsed = parsePanelButtons(db, guildId, [
+    'Economy||success|economy_management',
+    'Start Session||success|session_start',
+    'Quick Start||success|session_quick_start',
+    'End Session||danger|session_end',
+  ].join('\n'));
+  assert.equal(parsed.error, undefined);
+
+  await executePanelAction(interaction, { db }, parsed.buttons[0].type, parsed.buttons[0].value);
+  assert.equal(interaction.response.ephemeral, true);
+  assert.match(interaction.response.embeds[0].data.title, /Economy/i);
+
+  await executePanelAction(interaction, { db }, parsed.buttons[1].type, parsed.buttons[1].value);
+  assert.equal(interaction.modal.data.custom_id, `gv:session_panel_start:${managerId}`);
+
+  await executePanelAction(interaction, { db }, parsed.buttons[2].type, parsed.buttons[2].value);
+  assert.match(interaction.response.content, /Session #1 started/);
+  assert.equal(db.prepare("SELECT status FROM sessions WHERE id = 1").get().status, 'active');
+  assert.equal(sent.length, 1);
+
+  await executePanelAction(interaction, { db }, parsed.buttons[3].type, parsed.buttons[3].value);
+  assert.match(interaction.response.content, /Session #1 ended/);
+  assert.equal(db.prepare("SELECT status FROM sessions WHERE id = 1").get().status, 'completed');
+  assert.equal(edited.length, 1);
 });
 
 test('all custom panels render Discord headings and custom emoji in titles, buttons, and dropdowns', (t) => {

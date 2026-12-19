@@ -534,8 +534,8 @@ async function recordSessionCheckin(interaction, ctx, session) {
   });
 }
 
-async function handleSessionPanelButton(interaction, ctx) {
-  const checkinRewardMatch = interaction.customId.match(/^gv:session_checkin_reward:(\d{1,12})$/);
+async function handleSessionPanelButton(interaction, ctx, routedCustomId = interaction.customId) {
+  const checkinRewardMatch = routedCustomId.match(/^gv:session_checkin_reward:(\d{1,12})$/);
   if (checkinRewardMatch) {
     const sessionId = Number(checkinRewardMatch[1]);
     const session = ctx.db.prepare(`
@@ -590,7 +590,7 @@ async function handleSessionPanelButton(interaction, ctx) {
     });
   }
 
-  const extraMatch = interaction.customId.match(/^gv:session_extra:(\d+):(reply|dm|action):(\d+)$/);
+  const extraMatch = routedCustomId.match(/^gv:session_extra:(\d+):(reply|dm|action):(\d+)$/);
   if (extraMatch) {
     const [, sessionId, type, rawIndex] = extraMatch;
     const defaults = getSessionQuickStartDefaults(ctx.db);
@@ -625,7 +625,7 @@ async function handleSessionPanelButton(interaction, ctx) {
     }
     return interaction.reply({ content: extra.target, ephemeral: true, allowedMentions: { parse: [] } });
   }
-  if (interaction.customId === 'gv:session_panel:quick-start') {
+  if (routedCustomId === 'gv:session_panel:quick-start') {
     const host = await fetchGuildMember(interaction.guild, interaction.user.id);
     if (!host || !getStaffRoleName(host, ctx.db)) {
       return interaction.reply({ content: 'Starting a GV GR session is available to configured staff members only.', ephemeral: true });
@@ -636,7 +636,7 @@ async function handleSessionPanelButton(interaction, ctx) {
     const defaults = getSessionQuickStartDefaults(ctx.db);
     return publishSessionAnnouncement(interaction, ctx, host, defaults.name, defaults.description, defaults, true);
   }
-  if (interaction.customId === 'gv:session_panel:start') {
+  if (routedCustomId === 'gv:session_panel:start') {
     const host = await fetchGuildMember(interaction.guild, interaction.user.id);
     if (!host || !getStaffRoleName(host, ctx.db)) {
       return interaction.reply({ content: 'Starting a GV GR session is available to configured staff members only.', ephemeral: true });
@@ -646,7 +646,7 @@ async function handleSessionPanelButton(interaction, ctx) {
     }
     return interaction.showModal(makeSessionPanelModal(interaction.user.id, ctx.db));
   }
-  if (interaction.customId === 'gv:session_panel:end') return endSession(interaction, ctx);
+  if (routedCustomId === 'gv:session_panel:end') return endSession(interaction, ctx);
   return null;
 }
 

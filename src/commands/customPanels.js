@@ -1055,8 +1055,9 @@ async function executePanelAction(interaction, ctx, actionType, actionValue, act
   }
   if (actionValue === 'economy_management') {
     return require('./economy').handleEconomyManagementButton(
-      { ...interaction, customId: 'mgmt:economy' },
+      interaction,
       ctx,
+      'mgmt:economy',
     );
   }
   if (actionValue === 'forms_management') {
@@ -1079,8 +1080,9 @@ async function executePanelAction(interaction, ctx, actionType, actionValue, act
       session_end: 'gv:session_panel:end',
     };
     return require('./operations').handleSessionPanelButton(
-      { ...interaction, customId: sessionActions[actionValue] },
+      interaction,
       ctx,
+      sessionActions[actionValue],
     );
   }
   const routes = {

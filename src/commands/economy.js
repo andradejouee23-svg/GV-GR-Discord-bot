@@ -3271,13 +3271,13 @@ function economyBalanceModal() {
   return modal;
 }
 
-async function handleEconomyManagementButton(interaction, ctx) {
-  if (interaction.customId !== 'mgmt:economy' && !interaction.customId.startsWith('gv:economy:staff:')) return null;
+async function handleEconomyManagementButton(interaction, ctx, routedCustomId = interaction.customId) {
+  if (routedCustomId !== 'mgmt:economy' && !routedCustomId.startsWith('gv:economy:staff:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
-  if (interaction.customId === 'mgmt:economy') {
+  if (routedCustomId === 'mgmt:economy') {
     return interaction.reply({ embeds: [economyStaffEmbed(ctx.db)], components: economyStaffComponents(), ephemeral: true });
   }
-  const productAction = interaction.customId.match(/^gv:economy:staff:product:(edit|toggle|remove|image):([a-f0-9-]{36})$/);
+  const productAction = routedCustomId.match(/^gv:economy:staff:product:(edit|toggle|remove|image):([a-f0-9-]{36})$/);
   if (productAction) {
     const [, action, itemId] = productAction;
     const item = ctx.db.prepare('SELECT * FROM economy_shop_items WHERE id = ? AND deleted = 0').get(itemId);
@@ -3291,7 +3291,7 @@ async function handleEconomyManagementButton(interaction, ctx) {
     editShopItem(ctx.db, itemId, { enabled: !item.enabled }, interaction.user.id);
     return interaction.update(economyProductsPayload(ctx.db));
   }
-  const action = interaction.customId.split(':').at(-1);
+  const action = routedCustomId.split(':').at(-1);
   if (action === 'settings') return interaction.showModal(economyStaffSettingsModal());
   if (action === 'work-rewards') return interaction.showModal(economyWorkRewardsModal());
   if (action === 'game-settings') return interaction.showModal(economyDeliverySettingsModal(ctx.db));
