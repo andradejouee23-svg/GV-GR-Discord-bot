@@ -474,8 +474,7 @@ test('testing question editor handles maximum fields, correct answers, image lay
     guild,
     user: { id: managerId },
     fields: {
-      getTextInputValue: (key) => values[key],
-      getRadioGroup: () => String(correct),
+      getTextInputValue: (key) => key === 'correct' ? String.fromCharCode(65 + correct) : values[key],
     },
     reply: async (payload) => payload,
   }, { db });
@@ -690,6 +689,7 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
     }, { db });
     assert.doesNotThrow(() => add.toJSON());
     assert.equal(add.toJSON().components.length, 4);
+    assert.ok(add.toJSON().components.every((component) => component.type === 1));
     await handleUniversalFormsModal({
       customId: add.data.custom_id,
       guildId,
@@ -700,9 +700,8 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
           title,
           description,
           answers,
+          correct: String.fromCharCode(65 + Number(correct)),
         }[key] ?? ''),
-        getRadioGroup: (key) => key === 'correct' ? correct : null,
-        getCheckboxGroup: (key) => key === 'dividers' ? ['title', 'description'] : [],
       },
       reply: async (payload) => payload,
     }, { db });

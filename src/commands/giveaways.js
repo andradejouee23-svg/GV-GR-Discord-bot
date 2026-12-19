@@ -272,11 +272,14 @@ async function handleGiveawayCommand(interaction, ctx) {
       .get(giveawayId, interaction.guildId);
     if (!giveaway) return interaction.reply({ content: 'That ended giveaway could not be found.', ephemeral: true });
     const result = await grantGiveawayRewards(interaction.client, ctx.db, giveaway,
-      JSON.parse(giveaway.winners_json));
+      JSON.parse(giveaway.winners_json), { retryFailedNotifications: true });
+    const hasAutomaticReward = rewardNeedsRole(giveaway.reward_type) || rewardNeedsMoney(giveaway.reward_type);
     return interaction.reply({
-      content: result.failed
+      content: `${result.failed
         ? `${result.completed} reward${result.completed === 1 ? '' : 's'} completed; ${result.failed} still need attention.`
-        : `${result.completed} reward${result.completed === 1 ? '' : 's'} completed or were already granted.`,
+        : `${result.completed} reward${result.completed === 1 ? '' : 's'} completed or were already granted.`}${result.notificationFailed
+        ? ` Could not DM ${result.notificationFailed} winner(s); they can check their DM settings and staff can retry this command.`
+        : hasAutomaticReward ? ' Winner reward notifications were sent or already delivered.' : ''}`,
       ephemeral: true,
     });
   }
@@ -317,7 +320,7 @@ async function handleGiveawayCommand(interaction, ctx) {
       console.error(`Could not update rerolled giveaway ${giveawayId}:`, error.message);
     }
     return interaction.reply({
-      content: `Reroll winner${winners.length === 1 ? '' : 's'}: ${winners.map((id) => `<@${id}>`).join(', ')}.${rewardResult.failed ? ` ${rewardResult.failed} reward(s) need retrying with /giveaway retry-rewards.` : ''}${panelUpdated ? '' : ' The result was saved, but the public giveaway message could not be refreshed yet.'}`,
+      content: `Reroll winner${winners.length === 1 ? '' : 's'}: ${winners.map((id) => `<@${id}>`).join(', ')}.${rewardResult.failed ? ` ${rewardResult.failed} reward(s) need retrying with /giveaway retry-rewards.` : ''}${rewardResult.notificationFailed ? ` Could not DM ${rewardResult.notificationFailed} winner(s); retry with /giveaway retry-rewards.` : ''}${panelUpdated ? '' : ' The result was saved, but the public giveaway message could not be refreshed yet.'}`,
       ephemeral: true,
       allowedMentions: { users: winners },
     });
@@ -355,7 +358,7 @@ function ensureGiveawayAward(db, giveawayId, userId, awardType, now) {
     INSERT OR IGNORE INTO giveaway_awards (giveaway_id, user_id, award_type, status, updated_at)
     VALUES (?, ?, ?, 'pending', ?)
   `).run(giveawayId, userId, awardType, now);
-  return db.prepare('SELECT status FROM giveaway_awards WHERE giveaway_id = ? AND user_id = ? AND award_type = ?')
+  return db.prepare('SELECT status, notification_status FROM giveaway_awards WHERE giveaway_id = ? AND user_id = ? AND award_type = ?')
     .get(giveawayId, userId, awardType);
 }
 
@@ -364,6 +367,50 @@ function setGiveawayAwardStatus(db, giveawayId, userId, awardType, status, error
     UPDATE giveaway_awards SET status = ?, error = ?, updated_at = ?
     WHERE giveaway_id = ? AND user_id = ? AND award_type = ?
   `).run(status, error?.slice(0, 500) ?? null, new Date().toISOString(), giveawayId, userId, awardType);
+}
+
+async function notifyGiveawayAwards(client, db, giveaway, userId, retryFailed = false) {
+  const completedAwards = db.prepare(`
+    SELECT award_type, notification_status FROM giveaway_awards
+    WHERE giveaway_id = ? AND user_id = ? AND status = 'completed'
+  `).all(giveaway.giveaway_id, userId);
+  const pending = completedAwards.filter((award) => award.notification_status === 'pending'
+    || (retryFailed && award.notification_status === 'failed'));
+  if (!pending.length) {
+    return { failed: completedAwards.some((award) => award.notification_status === 'failed') };
+  }
+  try {
+    if (typeof client.users?.fetch !== 'function') throw new Error('Discord user lookup is unavailable.');
+    const user = await client.users.fetch(userId);
+    const rewardDetails = pending.map(({ award_type: awardType }) => awardType === 'money'
+      ? `✅ **$${Number(giveaway.reward_amount).toLocaleString('en-US')} Dollars** were added to your GV GR wallet.`
+      : `✅ Your giveaway role reward (<@&${giveaway.reward_role_id}>) has been granted.`).join('\n');
+    await user.send({
+      content: `🎉 You won **${giveaway.prize}** in a GV GR giveaway!\n\n${rewardDetails}`,
+      allowedMentions: { parse: [] },
+    });
+    const updateNotification = db.prepare(`
+      UPDATE giveaway_awards SET notification_status = 'sent', notification_error = NULL, updated_at = ?
+      WHERE giveaway_id = ? AND user_id = ? AND award_type = ?
+    `);
+    const now = new Date().toISOString();
+    for (const { award_type: awardType } of pending) {
+      updateNotification.run(now, giveaway.giveaway_id, userId, awardType);
+    }
+    return { failed: false };
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    const updateNotification = db.prepare(`
+      UPDATE giveaway_awards SET notification_status = 'failed', notification_error = ?, updated_at = ?
+      WHERE giveaway_id = ? AND user_id = ? AND award_type = ?
+    `);
+    const now = new Date().toISOString();
+    for (const { award_type: awardType } of pending) {
+      updateNotification.run(errorMessage.slice(0, 500), now, giveaway.giveaway_id, userId, awardType);
+    }
+    console.error(`Could not DM giveaway reward notification to ${userId} for ${giveaway.giveaway_id}:`, errorMessage);
+    return { failed: true };
+  }
 }
 
 function grantGiveawayMoney(db, giveaway, userId) {
@@ -429,9 +476,10 @@ async function grantGiveawayRole(client, db, giveaway, userId) {
   }
 }
 
-async function grantGiveawayRewards(client, db, giveaway, winners) {
+async function grantGiveawayRewards(client, db, giveaway, winners, { retryFailedNotifications = false } = {}) {
   let completed = 0;
   let failed = 0;
+  let notificationFailed = 0;
   for (const userId of winners) {
     if (rewardNeedsRole(giveaway.reward_type)) {
       if (await grantGiveawayRole(client, db, giveaway, userId)) completed += 1;
@@ -441,8 +489,10 @@ async function grantGiveawayRewards(client, db, giveaway, winners) {
       if (grantGiveawayMoney(db, giveaway, userId)) completed += 1;
       else failed += 1;
     }
+    const notification = await notifyGiveawayAwards(client, db, giveaway, userId, retryFailedNotifications);
+    if (notification.failed) notificationFailed += 1;
   }
-  return { completed, failed };
+  return { completed, failed, notificationFailed };
 }
 
 async function handleGiveawayButton(interaction, ctx) {

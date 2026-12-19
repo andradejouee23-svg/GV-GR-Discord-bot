@@ -191,15 +191,20 @@ if (requireSetup()) {
         console.error('Daily startup bonus processing failed:', error);
       }
     }
+    let giveawayTaskRunning = false;
     const runGiveawayTasks = async () => {
+      if (giveawayTaskRunning) return;
+      giveawayTaskRunning = true;
       try {
         await processGiveaways(client, db);
       } catch (error) {
         console.error('Giveaway processing failed:', error);
+      } finally {
+        giveawayTaskRunning = false;
       }
     };
     await runGiveawayTasks();
-    giveawayTaskTimer = setInterval(runGiveawayTasks, 60_000);
+    giveawayTaskTimer = setInterval(runGiveawayTasks, 5_000);
     giveawayTaskTimer.unref();
     await runStaffTasks();
     staffTaskTimer = setInterval(runStaffTasks, 15 * 60 * 1000);

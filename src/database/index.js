@@ -122,6 +122,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       user_id TEXT NOT NULL,
       award_type TEXT NOT NULL CHECK(award_type IN ('role', 'money')),
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'completed', 'failed')),
+      notification_status TEXT NOT NULL DEFAULT 'pending' CHECK(notification_status IN ('pending', 'sent', 'failed')),
+      notification_error TEXT,
       error TEXT,
       updated_at TEXT NOT NULL,
       PRIMARY KEY (giveaway_id, user_id, award_type)
@@ -1179,6 +1181,13 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const giveawayColumns = new Set(db.pragma('table_info(giveaways)').map((column) => column.name));
   if (!giveawayColumns.has('ended_message_updated_at')) {
     db.exec('ALTER TABLE giveaways ADD COLUMN ended_message_updated_at TEXT');
+  }
+  const giveawayAwardColumns = new Set(db.pragma('table_info(giveaway_awards)').map((column) => column.name));
+  if (!giveawayAwardColumns.has('notification_status')) {
+    db.exec("ALTER TABLE giveaway_awards ADD COLUMN notification_status TEXT NOT NULL DEFAULT 'pending' CHECK(notification_status IN ('pending', 'sent', 'failed'))");
+  }
+  if (!giveawayAwardColumns.has('notification_error')) {
+    db.exec('ALTER TABLE giveaway_awards ADD COLUMN notification_error TEXT');
   }
   const customPanelColumns = new Set(db.pragma('table_info(custom_panels)').map((column) => column.name));
   if (!customPanelColumns.has('image_divider_enabled')) {

@@ -188,6 +188,8 @@ test('giveaway role and money prizes are automatically granted once and can be s
   const prizeRoleId = '1666064708795306160';
   const prizeRole = { id: prizeRoleId, managed: false };
   const roleGrants = [];
+  const directMessages = [];
+  let directMessagesAvailable = false;
   const manager = { id: managerId, roles: { cache: new Map([[roleId, {}]]) } };
   const winner = {
     roles: {
@@ -217,6 +219,14 @@ test('giveaway role and money prizes are automatically granted once and can be s
   const client = {
     guilds: { cache: new Map([[guildId, guild]]) },
     channels: { fetch: async () => channel },
+    users: {
+      fetch: async () => ({
+        send: async (payload) => {
+          if (!directMessagesAvailable) throw new Error('Winner DMs are unavailable');
+          directMessages.push(payload);
+        },
+      }),
+    },
   };
   const created = await handleGiveawayCommand({
     commandName: 'giveaway',
@@ -249,20 +259,33 @@ test('giveaway role and money prizes are automatically granted once and can be s
   assert.deepEqual(roleGrants, [prizeRoleId]);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'giveaway_reward'").get().count, 1);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_awards WHERE status = 'completed'").get().count, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_awards WHERE notification_status = 'failed'").get().count, 2);
 
-  const retried = await handleGiveawayCommand({
-    commandName: 'giveaway',
-    guildId,
-    guild,
-    user: { id: managerId },
-    client,
-    options: {
-      getSubcommand: () => 'retry-rewards',
-      getString: () => giveaway.giveaway_id,
-    },
-    reply: async (payload) => payload,
-  }, { db });
+  directMessagesAvailable = true;
+  const retryRewards = () => handleGiveawayCommand({
+      commandName: 'giveaway',
+      guildId,
+      guild,
+      user: { id: managerId },
+      client,
+      options: {
+        getSubcommand: () => 'retry-rewards',
+        getString: () => giveaway.giveaway_id,
+      },
+      reply: async (payload) => payload,
+    }, { db });
+  const retried = await retryRewards();
   assert.match(retried.content, /already granted/i);
+  assert.match(retried.content, /notifications were sent/);
+  assert.equal(directMessages.length, 1);
+  assert.match(directMessages[0].content, /You won \*\*Role and cash prize\*\*/);
+  assert.match(directMessages[0].content, /\$250 Dollars/);
+  assert.match(directMessages[0].content, /role reward.*has been granted/);
+  assert.equal(economy.getWallet(db, memberId).wallet_balance, 250);
+  assert.deepEqual(roleGrants, [prizeRoleId]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_awards WHERE notification_status = 'sent'").get().count, 2);
+  await retryRewards();
+  assert.equal(directMessages.length, 1);
   assert.equal(economy.getWallet(db, memberId).wallet_balance, 250);
   assert.deepEqual(roleGrants, [prizeRoleId]);
   assert.ok(editedPayload.components[0].toJSON().components.some((component) => component.type === 1));

@@ -815,21 +815,18 @@ function testingQuestionModal(formId, question = null) {
     .setValue(['A', 'B', 'C', 'D'].map((letter, index) =>
       `${letter}|${options[index]?.emoji ?? ''}|${options[index]?.style ?? ['primary', 'secondary', 'success', 'danger'][index]}`).join('\n'))
     .setPlaceholder('A|✅|success\nB||danger\nC||primary\nD||secondary');
-  const correctOptions = ['A', 'B', 'C', 'D'].map((letter, index) => {
-    const option = new RadioGroupOptionBuilder().setLabel(`Answer ${letter}`).setValue(String(index));
-    if ((question?.correct_option ?? 0) === index) option.setDefault(true);
-    return option;
-  });
+  const correct = new TextInputBuilder().setCustomId('correct').setLabel('Correct answer letter (A, B, C, or D)')
+    .setStyle(TextInputStyle.Short).setMinLength(1).setMaxLength(1).setRequired(true)
+    .setPlaceholder('A, B, C, or D')
+    .setValue(String.fromCharCode(65 + (question?.correct_option ?? 0)));
   return new ModalBuilder()
     .setCustomId(`mgmt:uf:modal:testing_question:${formId}:${question?.question_id ?? 'new'}`)
     .setTitle(question ? 'Edit Test Question' : 'Add Test Question')
-    .addLabelComponents(
-      new LabelBuilder().setLabel('Question title (optional)').setTextInputComponent(title),
-      new LabelBuilder().setLabel('Question description').setTextInputComponent(description),
-      new LabelBuilder().setLabel('Four A/B/C/D answer buttons').setTextInputComponent(answers),
-      new LabelBuilder().setLabel('Choose the correct answer').setRadioGroupComponent(
-        new RadioGroupBuilder().setCustomId('correct').setRequired(true).setOptions(correctOptions),
-      ),
+    .addComponents(
+      new ActionRowBuilder().addComponents(title),
+      new ActionRowBuilder().addComponents(description),
+      new ActionRowBuilder().addComponents(answers),
+      new ActionRowBuilder().addComponents(correct),
     );
 }
 
@@ -2123,7 +2120,8 @@ async function handleUniversalFormsModal(interaction, ctx) {
     const title = interaction.fields.getTextInputValue('title').trim();
     const description = interaction.fields.getTextInputValue('description').trim();
     const answersText = interaction.fields.getTextInputValue('answers').trim();
-    const correct = Number(interaction.fields.getRadioGroup('correct', true));
+    const correctLetter = String(interaction.fields.getTextInputValue('correct') ?? '').trim().toUpperCase();
+    const correct = ['A', 'B', 'C', 'D'].indexOf(correctLetter);
     if (title.length > 45) return interaction.reply({ content: 'Question titles can contain at most 45 characters.', ephemeral: true });
     if (![0, 1, 2, 3].includes(correct)) return interaction.reply({ content: 'Choose the correct answer: A, B, C, or D.', ephemeral: true });
     const lines = answersText.split('\n').map((line) => line.trim()).filter(Boolean);
