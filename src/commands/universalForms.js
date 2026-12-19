@@ -146,6 +146,7 @@ function createUniversalForm(db, guildId, actorId, {
   grantRoleId = null,
   grantCertificationType = null,
   passingScore = 7,
+  retryCooldownMinutes = 0,
 }) {
   const cleanName = String(name ?? '').trim();
   const cleanDescription = String(description ?? '').trim();
@@ -169,15 +170,18 @@ function createUniversalForm(db, guildId, actorId, {
   if (!Number.isSafeInteger(passingScore) || passingScore < 1 || passingScore > passingScoreMaximum) {
     throw new Error(`Passing scores must be from 1 to ${passingScoreMaximum}.`);
   }
+  if (!Number.isSafeInteger(retryCooldownMinutes) || retryCooldownMinutes < 0 || retryCooldownMinutes > 10080) {
+    throw new Error('Failed-attempt cooldown must be a whole number from 0 to 10,080 minutes.');
+  }
   const formId = makeId();
   const now = new Date().toISOString();
   db.prepare(`
     INSERT INTO universal_forms
       (form_id, guild_id, name, description, destination_channel_id, review_role_ids_json, grant_role_id, grant_certification_type, confirmation_message, acceptance_message,
-       workflow_type, passing_score, created_by, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       workflow_type, passing_score, retry_cooldown_minutes, created_by, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(formId, guildId, cleanName, cleanDescription, channelId, JSON.stringify([...new Set(reviewRoleIds)]), cleanGrantRoleId,
-    grantCertificationType, confirmation, acceptance, workflowType, passingScore, actorId, now, now);
+    grantCertificationType, confirmation, acceptance, workflowType, passingScore, retryCooldownMinutes, actorId, now, now);
   return formId;
 }
 
@@ -379,6 +383,7 @@ function duplicateForm(db, formId, actorId) {
       grantRoleId: form.grant_role_id,
       grantCertificationType: form.grant_certification_type,
       passingScore: form.passing_score,
+      retryCooldownMinutes: form.retry_cooldown_minutes,
     });
     const insertQuestion = db.prepare(`
       INSERT INTO universal_form_questions
@@ -476,7 +481,7 @@ function formDetailsPayload(db, formId, notice = '') {
     ? [
       '**Testing editor**',
       '**Add Testing Question** and **Edit** each open one compact editor for the question title, description, A/B/C/D button emojis/colors, correct answer, road-sign image, image placement, supporting text, and dividers. Discord Markdown and emoji are supported in question text.',
-      'Choose a saved question below and press **Edit** to update all of its content and layout together. The image section can be disabled or placed below the title, in the description, or as a center-right thumbnail. **Easy Testing Setup** controls the score, result channel, reviewer roles, pass role, and result message. Forms allow up to 25 questions, shown one at a time during a test. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
+      'Choose a saved question below and press **Edit** to update all of its content and layout together. The image section can be disabled or placed below the title, in the description, or as a center-right thumbnail. **Easy Testing Setup** controls the score, failed-attempt cooldown (0 disables it), result channel, reviewer roles, and pass role. **Form Settings** controls the custom pass/fail message. Forms allow up to 25 questions, shown one at a time during a test. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
     ].join('\n')
     : form.workflow_type === 'role_grant'
       ? '**Role-Grant editor**\nUse **Add Question** for applicant questions, then **Set Role to Grant** for approval settings.'
@@ -496,7 +501,10 @@ function formDetailsPayload(db, formId, notice = '') {
     '`C|Option C||secondary`',
     '`D|Option D||primary`',
   ].join('\n');
-  const detailsDescription = `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Form ID:** \`${form.form_id}\`\n**Workflow:** ${workflowGuidance}\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}\n\n${questionTypeGuide}`;
+  const testingCooldownDetails = form.workflow_type === 'testing'
+    ? `\n**Failed-attempt cooldown:** ${form.retry_cooldown_minutes ? `${form.retry_cooldown_minutes} minutes` : 'Disabled'}`
+    : '';
+  const detailsDescription = `${notice ? `${notice}\n\n` : ''}${form.description || 'No description set.'}\n\n**Form ID:** \`${form.form_id}\`\n**Workflow:** ${workflowGuidance}\n**Status:** ${form.enabled ? 'Enabled' : 'Disabled'}\n**Questions:** ${questions.length}\n**Submissions:** ${submissionCount}${testingCooldownDetails}\n**Destination:** ${form.destination_channel_id ? `<#${form.destination_channel_id}>` : 'Not configured'}\n**Linked buttons:** ${links.length ? links.map((link) => `\`${link.component_id}\``).join(', ').slice(0, 800) : 'None'}\n\n${questionSummary}\n\n${questionTypeGuide}`;
   const safeDescription = detailsDescription.length <= 4096
     ? detailsDescription
     : `${detailsDescription.slice(0, 4093).trimEnd()}...`;
@@ -786,10 +794,6 @@ function questionModal(formId, question) {
 }
 
 function testingSetupModal(form) {
-  const confirmation = new TextInputBuilder().setCustomId('confirmation')
-    .setLabel('Custom submission message').setStyle(TextInputStyle.Paragraph).setMaxLength(1000)
-    .setRequired(false).setPlaceholder('Shown for pass or fail. Tokens: {{result}}, {{score}}, {{total}}, {{passing_score}}');
-  if (form.confirmation_message) confirmation.setValue(form.confirmation_message);
   return new ModalBuilder()
     .setCustomId(`mgmt:uf:modal:testing:${form.form_id}`)
     .setTitle('Easy Testing Setup')
@@ -806,7 +810,9 @@ function testingSetupModal(form) {
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('pass-role')
         .setLabel('Role granted when passed (ID, optional)').setStyle(TextInputStyle.Short).setMaxLength(20)
         .setRequired(false).setValue(form.grant_role_id ?? '')),
-      new ActionRowBuilder().addComponents(confirmation),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('cooldown')
+        .setLabel('Failed-attempt cooldown (minutes, 0 disables)').setStyle(TextInputStyle.Short).setMaxLength(5)
+        .setRequired(true).setValue(String(form.retry_cooldown_minutes ?? 0))),
     );
 }
 
@@ -1202,6 +1208,32 @@ async function openUniversalFormById(interaction, ctx, formId) {
         if (Date.now() < nextAttemptAt) {
           return interaction.reply({
             content: `You can retake the ATSV assessment <t:${Math.floor(nextAttemptAt / 1000)}:R>.`,
+            ephemeral: true,
+          });
+        }
+      }
+    }
+  }
+  if (link.workflow_type === 'testing') {
+    const retryMinutes = Number(link.retry_cooldown_minutes ?? 0);
+    if (!Number.isSafeInteger(retryMinutes) || retryMinutes < 0 || retryMinutes > 10080) {
+      return interaction.reply({ content: 'This test’s retake cooldown is misconfigured. Please contact management.', ephemeral: true });
+    }
+    if (retryMinutes > 0) {
+      const lastAttempt = ctx.db.prepare(`
+        SELECT result_status, created_at FROM universal_form_submissions
+        WHERE guild_id = ? AND form_id = ? AND user_id = ? AND result_status IS NOT NULL
+        ORDER BY created_at DESC LIMIT 1
+      `).get(interaction.guildId, link.form_id, interaction.user.id);
+      if (lastAttempt?.result_status === 'failed') {
+        const lastAttemptAt = Date.parse(lastAttempt.created_at);
+        if (!Number.isFinite(lastAttemptAt)) {
+          return interaction.reply({ content: 'The saved test attempt time is invalid. Please contact management.', ephemeral: true });
+        }
+        const nextAttemptAt = lastAttemptAt + retryMinutes * 60_000;
+        if (Date.now() < nextAttemptAt) {
+          return interaction.reply({
+            content: `You can retake this test <t:${Math.floor(nextAttemptAt / 1000)}:R>.`,
             ephemeral: true,
           });
         }
@@ -2126,9 +2158,12 @@ async function handleUniversalFormsModal(interaction, ctx) {
     const channelId = interaction.fields.getTextInputValue('channel').trim();
     const roleIds = interaction.fields.getTextInputValue('roles').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean);
     const passRoleId = interaction.fields.getTextInputValue('pass-role').trim();
-    const confirmation = interaction.fields.getTextInputValue('confirmation').trim();
+    const retryCooldownMinutes = Number(interaction.fields.getTextInputValue('cooldown').trim());
     if (!Number.isSafeInteger(passing) || passing < 1 || passing > 25) {
       return interaction.reply({ content: 'Passing score must be a whole number from 1 to 25.', ephemeral: true });
+    }
+    if (!Number.isSafeInteger(retryCooldownMinutes) || retryCooldownMinutes < 0 || retryCooldownMinutes > 10080) {
+      return interaction.reply({ content: 'Failed-attempt cooldown must be a whole number from 0 to 10,080 minutes. Use 0 to disable it.', ephemeral: true });
     }
     if (!/^\d{17,20}$/.test(channelId)) return interaction.reply({ content: 'Enter a valid review channel ID.', ephemeral: true });
     if (roleIds.some((roleId) => !/^\d{17,20}$/.test(roleId))) return interaction.reply({ content: 'Every reviewer role must be a valid Discord role ID.', ephemeral: true });
@@ -2136,9 +2171,9 @@ async function handleUniversalFormsModal(interaction, ctx) {
     const save = ctx.db.transaction(() => {
       const now = new Date().toISOString();
       ctx.db.prepare(`
-        UPDATE universal_forms SET destination_channel_id = ?, review_role_ids_json = ?, grant_role_id = ?, confirmation_message = ?, passing_score = ?, updated_at = ?
+        UPDATE universal_forms SET destination_channel_id = ?, review_role_ids_json = ?, grant_role_id = ?, passing_score = ?, retry_cooldown_minutes = ?, updated_at = ?
         WHERE form_id = ? AND guild_id = ? AND workflow_type = 'testing' AND deleted_at IS NULL
-      `).run(channelId, JSON.stringify([...new Set(roleIds)]), passRoleId || null, confirmation, passing, now, formId, interaction.guildId);
+      `).run(channelId, JSON.stringify([...new Set(roleIds)]), passRoleId || null, passing, retryCooldownMinutes, now, formId, interaction.guildId);
     });
     save();
     return interaction.reply({ ...formDetailsPayload(ctx.db, formId, 'Easy Testing setup saved.'), ephemeral: true });

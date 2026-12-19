@@ -567,17 +567,19 @@ function testingResultPayload(db, panel, userId, passed, score, total, retakeCus
         .setSpacing(SeparatorSpacingSize.Small));
     }
   }
-  if (settings.buttonDividerEnabled) {
-    container.addSeparatorComponents(new SeparatorBuilder()
-      .setDivider(true)
-      .setSpacing(SeparatorSpacingSize.Small));
+  if (!passed) {
+    if (settings.buttonDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true)
+        .setSpacing(SeparatorSpacingSize.Small));
+    }
+    const button = new ButtonBuilder()
+      .setCustomId(retakeCustomId)
+      .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')
+      .setStyle(ButtonStyle.Primary);
+    if (settings.buttonLabels[0]?.emoji) button.setEmoji(settings.buttonLabels[0].emoji);
+    container.addActionRowComponents(new ActionRowBuilder().addComponents(button));
   }
-  const button = new ButtonBuilder()
-    .setCustomId(retakeCustomId)
-    .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')
-    .setStyle(passed ? ButtonStyle.Success : ButtonStyle.Primary);
-  if (settings.buttonLabels[0]?.emoji) button.setEmoji(settings.buttonLabels[0].emoji);
-  container.addActionRowComponents(new ActionRowBuilder().addComponents(button));
   return {
     flags: MessageFlags.IsComponentsV2,
     embeds: [],

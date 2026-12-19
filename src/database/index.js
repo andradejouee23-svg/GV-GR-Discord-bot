@@ -792,6 +792,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       acceptance_message TEXT NOT NULL DEFAULT '',
       workflow_type TEXT NOT NULL DEFAULT 'standard',
       passing_score INTEGER NOT NULL DEFAULT 7,
+      retry_cooldown_minutes INTEGER NOT NULL DEFAULT 0 CHECK(retry_cooldown_minutes BETWEEN 0 AND 10080),
       enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
       deleted_at TEXT,
       created_by TEXT NOT NULL,
@@ -1246,6 +1247,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!universalFormColumns.has('grant_role_id')) db.exec('ALTER TABLE universal_forms ADD COLUMN grant_role_id TEXT');
   if (!universalFormColumns.has('grant_certification_type')) db.exec("ALTER TABLE universal_forms ADD COLUMN grant_certification_type TEXT CHECK(grant_certification_type IN ('atsv', 'driver_license'))");
   if (!universalFormColumns.has('passing_score')) db.exec('ALTER TABLE universal_forms ADD COLUMN passing_score INTEGER NOT NULL DEFAULT 7');
+  if (!universalFormColumns.has('retry_cooldown_minutes')) {
+    db.exec('ALTER TABLE universal_forms ADD COLUMN retry_cooldown_minutes INTEGER NOT NULL DEFAULT 0 CHECK(retry_cooldown_minutes BETWEEN 0 AND 10080)');
+  }
   if (!universalFormColumns.has('acceptance_message')) db.exec("ALTER TABLE universal_forms ADD COLUMN acceptance_message TEXT NOT NULL DEFAULT ''");
   const universalQuestionColumns = new Set(db.pragma('table_info(universal_form_questions)').map((column) => column.name));
   if (!universalQuestionColumns.has('correct_option')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN correct_option INTEGER');

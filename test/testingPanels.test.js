@@ -174,9 +174,9 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   const completedPanel = completed.components[0].toJSON();
   assert.match(JSON.stringify(completedPanel), /Test Passed|PASSED/);
   assert.match(JSON.stringify(completedPanel), /Great job!/);
-  assert.match(JSON.stringify(completedPanel), /Retake Test/);
-  assert.ok(completedPanel.components.filter((component) => component.type === 14).length >= 2);
-  assert.equal(completedPanel.components.at(-1).type, 1);
+  assert.doesNotMatch(JSON.stringify(completedPanel), /Retake Test/);
+  assert.ok(completedPanel.components.filter((component) => component.type === 14).length >= 1);
+  assert.notEqual(completedPanel.components.at(-1).type, 1);
   assert.deepEqual(events, ['defer', 'editReply']);
   const submission = db.prepare('SELECT * FROM testing_panel_submissions WHERE panel_id = ?').get(panelId);
   assert.equal(submission.result_score, 2);

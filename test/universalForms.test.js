@@ -183,7 +183,8 @@ test('Testing answer clicks advance and submit once', async (t) => {
   assert.match(resultPanel, /Test passed: 1\/1 \(need 1\)/);
   assert.match(resultPanel, /Your result was recorded/);
   assert.match(resultPanel, /Staff were notified/);
-  assert.match(resultPanel, new RegExp(`gv:form:open:${formId}`));
+  assert.doesNotMatch(resultPanel, new RegExp(`gv:form:open:${formId}`));
+  assert.equal(updated.components[0].toJSON().components.some((component) => component.type === 1), false);
   assert.deepEqual(events, ['acknowledged', 'review', 'edit-reply']);
   const submissions = db.prepare('SELECT * FROM universal_form_submissions WHERE form_id = ? AND user_id = ?').all(formId, memberId);
   assert.equal(submissions.length, 1);
@@ -208,6 +209,71 @@ test('Testing answer clicks advance and submit once', async (t) => {
   };
   await handleTestingAnswer(failedInteraction, { db });
   assert.match(JSON.stringify(failedConfirmation.components[0].toJSON()), /Test failed: 0\/1 \(need 1\)/);
+  assert.equal(failedConfirmation.components[0].toJSON().components.some((component) => component.type === 1), true);
+});
+
+test('Testing retake cooldown blocks failed attempts, can be disabled, and does not block passes', async (t) => {
+  const db = openStore(t);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Cooldown Test',
+    destinationChannelId: channelId,
+    workflowType: 'testing',
+    passingScore: 1,
+    retryCooldownMinutes: 45,
+  });
+  addOrUpdateQuestion(db, formId, null, {
+    label: 'Choose the correct answer',
+    answerType: 'choice',
+    required: true,
+    options: 'settings:change=no,multiple=no\nA|A||primary\nB|B||secondary\nC|C||success\nD|D||danger',
+    correctOption: 0,
+  });
+  assert.equal(setFormEnabled(db, formId, true).enabled, true);
+  const insertSubmission = (resultStatus, createdAt) => db.prepare(`
+    INSERT INTO universal_form_submissions
+      (submission_id, draft_id, form_id, guild_id, user_id, answers_json, status, result_score, result_status,
+       destination_channel_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, '[]', 'pending', 0, ?, ?, ?, ?)
+  `).run(
+    `${resultStatus}${createdAt.replace(/\D/g, '').slice(-30)}`.padEnd(32, '0').slice(0, 32),
+    `draft-${resultStatus}-${createdAt}`,
+    formId,
+    guildId,
+    memberId,
+    resultStatus,
+    channelId,
+    createdAt,
+    createdAt,
+  );
+  const failedAt = new Date(Date.now() - 60_000).toISOString();
+  insertSubmission('failed', failedAt);
+  let blocked;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { blocked = payload; return payload; },
+  }, { db }, formId);
+  assert.match(blocked.content, /retake this test/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM universal_form_drafts WHERE form_id = ?').get(formId).count, 0);
+
+  db.prepare('UPDATE universal_forms SET retry_cooldown_minutes = 0 WHERE form_id = ?').run(formId);
+  let allowedWithCooldownDisabled;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { allowedWithCooldownDisabled = payload; return payload; },
+  }, { db }, formId);
+  assert.equal(allowedWithCooldownDisabled.flags, MessageFlags.IsComponentsV2);
+
+  db.prepare('UPDATE universal_forms SET retry_cooldown_minutes = 45 WHERE form_id = ?').run(formId);
+  insertSubmission('passed', new Date().toISOString());
+  let allowedAfterPass;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { allowedAfterPass = payload; return payload; },
+  }, { db }, formId);
+  assert.equal(allowedAfterPass.flags, MessageFlags.IsComponentsV2);
 });
 
 test('official driver knowledge test is an eight-question auto-graded test, separate from certification', (t) => {
@@ -293,6 +359,36 @@ test('official driver knowledge test opens, grades eight answers, and records th
   `).get(formId, memberId);
   assert.deepEqual(submission, { result_score: 7, result_status: 'passed' });
   assert.ok(published.length > 0);
+});
+
+test('built-in driver knowledge questions open the unified editor without adding questions', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const formId = '00000000000040008000000000000003';
+  const before = questionRows(db, formId);
+  const selectedQuestion = before[0];
+  const questionDetails = await handleUniversalFormsSelect({
+    customId: `mgmt:uf:question:${formId}`,
+    values: [selectedQuestion.question_id],
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  const editButton = questionDetails.components[0].components
+    .find((button) => button.data.label === 'Edit');
+  const editModal = await handleUniversalFormsButtonAction({
+    customId: editButton.data.custom_id,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(editModal.data.custom_id, `mgmt:uf:modal:testing_question:${formId}:${selectedQuestion.question_id}`);
+  assert.doesNotThrow(() => editModal.toJSON());
+  assert.ok(JSON.stringify(editModal.toJSON()).includes(selectedQuestion.image_url));
+  assert.equal(questionRows(db, formId).length, before.length);
+  assert.equal(before.length, 8);
 });
 
 test('seeded knowledge test upgrades old answer labels without overwriting edited questions', (t) => {
@@ -711,7 +807,7 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
   }, { db });
   assert.equal(setup.data.custom_id, `mgmt:uf:modal:testing:${testingId}`);
   assert.doesNotThrow(() => setup.toJSON());
-  assert.equal(setup.components[4].components[0].data.label, 'Custom submission message');
+  assert.equal(setup.components[4].components[0].data.label, 'Failed-attempt cooldown (minutes, 0 disables)');
   const formSettings = await handleUniversalFormsButton({
     customId: `mgmt:uf:configure:${testingId}`,
     guildId,
@@ -731,11 +827,33 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
         channel: channelId,
         roles: reviewerRoleId,
         'pass-role': reviewerRoleId,
-        confirmation: 'Testing complete.',
+        cooldown: '30',
       }[key] ?? ''),
     },
     reply: async (payload) => payload,
   }, { db });
+  assert.equal(db.prepare('SELECT retry_cooldown_minutes FROM universal_forms WHERE form_id = ?')
+    .get(testingId).retry_cooldown_minutes, 30);
+  assert.match(formDetailsPayload(db, testingId).embeds[0].data.description, /Failed-attempt cooldown:\*\* 30 minutes/);
+  await handleUniversalFormsModal({
+    customId: setup.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    fields: {
+      getTextInputValue: (key) => ({
+        passing: '2',
+        channel: channelId,
+        roles: reviewerRoleId,
+        'pass-role': reviewerRoleId,
+        cooldown: '0',
+      }[key] ?? ''),
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.equal(db.prepare('SELECT retry_cooldown_minutes FROM universal_forms WHERE form_id = ?')
+    .get(testingId).retry_cooldown_minutes, 0);
+  assert.match(formDetailsPayload(db, testingId).embeds[0].data.description, /Failed-attempt cooldown:\*\* Disabled/);
   for (const [title, description, answers, correct] of [
     ['What is 2+2?', 'A. Three\nB. Four\nC. Five\nD. Six', 'A||secondary\nB||success\nC||primary\nD||danger', '2'],
     ['Which is a color?', 'A. Table\nB. Blue\nC. Car\nD. Phone', 'A||secondary\nB||success\nC||primary\nD||danger', '2'],
