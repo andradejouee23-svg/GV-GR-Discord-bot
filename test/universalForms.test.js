@@ -177,11 +177,18 @@ test('Testing answer clicks advance and submit once', async (t) => {
   };
   const first = await handleTestingAnswer(interaction, { db });
   assert.ok(first);
-  assert.match(updated?.content ?? first.content, /Test passed: 1\/1 \(need 1\)/);
+  const resultPanel = JSON.stringify(updated.components[0].toJSON());
+  assert.match(resultPanel, /Test passed: 1\/1 \(need 1\)/);
+  assert.match(resultPanel, /Your result was recorded/);
+  assert.match(resultPanel, /Staff were notified/);
+  assert.match(resultPanel, new RegExp(`gv:form:open:${formId}`));
   assert.deepEqual(events, ['acknowledged', 'review', 'edit-reply']);
   const submissions = db.prepare('SELECT * FROM universal_form_submissions WHERE form_id = ? AND user_id = ?').all(formId, memberId);
   assert.equal(submissions.length, 1);
   assert.equal(submissions[0].result_status, 'passed');
+  await handleTestingAnswer(interaction, { db });
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM universal_form_submissions WHERE form_id = ? AND user_id = ?')
+    .get(formId, memberId).count, 1);
 
   const retry = startFormDraft(db, form, memberId);
   let failedConfirmation;
@@ -198,7 +205,81 @@ test('Testing answer clicks advance and submit once', async (t) => {
     reply: async (payload) => payload,
   };
   await handleTestingAnswer(failedInteraction, { db });
-  assert.match(failedConfirmation.content, /Test failed: 0\/1 \(need 1\)/);
+  assert.match(JSON.stringify(failedConfirmation.components[0].toJSON()), /Test failed: 0\/1 \(need 1\)/);
+});
+
+test('seeded driver knowledge test is separate, disabled, and has six auto-graded questions', (t) => {
+  const db = openStore(t);
+  const knowledgeTest = db.prepare(`
+    SELECT * FROM universal_forms WHERE form_id = '00000000000040008000000000000003'
+  `).get();
+  const driverApplication = db.prepare(`
+    SELECT * FROM universal_forms WHERE workflow_type = 'driver_license' AND deleted_at IS NULL
+  `).get();
+  assert.equal(knowledgeTest.name, 'GV GR Driver License Knowledge Test');
+  assert.equal(knowledgeTest.workflow_type, 'testing');
+  assert.equal(knowledgeTest.enabled, 0);
+  assert.equal(knowledgeTest.passing_score, 5);
+  assert.equal(knowledgeTest.grant_certification_type, null);
+  assert.match(knowledgeTest.description, /does not replace the official Driver Application/);
+  assert.equal(questionRows(db, knowledgeTest.form_id).length, 6);
+  assert.ok(questionRows(db, knowledgeTest.form_id).every((question) =>
+    question.answer_type === 'choice'
+    && Number.isSafeInteger(question.correct_option)
+    && question.options.length === 4
+    && question.image_url === ''
+    && question.image_position === 'right'));
+  assert.equal(driverApplication.name, 'GV GR Driver Application');
+  assert.equal(questionRows(db, driverApplication.form_id).length, 12);
+});
+
+test('testing questions support right-side image thumbnails and explicitly clearing an image', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Image Test',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'testing',
+    passingScore: 1,
+  });
+  const questionId = addOrUpdateQuestion(db, formId, null, {
+    label: 'Question with an image',
+    answerType: 'choice',
+    required: true,
+    options: 'settings:change=no,multiple=no\nA|One||primary\nB|Two||secondary\nC|Three||success\nD|Four||danger',
+    correctOption: 0,
+  }).questionId;
+  db.prepare('UPDATE universal_form_questions SET image_url = ?, image_position = ? WHERE question_id = ?')
+    .run('https://cdn.example.com/sign.png', 'right', questionId);
+  assert.equal(setFormEnabled(db, formId, true).enabled, true);
+
+  let prompt;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { prompt = payload; return payload; },
+  }, { db }, formId);
+  const questionPanel = prompt.components[0].toJSON();
+  assert.ok(questionPanel.components.some((component) => component.type === 9
+    && component.accessory?.type === 11
+    && component.accessory.media.url === 'https://cdn.example.com/sign.png'));
+
+  await handleUniversalFormsModal({
+    customId: `mgmt:uf:modal:testing_image:${formId}:${questionId}`,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    fields: {
+      getTextInputValue: () => '',
+      getRadioGroup: () => 'right',
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  const clearedQuestion = db.prepare('SELECT image_url, image_position FROM universal_form_questions WHERE question_id = ?')
+    .get(questionId);
+  assert.equal(clearedQuestion.image_url, '');
+  assert.equal(clearedQuestion.image_position, 'right');
 });
 
 test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and enables', async (t) => {

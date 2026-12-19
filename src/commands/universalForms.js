@@ -15,12 +15,14 @@ const {
   PermissionFlagsBits,
   RadioGroupBuilder,
   RadioGroupOptionBuilder,
+  SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
   StringSelectMenuBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
+  ThumbnailBuilder,
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
@@ -468,7 +470,7 @@ function formDetailsPayload(db, formId, notice = '') {
   const questionTypeGuide = form.workflow_type === 'testing'
     ? [
       '**Testing editor**',
-      'Use **Add Testing Question**. Each question uses one title, one description, four labeled answers, one correct answer, and optional dividers.',
+      'Use **Add Testing Question**. Each question uses one title, one description, four labeled answers, one correct answer, optional dividers, and an optional question image. Images can be large under the title/in the description or a center-right thumbnail; leave the image URL blank to remove it.',
       'Use **Easy Testing Setup** for the passing score, result channel, reviewer roles, pass role, and custom submission message. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
     ].join('\n')
     : form.workflow_type === 'role_grant'
@@ -835,9 +837,13 @@ function testingImageModal(formId, question) {
   const image = new TextInputBuilder().setCustomId('image').setLabel('HTTPS image URL (blank removes it)')
     .setStyle(TextInputStyle.Short).setMaxLength(500).setRequired(false);
   if (question.image_url) image.setValue(question.image_url);
-  const positions = ['title', 'description'].map((position) => {
+  const positions = ['title', 'description', 'right'].map((position) => {
     const option = new RadioGroupOptionBuilder()
-      .setLabel(position === 'title' ? 'Under the question title' : 'In the description')
+      .setLabel(position === 'title'
+        ? 'Under the question title'
+        : position === 'right'
+          ? 'Center-right thumbnail'
+          : 'In the description')
       .setValue(position);
     if ((question.image_position || 'description') === position) option.setDefault(true);
     return option;
@@ -1094,7 +1100,14 @@ function testingQuestionPanel(form, questions, draft) {
     return button;
   });
   const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info);
-  if (question.label) {
+  if (question.image_url && question.image_position === 'right') {
+    container.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder()
+        .setContent(`## ${String(question.label).replace(/^#{1,6}\s*/, '')}`))
+      .setThumbnailAccessory(new ThumbnailBuilder()
+        .setURL(question.image_url)
+        .setDescription(`${question.label} image`)));
+  } else if (question.label) {
     container.addTextDisplayComponents(new TextDisplayBuilder()
       .setContent(`## ${String(question.label).replace(/^#{1,6}\s*/, '')}`));
   }
@@ -1112,7 +1125,7 @@ function testingQuestionPanel(form, questions, draft) {
   if (question.divider_after_description) {
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   }
-  if (question.image_url && question.image_position !== 'title') {
+  if (question.image_url && question.image_position === 'description') {
     container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
       new MediaGalleryItemBuilder().setURL(question.image_url),
     ));
@@ -1246,6 +1259,7 @@ async function handleTestingAnswer(interaction, ctx) {
       console.error(`Could not grant Testing pass role ${form.grant_role_id}:`, error.message);
     }
   }
+  let resultDelivered = false;
   if (form.destination_channel_id) {
     try {
       const channel = await interaction.client.channels.fetch(form.destination_channel_id);
@@ -1265,34 +1279,47 @@ async function handleTestingAnswer(interaction, ctx) {
         if (messages[0]) {
           ctx.db.prepare('UPDATE universal_form_submissions SET review_message_id = ? WHERE submission_id = ?')
             .run(messages[0].id, submissionId);
+          resultDelivered = messages.length === payload.embeds.length;
         }
       }
     } catch (error) {
       console.error(`Could not post Testing result ${submissionId}:`, error.message);
     }
   }
-  const defaultMessage = passed
-    ? `Testing complete: **PASSED** (${score}/${questions.length}).`
-    : `Testing complete: **FAILED** (${score}/${questions.length}). Required passing score: ${form.passing_score}.`;
-  const submissionMessage = form.confirmation_message
+  const customMessage = form.confirmation_message
     ? form.confirmation_message
       .replaceAll('{{result}}', passed ? 'passed' : 'failed')
       .replaceAll('{{score}}', String(score))
       .replaceAll('{{total}}', String(questions.length))
       .replaceAll('{{passing_score}}', String(form.passing_score))
-    : defaultMessage;
-  const result = {
-    content: passed
-      ? `${submissionMessage}${form.grant_role_id
-        ? passRoleGranted
-          ? ' Your pass role was granted.'
-          : ' Your score passed, but the bot could not grant the configured role. Please contact staff.'
-        : ''}`
-      : submissionMessage,
-    embeds: [],
-    components: [],
-    allowedMentions: { parse: [] },
+    : '';
+  const receipt = [
+    customMessage,
+    `Your result was recorded. Reference: \`${submissionId.slice(0, 8)}\`.`,
+    resultDelivered
+      ? 'Staff were notified of your result.'
+      : 'Staff could not be notified automatically; please contact staff with your reference.',
+    passed && form.grant_role_id
+      ? passRoleGranted
+        ? 'Your pass role was granted.'
+        : 'Your score passed, but the bot could not grant the configured role. Please contact staff.'
+      : '',
+  ].filter(Boolean).join('\n\n');
+  const resultPanel = {
+    panel_id: form.form_id,
+    passing_score: form.passing_score,
+    pass_message: passed ? receipt : '',
+    fail_message: passed ? '' : receipt,
   };
+  const result = require('./testingPanels').testingResultPayload(
+    ctx.db,
+    resultPanel,
+    interaction.user.id,
+    passed,
+    score,
+    questions.length,
+    `gv:form:open:${form.form_id}`,
+  );
   return interaction.deferred && typeof interaction.editReply === 'function'
     ? interaction.editReply(result)
     : interaction.update(result);
@@ -1973,9 +2000,14 @@ async function handleUniversalFormsSelect(interaction, ctx) {
     const optionLabels = options.map((option) => typeof option === 'string' ? option : `${option.label}${option.emoji ? ` ${option.emoji}` : ''}`);
     const testing = ctx.db.prepare('SELECT workflow_type FROM universal_forms WHERE form_id = ? AND guild_id = ?')
       .get(questionMatch[1], interaction.guildId)?.workflow_type === 'testing';
+    const imagePlacement = {
+      title: 'Large image under title',
+      description: 'Large image in description',
+      right: 'Center-right thumbnail',
+    }[question.image_position] || 'Large image in description';
     return interaction.update({
       embeds: [makeEmbed(config.EMBED_COLORS.info, `📝 ${question.label}`,
-        `**Type:** ${question.answer_type.replace('_', ' ')}\n**Required:** ${question.required ? 'Yes' : 'No'}\n**Options:** ${optionLabels.join(', ') || 'None'}${testing ? `\n**Image:** ${question.image_url ? `${question.image_position === 'title' ? 'Under title' : 'In description'}` : 'None'}` : ''}`)],
+        `**Type:** ${question.answer_type.replace('_', ' ')}\n**Required:** ${question.required ? 'Yes' : 'No'}\n**Options:** ${optionLabels.join(', ') || 'None'}${testing ? `\n**Image:** ${question.image_url ? imagePlacement : 'None (optional)'}` : ''}`)],
       components: [
         new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId(`mgmt:uf:editq:${questionMatch[1]}:${questionId}`).setLabel('Edit').setStyle(ButtonStyle.Primary),
@@ -2110,8 +2142,8 @@ async function handleUniversalFormsModal(interaction, ctx) {
         return interaction.reply({ content: 'Enter a valid HTTPS image URL, or leave it blank to remove the image.', ephemeral: true });
       }
     }
-    if (!['title', 'description'].includes(imagePosition)) {
-      return interaction.reply({ content: 'Choose whether the image belongs under the title or in the description.', ephemeral: true });
+    if (!['title', 'description', 'right'].includes(imagePosition)) {
+      return interaction.reply({ content: 'Choose a valid question image placement.', ephemeral: true });
     }
     const changed = ctx.db.prepare(`
       UPDATE universal_form_questions SET image_url = ?, image_position = ?

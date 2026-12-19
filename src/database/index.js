@@ -790,6 +790,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       divider_after_title INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_title IN (0, 1)),
       divider_after_description INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_description IN (0, 1)),
       divider_after_options INTEGER NOT NULL DEFAULT 0 CHECK(divider_after_options IN (0, 1)),
+      image_url TEXT NOT NULL DEFAULT '',
+      image_position TEXT NOT NULL DEFAULT 'description' CHECK(image_position IN ('description', 'title', 'right')),
       UNIQUE(form_id, position)
     );
 
@@ -1200,6 +1202,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!universalQuestionColumns.has('divider_after_title')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_title INTEGER NOT NULL DEFAULT 0');
   if (!universalQuestionColumns.has('divider_after_description')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_description INTEGER NOT NULL DEFAULT 0');
   if (!universalQuestionColumns.has('divider_after_options')) db.exec('ALTER TABLE universal_form_questions ADD COLUMN divider_after_options INTEGER NOT NULL DEFAULT 0');
+  if (!universalQuestionColumns.has('image_url')) db.exec("ALTER TABLE universal_form_questions ADD COLUMN image_url TEXT NOT NULL DEFAULT ''");
+  if (!universalQuestionColumns.has('image_position')) db.exec("ALTER TABLE universal_form_questions ADD COLUMN image_position TEXT NOT NULL DEFAULT 'description'");
   const universalSubmissionColumns = new Set(db.pragma('table_info(universal_form_submissions)').map((column) => column.name));
   if (!universalSubmissionColumns.has('result_score')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_score INTEGER');
   if (!universalSubmissionColumns.has('result_status')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_status TEXT');
@@ -1432,6 +1436,63 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
     `).run();
   })();
+
+  const driverKnowledgeTestVersion = db.prepare(
+    "SELECT value FROM settings WHERE key = 'driver_knowledge_test_content_version'",
+  ).get()?.value;
+  if (driverKnowledgeTestVersion !== '1') {
+    const formId = '00000000000040008000000000000003';
+    const now = new Date().toISOString();
+    const optionsStyles = ['primary', 'secondary', 'success', 'danger'];
+    const insertForm = db.prepare(`
+      INSERT OR IGNORE INTO universal_forms
+        (form_id, guild_id, name, description, workflow_type, passing_score, enabled, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'testing', 5, 0, 'system', ?, ?)
+    `);
+    const insertQuestion = db.prepare(`
+      INSERT OR IGNORE INTO universal_form_questions
+        (question_id, form_id, position, label, answer_type, required, options_json, correct_option,
+         description_text, divider_after_title, divider_after_description, image_url, image_position)
+      VALUES (?, ?, ?, ?, 'choice', 1, ?, ?, ?, 1, 1, '', 'right')
+    `);
+    db.transaction(() => {
+      insertForm.run(
+        formId,
+        config.SERVER_ID,
+        'GV GR Driver License Knowledge Test',
+        'Complete six auto-graded driving-safety questions. A score of 5/6 is required to pass. This knowledge test does not replace the official Driver Application or grant certification.',
+        now,
+        now,
+      );
+      drivingQuestions.slice(0, 6).forEach((question, index) => {
+        const questionId = createHash('sha256')
+          .update(`${formId}:${index}`)
+          .digest('hex')
+          .slice(0, 32);
+        const options = question.options.map((label, optionIndex) => ({
+          label,
+          emoji: '',
+          style: optionsStyles[optionIndex],
+          buttonChoice: true,
+          allowChange: false,
+          allowMultiple: false,
+        }));
+        insertQuestion.run(
+          questionId,
+          formId,
+          index,
+          question.label,
+          JSON.stringify(options),
+          question.correct,
+          'Choose the safest response.',
+        );
+      });
+      db.prepare(`
+        INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '1')
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run();
+    })();
+  }
 
   const quickCheck = db.pragma('quick_check')[0]?.quick_check ?? 'unknown';
   const tableCount = db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table'").get().count;

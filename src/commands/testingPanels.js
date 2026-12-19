@@ -507,7 +507,7 @@ function testingQuestionPayload(panel, questions, draft) {
   };
 }
 
-function testingResultPayload(db, panel, userId, passed, score, total) {
+function testingResultPayload(db, panel, userId, passed, score, total, retakeCustomId = `gv:testing_panel:retake:${panel.panel_id}`) {
   const resultPanelKey = passed ? 'testing_pass_result' : 'testing_fail_result';
   const resultEmbed = renderPanelEmbed(db, resultPanelKey, {
     player: `<@${userId}>`,
@@ -573,7 +573,7 @@ function testingResultPayload(db, panel, userId, passed, score, total) {
       .setSpacing(SeparatorSpacingSize.Small));
   }
   const button = new ButtonBuilder()
-    .setCustomId(`gv:testing_panel:retake:${panel.panel_id}`)
+    .setCustomId(retakeCustomId)
     .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')
     .setStyle(passed ? ButtonStyle.Success : ButtonStyle.Primary);
   if (settings.buttonLabels[0]?.emoji) button.setEmoji(settings.buttonLabels[0].emoji);
@@ -894,6 +894,7 @@ module.exports = {
   createTestingPanel,
   configureTestingPanel,
   configureTestingPanelPresentation,
+  testingResultPayload,
   addOrUpdateTestingQuestion,
   configureTestingQuestionImage,
   deleteTestingQuestion,
