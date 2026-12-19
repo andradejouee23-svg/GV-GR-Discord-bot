@@ -180,6 +180,7 @@ test('Testing answer clicks advance and submit once', async (t) => {
   const first = await handleTestingAnswer(interaction, { db });
   assert.ok(first);
   const resultPanel = JSON.stringify(updated.components[0].toJSON());
+  assert.match(resultPanel, /Submit Test/);
   assert.match(resultPanel, /Test passed: 1\/1 \(need 1\)/);
   assert.match(resultPanel, /Your result was recorded/);
   assert.match(resultPanel, /Staff were notified/);
@@ -208,7 +209,9 @@ test('Testing answer clicks advance and submit once', async (t) => {
     reply: async (payload) => payload,
   };
   await handleTestingAnswer(failedInteraction, { db });
-  assert.match(JSON.stringify(failedConfirmation.components[0].toJSON()), /Test failed: 0\/1 \(need 1\)/);
+  const failedResult = JSON.stringify(failedConfirmation.components[0].toJSON());
+  assert.match(failedResult, /Submit Test/);
+  assert.match(failedResult, /Test failed: 0\/1 \(need 1\)/);
   assert.equal(failedConfirmation.components[0].toJSON().components.some((component) => component.type === 1), true);
 });
 
@@ -352,7 +355,9 @@ test('official driver knowledge test opens, grades eight answers, and records th
     finalResult = response;
   }
 
-  assert.match(JSON.stringify(finalResult.components[0].toJSON()), /scored \*\*7\/8\*\* and passed/);
+  const finalPanel = JSON.stringify(finalResult.components[0].toJSON());
+  assert.match(finalPanel, /GV GR Driver License Knowledge Test • PASSED/);
+  assert.match(finalPanel, /7\/8 \(88%\)/);
   const submission = db.prepare(`
     SELECT result_score, result_status FROM universal_form_submissions
     WHERE form_id = ? AND user_id = ?
@@ -366,6 +371,21 @@ test('built-in driver knowledge questions open the unified editor without adding
   setConfigValue(db, 'role_management', [reviewerRoleId]);
   const formId = '00000000000040008000000000000003';
   const before = questionRows(db, formId);
+  const formDetails = formDetailsPayload(db, formId);
+  const addButton = formDetails.components[0].components
+    .find((button) => button.data.label === 'Add Testing Question');
+  assert.ok(addButton);
+  const addModal = await handleUniversalFormsButton({
+    customId: addButton.data.custom_id,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(addModal.data.custom_id, `mgmt:uf:modal:testing_question:${formId}:new`);
+  assert.doesNotThrow(() => addModal.toJSON());
+  assert.equal(questionRows(db, formId).length, before.length);
+
   const selectedQuestion = before[0];
   const questionDetails = await handleUniversalFormsSelect({
     customId: `mgmt:uf:question:${formId}`,
@@ -377,6 +397,7 @@ test('built-in driver knowledge questions open the unified editor without adding
   }, { db });
   const editButton = questionDetails.components[0].components
     .find((button) => button.data.label === 'Edit');
+  assert.match(editButton.data.custom_id, /^mgmt:uf:testing_edit:/);
   const editModal = await handleUniversalFormsButtonAction({
     customId: editButton.data.custom_id,
     guildId,
@@ -385,10 +406,168 @@ test('built-in driver knowledge questions open the unified editor without adding
     showModal: async (modal) => modal,
   }, { db });
   assert.equal(editModal.data.custom_id, `mgmt:uf:modal:testing_question:${formId}:${selectedQuestion.question_id}`);
-  assert.doesNotThrow(() => editModal.toJSON());
-  assert.ok(JSON.stringify(editModal.toJSON()).includes(selectedQuestion.image_url));
+  const editorJson = editModal.toJSON();
+  assert.equal(editorJson.components.length, 5);
+  assert.ok(editorJson.components.every((row) =>
+    row.type === 1 && row.components.length === 1 && row.components[0].type === 4));
+  assert.ok(editorJson.components.every((row) => row.components[0].label.length <= 45));
+  assert.ok(JSON.stringify(editorJson).includes(selectedQuestion.image_url));
   assert.equal(questionRows(db, formId).length, before.length);
   assert.equal(before.length, 8);
+});
+
+test('built-in driver knowledge test adds, edits, renders, and grades through the shared editor', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const formId = '00000000000040008000000000000003';
+  const originalCount = questionRows(db, formId).length;
+  const form = formDetailsPayload(db, formId);
+  const addButton = form.components[0].components
+    .find((button) => button.data.label === 'Add Testing Question');
+  const addModal = await handleUniversalFormsButton({
+    customId: addButton.data.custom_id,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  const answerLines = 'A|🚸|primary\nB|⚠️|secondary\nC|🛑|success\nD|🚦|danger';
+  const submitQuestion = (customId, {
+    title,
+    description,
+    correct = 'B',
+    image = 'https://cdn.example.com/new-sign.png',
+    supportingText = 'New road-sign description.',
+    position = 'right',
+    dividers = 'title,image,description',
+  }) => handleUniversalFormsModal({
+    customId,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    fields: {
+      getTextInputValue: (key) => ({
+        content: `${title}\n${description}`,
+        answers: `${answerLines}\ncorrect=${correct}`,
+        'image-info': `${image}\n${supportingText}`,
+        position,
+        dividers,
+      }[key]),
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  const addSaved = await submitQuestion(addModal.data.custom_id, {
+    title: 'Added Road Sign',
+    description: 'What does this sign require?',
+  });
+  assert.match(addSaved.embeds[0].data.description, /Testing question, answer key, image, and layout saved/);
+  let questions = questionRows(db, formId);
+  assert.equal(questions.length, originalCount + 1);
+  const addedQuestion = questions.at(-1);
+  assert.equal(addedQuestion.correct_option, 1);
+  assert.equal(addedQuestion.image_section_enabled, 1);
+  assert.equal(addedQuestion.image_position, 'right');
+
+  const questionDetails = await handleUniversalFormsSelect({
+    customId: `mgmt:uf:question:${formId}`,
+    values: [addedQuestion.question_id],
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  const editButton = questionDetails.components[0].components
+    .find((button) => button.data.label === 'Edit');
+  assert.match(editButton.data.custom_id, /^mgmt:uf:testing_edit:/);
+  const editModal = await handleUniversalFormsButtonAction({
+    customId: editButton.data.custom_id,
+    guildId,
+    guild: managerGuild(),
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  await submitQuestion(editModal.data.custom_id, {
+    title: 'Edited Road Sign',
+    description: 'Select the safe response.',
+    correct: 'C',
+    image: 'https://cdn.example.com/edited-sign.png',
+    supportingText: 'Revised image description.',
+    position: 'description',
+    dividers: 'image',
+  });
+  questions = questionRows(db, formId);
+  assert.equal(questions.length, originalCount + 1);
+  const editedQuestion = questions.find((question) => question.question_id === addedQuestion.question_id);
+  assert.equal(editedQuestion.label, 'Edited Road Sign');
+  assert.equal(editedQuestion.correct_option, 2);
+  assert.equal(editedQuestion.image_url, 'https://cdn.example.com/edited-sign.png');
+  assert.equal(editedQuestion.image_section_text, 'Revised image description.');
+  assert.equal(editedQuestion.image_position, 'description');
+  assert.deepEqual([
+    editedQuestion.divider_after_title,
+    editedQuestion.divider_after_image,
+    editedQuestion.divider_after_description,
+  ], [0, 1, 0]);
+
+  db.prepare('UPDATE universal_forms SET destination_channel_id = ? WHERE form_id = ?').run(channelId, formId);
+  assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
+  const published = [];
+  const client = {
+    channels: {
+      fetch: async () => ({
+        isTextBased: () => true,
+        send: async (payload) => {
+          published.push(payload);
+          return { id: `knowledge-review-${published.length}` };
+        },
+      }),
+    },
+  };
+  let firstQuestionPanel;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { firstQuestionPanel = payload; return payload; },
+  }, { db }, formId);
+  const firstQuestionAction = firstQuestionPanel.components[0].toJSON().components
+    .flatMap((component) => component.components ?? [])
+    .find((component) => component.custom_id?.startsWith('gv:form:testing:'));
+  const draftId = firstQuestionAction.custom_id.split(':')[3];
+  assert.ok(draftId);
+
+  let finalResult;
+  let currentQuestionPanel = firstQuestionPanel;
+  for (const question of questions) {
+    if (question.question_id === editedQuestion.question_id) {
+      const editedPanelJson = JSON.stringify(currentQuestionPanel.components[0].toJSON());
+      assert.ok(editedPanelJson.includes(editedQuestion.image_url));
+      assert.ok(editedPanelJson.includes(editedQuestion.image_section_text));
+    }
+    let response;
+    const interaction = {
+      customId: `gv:form:testing:${draftId}:${question.question_id}:${question.correct_option}`,
+      guildId,
+      guild: managerGuild(),
+      user: { id: memberId },
+      client,
+      deferred: false,
+      replied: false,
+      deferUpdate: async () => { interaction.deferred = true; },
+      update: async (payload) => { response = payload; return payload; },
+      editReply: async (payload) => { response = payload; return payload; },
+      reply: async (payload) => payload,
+    };
+    await handleTestingAnswer(interaction, { db });
+    finalResult = response;
+    currentQuestionPanel = response;
+  }
+  const finalPanel = JSON.stringify(finalResult.components[0].toJSON());
+  assert.match(finalPanel, /GV GR Driver License Knowledge Test • PASSED/);
+  assert.match(finalPanel, /9\/9 \(100%\)/);
+  assert.equal(db.prepare(`
+    SELECT result_score, result_status FROM universal_form_submissions WHERE form_id = ? AND user_id = ?
+  `).get(formId, memberId).result_status, 'passed');
+  assert.ok(published.length > 0);
 });
 
 test('seeded knowledge test upgrades old answer labels without overwriting edited questions', (t) => {
@@ -626,9 +805,9 @@ test('testing question editor handles maximum fields, correct answers, image lay
         content: `${values.title ?? ''}\n${values.description ?? ''}`,
         answers: `${values.answers}\ncorrect=${String.fromCharCode(65 + correct)}`,
         'image-info': `${values.image ?? ''}\n${values.sideText ?? ''}`,
+        position: values.position ?? 'right',
+        dividers: (values.layout ?? ['title', 'image', 'description']).join(','),
       }[key]),
-      getRadioGroup: () => values.position ?? 'right',
-      getCheckboxGroup: () => values.layout ?? ['title', 'image', 'description'],
     },
     reply: async (payload) => payload,
   }, { db });
@@ -878,9 +1057,9 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
           content: `${title}\n${description}`,
           answers: `${answers}\ncorrect=${String.fromCharCode(65 + Number(correct))}`,
           'image-info': '',
+          position: 'right',
+          dividers: 'title,image,description',
         }[key] ?? ''),
-        getRadioGroup: () => 'right',
-        getCheckboxGroup: () => ['title', 'image', 'description'],
       },
       reply: async (payload) => payload,
     }, { db });

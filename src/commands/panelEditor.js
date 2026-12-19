@@ -62,8 +62,8 @@ const panelDefinitions = {
   atsv: { label: 'ATSV Traffic Test', title: '🚦 GV GR • ATSV TRAFFIC TEST', description: 'Complete the traffic knowledge test to receive ATSV certification.', color: '#4388D1' },
   driver_license: { label: 'Driver Application', title: '🪪 GV GR • DRIVER APPLICATION', description: 'Apply for GV GR driver certification. A real-life driver license is not required.', color: '#4388D1' },
   welcome: { label: 'Welcome Messages', title: 'WELCOME TO GV GR!', description: 'Welcome to Greenville RP. We are glad you are here.', color: '#36A765', buttonDividerEnabled: true },
-  testing_pass_result: { label: 'Testing Pass Result', title: '🎉 Test Passed!', description: 'Congratulations, {{player}}! You scored **{{score}}/{{total}}** and passed ({{passing_score}} required).', color: '#36A765', buttonPosition: 'inside', buttonDividerEnabled: true },
-  testing_fail_result: { label: 'Testing Fail Result', title: '📝 Keep Practicing', description: '{{player}}, you scored **{{score}}/{{total}}**. A passing score of {{passing_score}} is required. Review the material and try again when you are ready.', color: '#E04B4B', buttonPosition: 'inside', buttonDividerEnabled: true },
+  testing_pass_result: { label: 'Testing Pass Result', title: '🎉 {{test_name}} • PASSED', description: 'Congratulations, {{player}}! You passed.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)', color: '#36A765', buttonPosition: 'inside', buttonDividerEnabled: true },
+  testing_fail_result: { label: 'Testing Fail Result', title: '📝 {{test_name}} • NOT PASSED', description: '{{player}}, you did not pass this attempt.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)\n\nReview the material and try again when you are ready.', color: '#E04B4B', buttonPosition: 'inside', buttonDividerEnabled: true },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
 };
 const panelTemplateVariableGuide = {
@@ -89,8 +89,8 @@ const panelTemplateVariableGuide = {
   connect_four_active: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention', '{{entry_fee}} — entry cost', '{{prize_pool}} — prize pool', '{{turn_timer}} — configured timer', '{{current_turn}} — current player mention', '{{game_status}} — Active', '{{winner}} — None while active', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
   connect_four_completed: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention', '{{winner}} — winner mention or Draw', '{{entry_fee}} — entry cost', '{{prize_pool}} — prize pool', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
   ticket_citation: ['{{ticket_id}} — citation number', '{{member}} — driver mention', '{{officer}} — issuing officer mention', '{{fine}} — fine amount', '{{reason}} — citation reason', '{{deadline}} — payment deadline', '{{status}} — citation status'],
-  testing_pass_result: ['{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{passing_score}} — score needed to pass', '{{result}} — passed'],
-  testing_fail_result: ['{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{passing_score}} — score needed to pass', '{{result}} — failed'],
+  testing_pass_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — passed'],
+  testing_fail_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — failed'],
 };
 const commonPanelVariables = [
   '{{member}} — member mention',

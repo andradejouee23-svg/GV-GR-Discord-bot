@@ -481,7 +481,7 @@ function formDetailsPayload(db, formId, notice = '') {
     ? [
       '**Testing editor**',
       '**Add Testing Question** and **Edit** each open one compact editor for the question title, description, A/B/C/D button emojis/colors, correct answer, road-sign image, image placement, supporting text, and dividers. Discord Markdown and emoji are supported in question text.',
-      'Choose a saved question below and press **Edit** to update all of its content and layout together. The image section can be disabled or placed below the title, in the description, or as a center-right thumbnail. **Easy Testing Setup** controls the score, failed-attempt cooldown (0 disables it), result channel, reviewer roles, and pass role. **Form Settings** controls the custom pass/fail message. Forms allow up to 25 questions, shown one at a time during a test. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
+      'Choose a saved question below and press **Edit** to update all of its content and layout together. Set image placement to `disabled`, `title`, `description`, or `right`; enter dividers as a comma-separated list of `title,image,description` (blank disables them). **Easy Testing Setup** controls the score, failed-attempt cooldown (0 disables it), result channel, reviewer roles, and pass role. **Form Settings** controls the custom pass/fail message. Forms allow up to 25 questions, shown one at a time during a test. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
     ].join('\n')
     : form.workflow_type === 'role_grant'
       ? '**Role-Grant editor**\nUse **Add Question** for applicant questions, then **Set Role to Grant** for approval settings.'
@@ -847,39 +847,36 @@ function testingQuestionModal(formId, question = null) {
   if (question && (question.image_url || question.image_section_text)) {
     imageInfo.setValue(`${question.image_url ?? ''}\n${question.image_section_text ?? ''}`);
   }
-  const positions = [
-    ['disabled', 'Disabled'],
-    ['title', 'Below the question title'],
-    ['description', 'In the question description'],
-    ['right', 'Center-right thumbnail'],
-  ].map(([value, label]) => {
-    const option = new RadioGroupOptionBuilder().setLabel(label).setValue(value);
-    const selected = question
+  const imagePosition = new TextInputBuilder().setCustomId('position')
+    .setLabel('Image placement')
+    .setStyle(TextInputStyle.Short).setMaxLength(20).setRequired(true)
+    .setPlaceholder('disabled, title, description, or right')
+    .setValue(question
       ? (question.image_section_enabled ? question.image_position || 'right' : 'disabled')
-      : 'right';
-    if (selected === value) option.setDefault(true);
-    return option;
-  });
-  const layout = new CheckboxGroupBuilder().setCustomId('layout').setMinValues(0).setMaxValues(3)
-    .setOptions([
-      new CheckboxGroupOptionBuilder().setLabel('Divider after title').setValue('title')
-        .setDefault(question ? Boolean(question.divider_after_title) : true),
-      new CheckboxGroupOptionBuilder().setLabel('Divider after image').setValue('image')
-        .setDefault(question ? Boolean(question.divider_after_image) : true),
-      new CheckboxGroupOptionBuilder().setLabel('Divider after description').setValue('description')
-        .setDefault(question ? Boolean(question.divider_after_description) : true),
-    ]);
+      : 'right');
+  const dividers = new TextInputBuilder().setCustomId('dividers')
+    .setLabel('Dividers (comma-separated)')
+    .setStyle(TextInputStyle.Short).setMaxLength(32).setRequired(false)
+    .setPlaceholder('title,image,description (blank=none)');
+  if (question) {
+    const enabledDividers = [
+      question.divider_after_title ? 'title' : null,
+      question.divider_after_image ? 'image' : null,
+      question.divider_after_description ? 'description' : null,
+    ].filter(Boolean);
+    dividers.setValue(enabledDividers.join(','));
+  } else {
+    dividers.setValue('title,image,description');
+  }
   return new ModalBuilder()
     .setCustomId(`mgmt:uf:modal:testing_question:${formId}:${question?.question_id ?? 'new'}`)
     .setTitle(question ? 'Edit Test Question' : 'Add Test Question')
-    .addLabelComponents(
-      new LabelBuilder().setLabel('Question content (Markdown supported)').setTextInputComponent(content),
-      new LabelBuilder().setLabel('A–D buttons and answer key').setTextInputComponent(answers),
-      new LabelBuilder().setLabel('Image URL and supporting text').setTextInputComponent(imageInfo),
-      new LabelBuilder().setLabel('Image section').setRadioGroupComponent(
-        new RadioGroupBuilder().setCustomId('position').setRequired(true).setOptions(positions),
-      ),
-      new LabelBuilder().setLabel('Question dividers').setCheckboxGroupComponent(layout),
+    .addComponents(
+      new ActionRowBuilder().addComponents(content),
+      new ActionRowBuilder().addComponents(answers),
+      new ActionRowBuilder().addComponents(imageInfo),
+      new ActionRowBuilder().addComponents(imagePosition),
+      new ActionRowBuilder().addComponents(dividers),
     );
 }
 function abcdQuestionModal(formId, question = null) {
@@ -1376,6 +1373,7 @@ async function handleTestingAnswer(interaction, ctx) {
   ].filter(Boolean).join('\n\n');
   const resultPanel = {
     panel_id: form.form_id,
+    test_name: form.name,
     passing_score: form.passing_score,
     pass_message: passed ? receipt : '',
     fail_message: passed ? '' : receipt,
@@ -2106,7 +2104,9 @@ async function handleUniversalFormsSelect(interaction, ctx) {
         `**Type:** ${question.answer_type.replace('_', ' ')}\n**Required:** ${question.required ? 'Yes' : 'No'}\n**Options:** ${optionLabels.join(', ') || 'None'}${testing ? `\n**Image section:** ${question.image_section_enabled ? 'Enabled' : 'Disabled'}\n**Image:** ${question.image_url ? imagePlacement : 'Road-sign placeholder'}\n**Left-side text:** ${question.image_section_text || 'None'}` : ''}`)],
       components: [
         new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId(`mgmt:uf:editq:${questionMatch[1]}:${questionId}`).setLabel('Edit').setStyle(ButtonStyle.Primary),
+          new ButtonBuilder().setCustomId(
+            `${testing ? 'mgmt:uf:testing_edit' : 'mgmt:uf:editq'}:${questionMatch[1]}:${questionId}`,
+          ).setLabel('Edit').setStyle(ButtonStyle.Primary),
           new ButtonBuilder().setCustomId(`mgmt:uf:move:${questionMatch[1]}:${questionId}:up`).setLabel('Move Up').setStyle(ButtonStyle.Secondary),
           new ButtonBuilder().setCustomId(`mgmt:uf:move:${questionMatch[1]}:${questionId}:down`).setLabel('Move Down').setStyle(ButtonStyle.Secondary),
           new ButtonBuilder().setCustomId(`mgmt:uf:deleteq:${questionMatch[1]}:${questionId}`).setLabel('Delete').setStyle(ButtonStyle.Danger),
@@ -2181,6 +2181,11 @@ async function handleUniversalFormsModal(interaction, ctx) {
   const testingQuestionMatch = interaction.customId.match(/^mgmt:uf:modal:testing_question:([a-f0-9]{32}):(new|[a-f0-9]{32})$/);
   if (testingQuestionMatch) {
     const [, formId, questionId] = testingQuestionMatch;
+    const form = ctx.db.prepare(`
+      SELECT form_id FROM universal_forms
+      WHERE form_id = ? AND guild_id = ? AND workflow_type = 'testing' AND deleted_at IS NULL
+    `).get(formId, interaction.guildId);
+    if (!form) return interaction.reply({ content: 'This Testing form is no longer available.', ephemeral: true });
     const rawContent = String(interaction.fields.getTextInputValue('content') ?? '').replace(/\r\n/g, '\n');
     const contentBreak = rawContent.indexOf('\n');
     const title = (contentBreak < 0 ? rawContent : rawContent.slice(0, contentBreak)).trim();
@@ -2227,8 +2232,14 @@ async function handleUniversalFormsModal(interaction, ctx) {
     const imageInfo = String(interaction.fields.getTextInputValue('image-info') ?? '').replace(/\r\n/g, '\n').split('\n');
     const imageUrl = (imageInfo.shift() ?? '').trim();
     const sideText = imageInfo.join('\n').trim();
-    const imagePosition = interaction.fields.getRadioGroup('position', true);
-    const layout = interaction.fields.getCheckboxGroup('layout');
+    const imagePosition = interaction.fields.getTextInputValue('position').trim().toLowerCase();
+    const dividerValue = interaction.fields.getTextInputValue('dividers').trim().toLowerCase();
+    const layout = dividerValue && dividerValue !== 'none'
+      ? [...new Set(dividerValue.split(/[\s,]+/).filter(Boolean))]
+      : [];
+    if (layout.some((divider) => !['title', 'image', 'description'].includes(divider))) {
+      return interaction.reply({ content: 'Dividers must be title, image, and/or description, separated by commas. Leave blank or enter none to disable all dividers.', ephemeral: true });
+    }
     if (sideText.length > 1000) return interaction.reply({ content: 'Image supporting text can contain at most 1,000 characters.', ephemeral: true });
     if (imageUrl.length > 500) return interaction.reply({ content: 'Question image URLs must be no longer than 500 characters.', ephemeral: true });
     if (imageUrl) {
@@ -2438,15 +2449,25 @@ async function handleUniversalFormsModal(interaction, ctx) {
 }
 
 async function handleUniversalFormsButtonAction(interaction, ctx) {
-  const questionMatch = interaction.customId.match(/^mgmt:uf:(editq|move|deleteq):([a-f0-9]{32}):([a-f0-9]{32})(?::(up|down))?$/);
+  const questionMatch = interaction.customId.match(/^mgmt:uf:(testing_edit|editq|move|deleteq):([a-f0-9]{32}):([a-f0-9]{32})(?::(up|down))?$/);
   if (questionMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const [, action, formId, questionId, direction] = questionMatch;
-    const question = ctx.db.prepare('SELECT * FROM universal_form_questions WHERE form_id = ? AND question_id = ?').get(formId, questionId);
+    const form = ctx.db.prepare(`
+      SELECT * FROM universal_forms
+      WHERE form_id = ? AND guild_id = ? AND deleted_at IS NULL
+    `).get(formId, interaction.guildId);
+    if (!form) return interaction.reply({ content: 'This form is no longer available.', ephemeral: true });
+    const question = ctx.db.prepare(`
+      SELECT * FROM universal_form_questions
+      WHERE form_id = ? AND question_id = ?
+    `).get(formId, questionId);
     if (!question) return interaction.reply({ content: 'This question no longer exists.', ephemeral: true });
-    if (action === 'editq') {
+    if (action === 'testing_edit' && form.workflow_type !== 'testing') {
+      return interaction.reply({ content: 'This is not an auto-graded test question.', ephemeral: true });
+    }
+    if (action === 'testing_edit' || action === 'editq') {
       const parsedQuestion = { ...question, options: JSON.parse(question.options_json) };
-      const form = ctx.db.prepare('SELECT workflow_type FROM universal_forms WHERE form_id = ?').get(formId);
       if (form?.workflow_type === 'testing') {
         return interaction.showModal(testingQuestionModal(formId, parsedQuestion));
       }

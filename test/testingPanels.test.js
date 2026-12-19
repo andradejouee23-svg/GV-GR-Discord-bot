@@ -299,7 +299,7 @@ test('Testing Panel add-question modal creates a linked dummy auto-grading test'
     client,
     update: async (payload) => payload,
   }, { db });
-  assert.match(JSON.stringify(passed.components[0].toJSON()), /Test Passed/);
+  assert.match(JSON.stringify(passed.components[0].toJSON()), /Dummy Auto-Grade Test • PASSED/);
   const retake = await handleTestingPanelAnswer({
     customId: `gv:testing_panel:retake:${panelId}`,
     guildId,
@@ -314,7 +314,7 @@ test('Testing Panel add-question modal creates a linked dummy auto-grading test'
     client,
     update: async (payload) => payload,
   }, { db });
-  assert.match(JSON.stringify(failed.components[0].toJSON()), /Keep Practicing/);
+  assert.match(JSON.stringify(failed.components[0].toJSON()), /Dummy Auto-Grade Test • NOT PASSED/);
   assert.deepEqual(db.prepare('SELECT result_status, result_score FROM testing_panel_submissions WHERE panel_id = ? ORDER BY rowid')
     .all(panelId).map((row) => [row.result_status, row.result_score]), [['passed', 1], ['failed', 0]]);
 });
@@ -412,8 +412,9 @@ test('Testing Panel displays an editable failure result with a retry button', as
   };
   const completed = await handleTestingPanelAnswer(completedInteraction, { db });
   const resultPanel = JSON.stringify(completed.components[0].toJSON());
-  assert.match(resultPanel, /Keep Practicing/);
+  assert.match(resultPanel, /Road Rules • NOT PASSED/);
   assert.match(resultPanel, /0\/1/);
+  assert.match(resultPanel, /100%/);
   assert.match(resultPanel, /Retake Test/);
   assert.equal(db.prepare('SELECT result_status FROM testing_panel_submissions WHERE panel_id = ?').get(panelId).result_status, 'failed');
 });

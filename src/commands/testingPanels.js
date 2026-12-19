@@ -509,11 +509,15 @@ function testingQuestionPayload(panel, questions, draft) {
 
 function testingResultPayload(db, panel, userId, passed, score, total, retakeCustomId = `gv:testing_panel:retake:${panel.panel_id}`) {
   const resultPanelKey = passed ? 'testing_pass_result' : 'testing_fail_result';
+  const testName = String(panel.test_name ?? panel.title ?? panel.name ?? 'Knowledge Test').trim() || 'Knowledge Test';
   const resultEmbed = renderPanelEmbed(db, resultPanelKey, {
+    test_name: testName,
     player: `<@${userId}>`,
     score,
     total,
     passing_score: panel.passing_score,
+    score_percent: total > 0 ? Math.round((score / total) * 100) : 0,
+    passing_percent: total > 0 ? Math.ceil((panel.passing_score / total) * 100) : 0,
     result: passed ? 'passed' : 'failed',
   });
   const settings = getPanelEditorConfig(db, resultPanelKey);

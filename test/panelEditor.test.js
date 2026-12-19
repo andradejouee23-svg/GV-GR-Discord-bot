@@ -620,16 +620,34 @@ test('panel editor exposes editable arcade and game-result templates while citat
   assert.match(gameResult.data.description, /\$100 Dollars/);
 
   const passResult = renderPanelEmbed(env.db, 'testing_pass_result', {
+    test_name: 'GV GR Driver License Knowledge Test',
     player: '<@player>',
     score: 8,
     total: 10,
     passing_score: 7,
+    score_percent: 80,
+    passing_percent: 70,
     result: 'passed',
   });
-  assert.match(passResult.data.title, /Passed/);
+  assert.match(passResult.data.title, /GV GR Driver License Knowledge Test.*PASSED/);
   assert.match(passResult.data.description, /<@player>/);
   assert.match(passResult.data.description, /8\/10/);
-  assert.match(passResult.data.description, /7 required/);
+  assert.match(passResult.data.description, /80%/);
+  assert.match(passResult.data.description, /7\/10 \(70%\)/);
+
+  const failResult = renderPanelEmbed(env.db, 'testing_fail_result', {
+    test_name: 'GV GR Driver License Knowledge Test',
+    player: '<@player>',
+    score: 6,
+    total: 10,
+    passing_score: 7,
+    score_percent: 60,
+    passing_percent: 70,
+    result: 'failed',
+  });
+  assert.match(failResult.data.title, /GV GR Driver License Knowledge Test.*NOT PASSED/);
+  assert.match(failResult.data.description, /60%/);
+  assert.match(failResult.data.description, /7\/10 \(70%\)/);
 
   const citation = renderPanelEmbed(env.db, 'ticket_citation', {
     ticket_id: 1234,
