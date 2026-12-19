@@ -1453,10 +1453,15 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const driverKnowledgeTestVersion = db.prepare(
     "SELECT value FROM settings WHERE key = 'driver_knowledge_test_content_version'",
   ).get()?.value;
-  if (driverKnowledgeTestVersion !== '2') {
+  if (driverKnowledgeTestVersion !== '3') {
     const formId = '00000000000040008000000000000003';
     const now = new Date().toISOString();
     const optionsStyles = ['primary', 'secondary', 'success', 'danger'];
+    const sampleImageTexts = [
+      'Look for traffic controls and yield to vehicles already at the intersection.',
+      'Watch for an approaching emergency vehicle and make room safely.',
+      'Choose a safe speed for the current weather and visibility.',
+    ];
     const insertForm = db.prepare(`
       INSERT OR IGNORE INTO universal_forms
         (form_id, guild_id, name, description, workflow_type, passing_score, enabled, created_by, created_at, updated_at)
@@ -1467,7 +1472,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
         (question_id, form_id, position, label, answer_type, required, options_json, correct_option,
          description_text, divider_after_title, divider_after_description, image_url, image_position,
          image_section_enabled, image_section_text, divider_after_image)
-      VALUES (?, ?, ?, ?, 'choice', 1, ?, ?, ?, 1, 1, '', 'right', 0, '', 1)
+      VALUES (?, ?, ?, ?, 'choice', 1, ?, ?, ?, 1, 1, '', 'right', ?, ?, 1)
     `);
     db.transaction(() => {
       insertForm.run(
@@ -1508,25 +1513,45 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
           JSON.stringify(options),
           question.correct,
           question.options.map((label, optionIndex) => `${letters[optionIndex]}. ${label}`).join('\n'),
+          Number(index < sampleImageTexts.length),
+          sampleImageTexts[index] ?? '',
         );
         if (driverKnowledgeTestVersion === '1') {
           db.prepare(`
             UPDATE universal_form_questions
-            SET options_json = ?, description_text = ?, divider_after_image = 1
+            SET options_json = ?, description_text = ?, divider_after_image = 1,
+              image_section_enabled = ?, image_section_text = ?
             WHERE question_id = ? AND form_id = ?
               AND description_text = 'Choose the safest response.'
               AND options_json = ?
           `).run(
             JSON.stringify(options),
             question.options.map((label, optionIndex) => `${letters[optionIndex]}. ${label}`).join('\n'),
+            Number(index < sampleImageTexts.length),
+            sampleImageTexts[index] ?? '',
             questionId,
             formId,
             JSON.stringify(previousOptions),
           );
         }
+        if (driverKnowledgeTestVersion === '2' && index < sampleImageTexts.length) {
+          db.prepare(`
+            UPDATE universal_form_questions
+            SET image_section_enabled = 1, image_section_text = ?
+            WHERE question_id = ? AND form_id = ? AND image_url = ''
+              AND image_section_enabled = 0 AND image_section_text = ''
+              AND description_text = ? AND options_json = ?
+          `).run(
+            sampleImageTexts[index],
+            questionId,
+            formId,
+            question.options.map((label, optionIndex) => `${letters[optionIndex]}. ${label}`).join('\n'),
+            JSON.stringify(options),
+          );
+        }
       });
       db.prepare(`
-        INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '2')
+        INSERT INTO settings (key, value) VALUES ('driver_knowledge_test_content_version', '3')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value
       `).run();
     })();

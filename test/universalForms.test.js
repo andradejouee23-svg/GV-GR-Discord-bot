@@ -223,14 +223,16 @@ test('seeded driver knowledge test is separate, disabled, and has six auto-grade
   assert.equal(knowledgeTest.grant_certification_type, null);
   assert.match(knowledgeTest.description, /does not replace the official Driver Application/);
   assert.equal(questionRows(db, knowledgeTest.form_id).length, 6);
-  assert.ok(questionRows(db, knowledgeTest.form_id).every((question) =>
+  assert.ok(questionRows(db, knowledgeTest.form_id).every((question, index) =>
     question.answer_type === 'choice'
     && Number.isSafeInteger(question.correct_option)
     && question.options.length === 4
     && question.options.map((option) => option.label).join('') === 'ABCD'
     && question.description_text.includes('A. ')
     && question.image_url === ''
-    && question.image_position === 'right'));
+    && question.image_position === 'right'
+    && question.image_section_enabled === Number(index < 3)
+    && (index >= 3 || Boolean(question.image_section_text))));
   assert.equal(driverApplication.name, 'GV GR Driver Application');
   assert.equal(questionRows(db, driverApplication.form_id).length, 12);
 });
@@ -257,7 +259,8 @@ test('seeded knowledge test upgrades old answer labels without overwriting edite
     }));
     db.prepare(`
       UPDATE universal_form_questions
-      SET options_json = ?, description_text = 'Choose the safest response.', divider_after_image = 0
+      SET options_json = ?, description_text = 'Choose the safest response.', divider_after_image = 0,
+        image_section_enabled = 0, image_section_text = '', image_url = ''
       WHERE question_id = ?
     `).run(JSON.stringify(oldOptions), question.question_id);
   }
@@ -275,11 +278,42 @@ test('seeded knowledge test upgrades old answer labels without overwriting edite
   assert.deepEqual(upgraded[0].options.map((option) => option.label), ['A', 'B', 'C', 'D']);
   assert.match(upgraded[0].description_text, /^A\./);
   assert.equal(upgraded[0].divider_after_image, 1);
+  assert.equal(upgraded[0].image_section_enabled, 1);
+  assert.ok(upgraded[0].image_section_text);
   assert.equal(upgraded[1].description_text, 'Manager-edited explanation.');
   assert.notDeepEqual(upgraded[1].options.map((option) => option.label), ['A', 'B', 'C', 'D']);
   assert.equal(db.prepare(`
     SELECT value FROM settings WHERE key = 'driver_knowledge_test_content_version'
-  `).get().value, '2');
+  `).get().value, '3');
+
+  const editedQuestion = upgraded[1];
+  const answerLetters = ['A', 'B', 'C', 'D'];
+  const updatedOptions = editedQuestion.options.map((option, index) => ({ ...option, label: answerLetters[index] }));
+  const updatedDescription = editedQuestion.options
+    .map((option, index) => `${answerLetters[index]}. ${option.label}`).join('\n');
+  db.prepare(`
+    UPDATE universal_form_questions SET options_json = ?, description_text = ?
+    WHERE question_id = ?
+  `).run(JSON.stringify(updatedOptions), updatedDescription, editedQuestion.question_id);
+  db.prepare(`
+    UPDATE universal_form_questions SET image_section_enabled = 0, image_section_text = '', image_url = ''
+    WHERE form_id = ? AND position < 3
+  `).run(formId);
+  db.prepare(`
+    UPDATE universal_form_questions SET description_text = 'Manager-edited explanation.'
+    WHERE form_id = ? AND position = 2
+  `).run(formId);
+  db.prepare(`
+    UPDATE settings SET value = '2' WHERE key = 'driver_knowledge_test_content_version'
+  `).run();
+  db.close();
+  db = createDatabase(databasePath);
+
+  const sampled = questionRows(db, formId);
+  assert.equal(sampled[0].image_section_enabled, 1);
+  assert.equal(sampled[1].image_section_enabled, 1);
+  assert.equal(sampled[2].image_section_enabled, 0);
+  assert.equal(sampled[2].description_text, 'Manager-edited explanation.');
 });
 
 test('testing questions support right-side image thumbnails and explicitly clearing an image', async (t) => {
@@ -337,7 +371,7 @@ test('testing questions support right-side image thumbnails and explicitly clear
     fields: {
       getTextInputValue: (key) => key === 'side-text' ? 'Look carefully at the sign.' : '',
       getRadioGroup: () => 'right',
-      getCheckboxGroup: () => ['enabled'],
+      getCheckboxGroup: () => ['image_section', 'title', 'image', 'description'],
     },
     reply: async (payload) => payload,
   }, { db });
@@ -436,6 +470,7 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
       showModal: async (modal) => modal,
     }, { db });
     assert.doesNotThrow(() => add.toJSON());
+    assert.equal(add.toJSON().components.length, 4);
     await handleUniversalFormsModal({
       customId: add.data.custom_id,
       guildId,
@@ -456,6 +491,8 @@ test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and 
   assert.equal(questionRows(db, testingId)[2].label, 'Question 3');
   assert.deepEqual(questionRows(db, testingId)[0].options.map((option) => option.label), ['A', 'B', 'C', 'D']);
   assert.match(questionRows(db, testingId)[0].description_text, /A\. Three/);
+  assert.equal(questionRows(db, testingId)[0].correct_option, 2);
+  assert.equal(questionRows(db, testingId)[0].image_position, 'right');
   const enabled = await handleUniversalFormsButton({
     customId: `mgmt:uf:enable:${testingId}`,
     guildId,

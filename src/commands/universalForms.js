@@ -474,7 +474,7 @@ function formDetailsPayload(db, formId, notice = '') {
   const questionTypeGuide = form.workflow_type === 'testing'
     ? [
       '**Testing editor**',
-      'Use **Add Testing Question** to create a question. Enter A/B/C/D explanations in its description; the four answer buttons are labeled A, B, C, and D. The optional road-sign/image section has editable left-side text, an image on the center-right, and an enable checkbox. Use **Question Image** to set or remove its image.',
+      'Use **Add Testing Question** to create a question and choose the correct A/B/C/D answer. Enter each answer explanation in its description; the answer buttons are labeled A, B, C, and D. Select a saved question and use **Layout & Image** to set dividers, enable the optional road-sign section, and edit its left-side text and center-right image.',
       'Use **Easy Testing Setup** for the passing score, result channel, reviewer roles, pass role, and custom submission message. Tokens: `{{result}}`, `{{score}}`, `{{total}}`, `{{passing_score}}`.',
     ].join('\n')
     : form.workflow_type === 'role_grant'
@@ -816,17 +816,6 @@ function testingQuestionModal(formId, question = null) {
     if ((question?.correct_option ?? 0) === index) option.setDefault(true);
     return option;
   });
-  const layout = new CheckboxGroupBuilder().setCustomId('dividers').setMinValues(0).setMaxValues(4)
-    .setOptions([
-      new CheckboxGroupOptionBuilder().setLabel('Add divider after title').setValue('title')
-        .setDefault(question ? Boolean(question.divider_after_title) : true),
-      new CheckboxGroupOptionBuilder().setLabel('Enable optional road-sign/image section').setValue('image_section')
-        .setDefault(Boolean(question?.image_section_enabled)),
-      new CheckboxGroupOptionBuilder().setLabel('Add divider after image section').setValue('image')
-        .setDefault(question ? Boolean(question.divider_after_image) : true),
-      new CheckboxGroupOptionBuilder().setLabel('Add divider after description').setValue('description')
-        .setDefault(question ? Boolean(question.divider_after_description) : true),
-    ]);
   return new ModalBuilder()
     .setCustomId(`mgmt:uf:modal:testing_question:${formId}:${question?.question_id ?? 'new'}`)
     .setTitle(question ? 'Edit Test Question' : 'Add Test Question')
@@ -837,7 +826,6 @@ function testingQuestionModal(formId, question = null) {
       new LabelBuilder().setLabel('Choose the correct answer').setRadioGroupComponent(
         new RadioGroupBuilder().setCustomId('correct').setRequired(true).setOptions(correctOptions),
       ),
-      new LabelBuilder().setLabel('Question sections and dividers').setCheckboxGroupComponent(layout),
     );
 }
 
@@ -848,10 +836,16 @@ function testingImageModal(formId, question) {
   const sideText = new TextInputBuilder().setCustomId('side-text').setLabel('Optional text to the left of the image')
     .setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false);
   if (question.image_section_text) sideText.setValue(question.image_section_text);
-  const section = new CheckboxGroupBuilder().setCustomId('section').setMinValues(0).setMaxValues(1)
+  const layout = new CheckboxGroupBuilder().setCustomId('layout').setMinValues(0).setMaxValues(4)
     .setOptions([
-      new CheckboxGroupOptionBuilder().setLabel('Show optional image section').setValue('enabled')
+      new CheckboxGroupOptionBuilder().setLabel('Show optional road-sign/image section').setValue('image_section')
         .setDefault(Boolean(question.image_section_enabled)),
+      new CheckboxGroupOptionBuilder().setLabel('Add divider after title').setValue('title')
+        .setDefault(Boolean(question.divider_after_title)),
+      new CheckboxGroupOptionBuilder().setLabel('Add divider after image section').setValue('image')
+        .setDefault(Boolean(question.divider_after_image)),
+      new CheckboxGroupOptionBuilder().setLabel('Add divider after description').setValue('description')
+        .setDefault(Boolean(question.divider_after_description)),
     ]);
   const positions = ['title', 'description', 'right'].map((position) => {
     const option = new RadioGroupOptionBuilder()
@@ -866,14 +860,14 @@ function testingImageModal(formId, question) {
   });
   return new ModalBuilder()
     .setCustomId(`mgmt:uf:modal:testing_image:${formId}:${question.question_id}`)
-    .setTitle('Question Image')
+    .setTitle('Question Layout & Image')
     .addLabelComponents(
       new LabelBuilder().setLabel('Question image').setTextInputComponent(image),
       new LabelBuilder().setLabel('Optional supporting text').setTextInputComponent(sideText),
       new LabelBuilder().setLabel('Image placement').setRadioGroupComponent(
         new RadioGroupBuilder().setCustomId('position').setRequired(true).setOptions(positions),
       ),
-      new LabelBuilder().setLabel('Image section').setCheckboxGroupComponent(section),
+      new LabelBuilder().setLabel('Image section and dividers').setCheckboxGroupComponent(layout),
     );
 }
 function abcdQuestionModal(formId, question = null) {
@@ -2049,7 +2043,7 @@ async function handleUniversalFormsSelect(interaction, ctx) {
         new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId(`mgmt:uf:editq:${questionMatch[1]}:${questionId}`).setLabel('Edit').setStyle(ButtonStyle.Primary),
           ...(testing
-            ? [new ButtonBuilder().setCustomId(`mgmt:uf:testing_image:${questionMatch[1]}:${questionId}`).setLabel('Question Image').setStyle(ButtonStyle.Secondary)]
+            ? [new ButtonBuilder().setCustomId(`mgmt:uf:testing_image:${questionMatch[1]}:${questionId}`).setLabel('Layout & Image').setStyle(ButtonStyle.Secondary)]
             : []),
           new ButtonBuilder().setCustomId(`mgmt:uf:move:${questionMatch[1]}:${questionId}:up`).setLabel('Move Up').setStyle(ButtonStyle.Secondary),
           new ButtonBuilder().setCustomId(`mgmt:uf:move:${questionMatch[1]}:${questionId}:down`).setLabel('Move Down').setStyle(ButtonStyle.Secondary),
@@ -2126,7 +2120,6 @@ async function handleUniversalFormsModal(interaction, ctx) {
     const description = interaction.fields.getTextInputValue('description').trim();
     const answersText = interaction.fields.getTextInputValue('answers').trim();
     const correct = Number(interaction.fields.getRadioGroup('correct', true));
-    const layout = interaction.fields.getCheckboxGroup('dividers');
     if (title.length > 45) return interaction.reply({ content: 'Question titles can contain at most 45 characters.', ephemeral: true });
     if (![0, 1, 2, 3].includes(correct)) return interaction.reply({ content: 'Choose the correct answer: A, B, C, or D.', ephemeral: true });
     const lines = answersText.split('\n').map((line) => line.trim()).filter(Boolean);
@@ -2157,7 +2150,7 @@ async function handleUniversalFormsModal(interaction, ctx) {
     ].join('\n');
     const currentQuestion = questionId === 'new'
       ? null
-      : ctx.db.prepare('SELECT label, image_position FROM universal_form_questions WHERE form_id = ? AND question_id = ?').get(formId, questionId);
+      : ctx.db.prepare('SELECT * FROM universal_form_questions WHERE form_id = ? AND question_id = ?').get(formId, questionId);
     const imagePosition = currentQuestion?.image_position || 'right';
     const generatedTitle = title || currentQuestion?.label
       || `Question ${ctx.db.prepare('SELECT COUNT(*) AS count FROM universal_form_questions WHERE form_id = ?').get(formId).count + 1}`;
@@ -2176,10 +2169,10 @@ async function handleUniversalFormsModal(interaction, ctx) {
       WHERE form_id = ? AND question_id = ?
     `).run(
       description,
-      Number(layout.includes('title')),
-      Number(layout.includes('description')),
-      Number(layout.includes('image')),
-      Number(layout.includes('image_section')),
+      currentQuestion ? currentQuestion.divider_after_title : 1,
+      currentQuestion ? currentQuestion.divider_after_description : 1,
+      currentQuestion ? currentQuestion.divider_after_image : 1,
+      currentQuestion ? currentQuestion.image_section_enabled : 0,
       imagePosition,
       JSON.stringify(options),
       formId,
@@ -2193,7 +2186,7 @@ async function handleUniversalFormsModal(interaction, ctx) {
     const [, formId, questionId] = testingImageMatch;
     const imageUrl = interaction.fields.getTextInputValue('image').trim();
     const sideText = interaction.fields.getTextInputValue('side-text').trim();
-    const sectionEnabled = interaction.fields.getCheckboxGroup('section').includes('enabled');
+    const layout = interaction.fields.getCheckboxGroup('layout');
     const imagePosition = interaction.fields.getRadioGroup('position', true);
     if (imageUrl.length > 500) return interaction.reply({ content: 'Question image URLs must be no longer than 500 characters.', ephemeral: true });
     if (sideText.length > 1000) return interaction.reply({ content: 'Optional image text must be no longer than 1,000 characters.', ephemeral: true });
@@ -2209,10 +2202,23 @@ async function handleUniversalFormsModal(interaction, ctx) {
       return interaction.reply({ content: 'Choose a valid question image placement.', ephemeral: true });
     }
     const changed = ctx.db.prepare(`
-      UPDATE universal_form_questions SET image_url = ?, image_position = ?, image_section_text = ?, image_section_enabled = ?
+      UPDATE universal_form_questions SET image_url = ?, image_position = ?, image_section_text = ?,
+        image_section_enabled = ?, divider_after_title = ?, divider_after_image = ?, divider_after_description = ?
       WHERE form_id = ? AND question_id = ?
         AND EXISTS (SELECT 1 FROM universal_forms WHERE form_id = ? AND guild_id = ? AND workflow_type = 'testing' AND deleted_at IS NULL)
-    `).run(imageUrl, imagePosition, sideText, Number(sectionEnabled), formId, questionId, formId, interaction.guildId).changes;
+    `).run(
+      imageUrl,
+      imagePosition,
+      sideText,
+      Number(layout.includes('image_section')),
+      Number(layout.includes('title')),
+      Number(layout.includes('image')),
+      Number(layout.includes('description')),
+      formId,
+      questionId,
+      formId,
+      interaction.guildId,
+    ).changes;
     if (!changed) return interaction.reply({ content: 'This test question is no longer available.', ephemeral: true });
     return interaction.reply({ ...formDetailsPayload(ctx.db, formId, imageUrl ? 'Question image saved.' : 'Question image removed.'), ephemeral: true });
   }
