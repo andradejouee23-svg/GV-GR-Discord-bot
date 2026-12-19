@@ -38,6 +38,7 @@ const {
 } = require('../src/commands/universalForms');
 const { setConfigValue } = require('../src/utils/discord');
 const { acknowledgeModalSubmit } = require('../src/utils/interaction');
+const { handleTestingResultPublishButton } = require('../src/commands/testingPanels');
 
 const guildId = '1551269087492047058';
 const managerId = '1666064708795306156';
@@ -184,12 +185,45 @@ test('Testing answer clicks advance and submit once', async (t) => {
   assert.match(resultPanel, /Test passed: 1\/1 \(need 1\)/);
   assert.match(resultPanel, /Your result was recorded/);
   assert.match(resultPanel, /Staff were notified/);
+  assert.match(resultPanel, /Publish Your Results/);
   assert.doesNotMatch(resultPanel, new RegExp(`gv:form:open:${formId}`));
-  assert.equal(updated.components[0].toJSON().components.some((component) => component.type === 1), false);
+  const publishCustomId = updated.components[0].toJSON().components
+    .flatMap((component) => component.components ?? [])
+    .find((component) => component.custom_id?.startsWith('gv:testing_result:publish:'))?.custom_id;
+  assert.ok(publishCustomId);
   assert.deepEqual(events, ['acknowledged', 'review', 'edit-reply']);
   const submissions = db.prepare('SELECT * FROM universal_form_submissions WHERE form_id = ? AND user_id = ?').all(formId, memberId);
   assert.equal(submissions.length, 1);
   assert.equal(submissions[0].result_status, 'passed');
+  setConfigValue(db, 'VEHICLE_MEDIA_CHANNEL_ID', channelId);
+  const mediaPosts = [];
+  const publishClient = { channels: { fetch: async (id) => ({
+    id,
+    guildId,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    send: async (payload) => { mediaPosts.push(payload); return { id: 'public-form-result' }; },
+  }) } };
+  const publishInteraction = {
+    customId: publishCustomId,
+    guildId,
+    guild: managerGuild(),
+    user: { id: memberId },
+    client: publishClient,
+    reply: async (payload) => payload,
+  };
+  const publishedResult = await handleTestingResultPublishButton(publishInteraction, { db });
+  assert.match(publishedResult.content, /published to/);
+  assert.equal(mediaPosts.length, 1);
+  assert.match(mediaPosts[0].embeds[0].data.description, /1\/1/);
+  const duplicateResult = await handleTestingResultPublishButton(publishInteraction, { db });
+  assert.match(duplicateResult.content, /already published/);
+  assert.equal(mediaPosts.length, 1);
+  const otherUserResult = await handleTestingResultPublishButton({
+    ...publishInteraction,
+    user: { id: 'another-player' },
+  }, { db });
+  assert.match(otherUserResult.content, /not available to publish/);
   await handleTestingAnswer(interaction, { db });
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM universal_form_submissions WHERE form_id = ? AND user_id = ?')
     .get(formId, memberId).count, 1);
@@ -212,6 +246,7 @@ test('Testing answer clicks advance and submit once', async (t) => {
   const failedResult = JSON.stringify(failedConfirmation.components[0].toJSON());
   assert.match(failedResult, /Submit Test/);
   assert.match(failedResult, /Test failed: 0\/1 \(need 1\)/);
+  assert.match(failedResult, /Publish Your Results/);
   assert.equal(failedConfirmation.components[0].toJSON().components.some((component) => component.type === 1), true);
 });
 

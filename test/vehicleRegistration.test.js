@@ -593,3 +593,29 @@ test('only management can publish an approved vehicle with a photo to Media, onc
   assert.match(duplicateReply.content, /already been published/i);
   assert.equal(env.mediaPosts.length, 1);
 });
+
+test('approved vehicle review offers a management-only Media publish button only when a photo exists', async (t) => {
+  const env = createEnvironment(t);
+  const withPhoto = savePendingApplication(env.db, applicantId, makeApplicationData({
+    plate: 'MEDIA 2',
+    imageUrl: 'https://cdn.example.com/car.jpg',
+  }), reviewChannelId);
+  const withoutPhoto = savePendingApplication(env.db, 'another-player', makeApplicationData({
+    plate: 'MEDIA 3',
+  }), reviewChannelId);
+
+  let photoApproval;
+  await handleVehicleButton(managerInteraction(env, {
+    customId: `gv:vehicle:approve:${withPhoto}`,
+    update: async (payload) => { photoApproval = payload; return payload; },
+  }), { db: env.db });
+  const photoButtons = photoApproval.components.flatMap((row) => row.components);
+  assert.ok(photoButtons.some((button) => button.data.custom_id === `mgmt:vehicle:publish_media:${applicantId}:${withPhoto}`));
+
+  let plainApproval;
+  await handleVehicleButton(managerInteraction(env, {
+    customId: `gv:vehicle:approve:${withoutPhoto}`,
+    update: async (payload) => { plainApproval = payload; return payload; },
+  }), { db: env.db });
+  assert.deepEqual(plainApproval.components, []);
+});

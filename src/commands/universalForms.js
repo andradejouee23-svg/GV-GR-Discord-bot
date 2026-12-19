@@ -1386,6 +1386,7 @@ async function handleTestingAnswer(interaction, ctx) {
     score,
     questions.length,
     `gv:form:open:${form.form_id}`,
+    `gv:testing_result:publish:${submissionId}`,
   );
   return interaction.deferred && typeof interaction.editReply === 'function'
     ? interaction.editReply(result)

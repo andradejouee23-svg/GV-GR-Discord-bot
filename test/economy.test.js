@@ -17,6 +17,7 @@ const {
   depositToBank,
   editShopItem,
   getEconomyLeaderboard,
+  economyPublicLeaderboardPayload,
   getEconomySettings,
   grantDailyStartupBonus,
   processDailyStartupBonus,
@@ -822,6 +823,58 @@ test('economy leaderboard ranks combined wallet and bank wealth and is available
   const walletLeaderboard = await handleEconomyCommand(env.interaction('leaderboard', { getString: () => 'wallet' }, 'economy-player'), { db: store.db });
   assert.match(walletLeaderboard.embeds[0].data.title, /Wallet balance/);
   assert.match(walletLeaderboard.embeds[0].data.description, /<@wallet-rich>.*Wallet balance \$900/);
+});
+
+test('public Economy Leaderboard panel is paginated, formatted, and updates in place', async (t) => {
+  const store = makeTempDatabase(t);
+  for (let index = 0; index < 12; index += 1) {
+    const userId = `economy-board-${String(index).padStart(2, '0')}`;
+    getWallet(store.db, userId);
+    store.db.prepare('UPDATE economy_accounts SET wallet_balance = ?, bank_balance = ? WHERE user_id = ?')
+      .run(1200 - index * 10, index * 5, userId);
+  }
+  const firstPage = economyPublicLeaderboardPayload(store.db);
+  assert.equal(firstPage.flags, MessageFlags.IsComponentsV2);
+  const firstContainer = firstPage.components[0].toJSON();
+  const firstTexts = firstContainer.components.filter((component) => component.type === 10).map((component) => component.content);
+  assert.match(firstTexts[0], /ECONOMY LEADERBOARD/);
+  assert.match(firstTexts.at(-1), /🥇 \*\*#1\*\* <@economy-board-00>/);
+  assert.ok(firstContainer.components.filter((component) => component.type === 14).length >= 2);
+  const arrows = firstContainer.components.at(-1).components;
+  assert.match(arrows[0].custom_id, /page:-1/);
+  assert.match(arrows[2].custom_id, /page:1/);
+
+  let updated;
+  const result = await handleEconomyButton({
+    customId: 'gv:economy:public_leaderboard:page:1',
+    update: async (payload) => { updated = payload; return payload; },
+  }, { db: store.db });
+  assert.equal(result, updated);
+  const secondTexts = updated.components[0].toJSON().components
+    .filter((component) => component.type === 10).map((component) => component.content);
+  assert.match(secondTexts.at(-1), /#11.*<@economy-board-10>/);
+});
+
+test('public Economy Leaderboard adds its compact review meter and honors outside button placement', (t) => {
+  const store = makeTempDatabase(t);
+  const now = new Date().toISOString();
+  store.db.prepare(`
+    INSERT INTO panel_review_settings
+      (guild_id, panel_key, enabled, button_label, button_emoji, updated_at)
+    VALUES (?, 'economy_leaderboard', 1, 'Rate', '<a:gvfire:12345678901234567>', ?)
+  `).run(config.SERVER_ID, now);
+  store.db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, button_position, updated_by, updated_at)
+    VALUES ('economy_leaderboard', 'outside', 'review-test', ?)
+  `).run(now);
+
+  const payload = economyPublicLeaderboardPayload(store.db);
+  const container = payload.components[0].toJSON();
+  assert.match(JSON.stringify(container), /Rating: ☆☆☆☆☆/);
+  assert.equal(payload.components.length, 2);
+  const review = payload.components[1].components[0].toJSON();
+  assert.equal(review.custom_id, 'gv:panel_review:vote:permanent:economy_leaderboard');
+  assert.equal(review.emoji.id, '12345678901234567');
 });
 
 test('economy game slash commands and decision buttons connect to persistent game state', async (t) => {

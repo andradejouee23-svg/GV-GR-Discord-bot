@@ -6,8 +6,16 @@ const {
   PermissionFlagsBits,
 } = require('discord.js');
 const { ensureManagement } = require('./staff');
-const { getPanelEditorConfig, renderPanelEmbed } = require('./panelEditor');
+const { appendPanelReactionGateButton, getPanelEditorConfig, renderPanelEmbed } = require('./panelEditor');
+const {
+  appendReviewButton,
+  appendReviewFooter,
+  getPanelReviewSettings,
+  reviewTemplateVariables,
+  reviewLine,
+} = require('./panelReviews');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
+const config = require('../../config');
 
 function giveawayVariables(giveaway, entryCount, winners = null) {
   const rewardRole = giveaway.reward_role_id ? `<@&${giveaway.reward_role_id}>` : 'None';
@@ -46,13 +54,24 @@ function giveawayEntryButton(db, giveaway, disabled = false) {
 function giveawayPayload(db, giveaway, entries = null) {
   const entryCount = entries ?? db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries WHERE giveaway_id = ?')
     .get(giveaway.giveaway_id).count;
-  const embed = renderPanelEmbed(db, 'giveaway', giveawayVariables(giveaway, entryCount));
+  const embed = renderPanelEmbed(db, 'giveaway', {
+    ...giveawayVariables(giveaway, entryCount),
+    ...reviewTemplateVariables(db, config.SERVER_ID, 'giveaway', 'giveaway', giveaway.giveaway_id),
+  });
   const footer = embed.data.footer?.text;
   embed.setFooter({ text: `${footer ? `${footer} • ` : ''}Giveaway ID: ${giveaway.giveaway_id}`.slice(0, 2048) });
+  if (getPanelReviewSettings(db, config.SERVER_ID, 'giveaway').enabled) {
+    appendReviewFooter(embed, reviewLine(db, config.SERVER_ID, 'giveaway', 'giveaway', giveaway.giveaway_id));
+  }
   const panelConfig = getPanelEditorConfig(db, 'giveaway');
+  const components = appendPanelReactionGateButton(db, 'giveaway', appendReviewButton(
+    db, config.SERVER_ID, 'giveaway', 'giveaway', giveaway.giveaway_id, [
+    new ActionRowBuilder().addComponents(giveawayEntryButton(db, giveaway)),
+    ],
+  ));
   return applyPanelButtonPosition({
     embeds: [embed],
-    components: [new ActionRowBuilder().addComponents(giveawayEntryButton(db, giveaway))],
+    components,
     allowedMentions: { parse: [] },
   }, panelConfig.buttonPosition, panelConfig);
 }
@@ -60,7 +79,10 @@ function giveawayPayload(db, giveaway, entries = null) {
 function giveawayEndedPayload(db, giveaway, winners) {
   const entryCount = db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries WHERE giveaway_id = ?')
     .get(giveaway.giveaway_id).count;
-  const variables = giveawayVariables(giveaway, entryCount, winners);
+  const variables = {
+    ...giveawayVariables(giveaway, entryCount, winners),
+    ...reviewTemplateVariables(db, config.SERVER_ID, 'giveaway', 'giveaway', giveaway.giveaway_id),
+  };
   const embed = renderPanelEmbed(db, 'giveaway', variables);
   embed.setTitle(`${embed.data.title || 'Giveaway'} • Winners`.slice(0, 256));
   const endedDetails = [
@@ -79,10 +101,18 @@ function giveawayEndedPayload(db, giveaway, winners) {
   embed.setColor(0x36A765);
   const footer = embed.data.footer?.text;
   embed.setFooter({ text: `${footer ? `${footer} • ` : ''}Giveaway ID: ${giveaway.giveaway_id}`.slice(0, 2048) });
+  if (getPanelReviewSettings(db, config.SERVER_ID, 'giveaway').enabled) {
+    appendReviewFooter(embed, reviewLine(db, config.SERVER_ID, 'giveaway', 'giveaway', giveaway.giveaway_id));
+  }
   const panelConfig = getPanelEditorConfig(db, 'giveaway');
+  const components = appendPanelReactionGateButton(db, 'giveaway', appendReviewButton(
+    db, config.SERVER_ID, 'giveaway', 'giveaway', giveaway.giveaway_id, [
+    new ActionRowBuilder().addComponents(giveawayEntryButton(db, giveaway, true)),
+    ], true,
+  ));
   return applyPanelButtonPosition({
     embeds: [embed],
-    components: [new ActionRowBuilder().addComponents(giveawayEntryButton(db, giveaway, true))],
+    components,
     allowedMentions: { users: winners, parse: [] },
   }, panelConfig.buttonPosition, {
     ...panelConfig,

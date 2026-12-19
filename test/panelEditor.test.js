@@ -26,6 +26,7 @@ const {
   renderPanelPayload,
   refreshExistingPanel,
 } = require('../src/commands/panelEditor');
+const { handlePanelReviewButton, getReviewCount } = require('../src/commands/panelReviews');
 const { setConfigValue } = require('../src/utils/discord');
 const { issueTicket } = require('../src/commands/tickets');
 
@@ -53,7 +54,7 @@ function setup(t) {
     guildId: config.SERVER_ID,
     isTextBased: () => true,
     permissionsFor: () => ({ has: () => true }),
-    send: async (payload) => { sends.push(payload); return { id: `new-message-${sends.length}` }; },
+    send: async (payload) => { sends.push(payload); return { id: '1666064708795306160' }; },
     messages: { fetch: async () => ({ author: { id: botId }, edit: async (payload) => { edits.push(payload); return payload; }, delete: async () => { deleted.push(oldMessageId); } }) },
   };
   const client = {
@@ -83,7 +84,7 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   const opened = await handlePanelEditorCommand({ ...managerInteraction(env), commandName: 'panel-editor' }, { db: env.db });
   assert.equal(opened.components[0].components[0].data.custom_id, 'gv:panel_editor:select');
   const editorKeys = opened.components[0].components[0].options.map((option) => option.data.value);
-  assert.ok(['economy_games', 'economy_game_result', 'ticket_citation', 'police_dashboard', 'session_quick_start'].every((key) => editorKeys.includes(key)));
+  assert.ok(['economy_games', 'economy_game_result', 'economy_leaderboard', 'ticket_citation', 'police_dashboard', 'session_quick_start'].every((key) => editorKeys.includes(key)));
 
   const preview = await handlePanelEditorSelect(managerInteraction(env, {
     customId: 'gv:panel_editor:select',
@@ -198,6 +199,139 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(env.deleted.length, 0);
 });
 
+test('Panel Editor publishes and updates a persistent public Economy Leaderboard panel', async (t) => {
+  const env = setup(t);
+  setConfigValue(env.db, 'ECONOMY_LEADERBOARD_PANEL_CHANNEL_ID', channelId);
+  const first = await refreshExistingPanel(env.client, env.db, 'economy_leaderboard', { headerImageUrl: '' });
+  assert.equal(first.refreshed, true);
+  assert.equal(env.sends.length, 1);
+  assert.equal(env.sends[0].flags, MessageFlags.IsComponentsV2);
+  assert.equal(JSON.parse(env.db.prepare("SELECT value FROM settings WHERE key = 'ECONOMY_LEADERBOARD_PANEL_MESSAGE_ID'").get().value), '1666064708795306160');
+
+  const second = await refreshExistingPanel(env.client, env.db, 'economy_leaderboard', { headerImageUrl: '' });
+  assert.equal(second.refreshed, true);
+  assert.equal(env.edits.length, 1);
+  assert.equal(env.edits[0].flags, MessageFlags.IsComponentsV2);
+});
+
+test('Panel Editor saves a reaction-gate button and refreshes the published panel', async (t) => {
+  const env = setup(t);
+  setConfigValue(env.db, 'ECONOMY_LEADERBOARD_PANEL_CHANNEL_ID', channelId);
+  setConfigValue(env.db, 'ECONOMY_LEADERBOARD_PANEL_MESSAGE_ID', oldMessageId);
+  const destinationPanelId = 'c'.repeat(32);
+  const now = new Date().toISOString();
+  env.db.prepare(`
+    INSERT INTO custom_panels
+      (panel_id, guild_id, name, title, description, color_hex, footer_text, created_by, created_at, updated_at)
+    VALUES (?, ?, 'Rules Panel', 'Rules', 'Read carefully.', '#4388D1', '', ?, ?, ?)
+  `).run(destinationPanelId, config.SERVER_ID, managerId, now, now);
+
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy_leaderboard'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const gateButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':reaction_gate:'));
+  assert.ok(gateButton);
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: gateButton.data.custom_id,
+    showModal: async (payload) => payload,
+  }), { db: env.db });
+  const values = {
+    'message-link': `https://discord.com/channels/${config.SERVER_ID}/${channelId}/${oldMessageId}`,
+    reaction: '✅',
+    'panel-id': destinationPanelId,
+    'button-label': 'Read Rules',
+    'button-emoji': '🔒',
+  };
+  const saved = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    guildId: config.SERVER_ID,
+    fields: { getTextInputValue: (key) => values[key] },
+    deferUpdate: async function deferUpdate() { this.deferred = true; },
+    editReply: async (payload) => payload,
+  }), { db: env.db });
+
+  assert.match(saved.content, /saved.*published panel was updated/i);
+  assert.equal(env.db.prepare('SELECT required_emoji FROM panel_reaction_gate_actions WHERE panel_key = ?')
+    .get('economy_leaderboard').required_emoji, '✅');
+  const gateComponent = env.edits[0].components[0].toJSON().components
+    .flatMap((component) => component.type === 1 ? component.components : []);
+  assert.ok(gateComponent.some((component) => component.custom_id === 'gv:reaction_gate:permanent:economy_leaderboard'));
+});
+
+test('Panel review ratings advance once per member and switch to a disabled success state at five votes', async (t) => {
+  const env = setup(t);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const reviewControl = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':review:'));
+  assert.ok(reviewControl);
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: reviewControl.data.custom_id,
+    showModal: async (payload) => payload,
+  }), { db: env.db });
+  const values = {
+    enabled: 'yes',
+    'button-label': 'Rate this panel',
+    'button-emoji': '👍',
+    'rating-emojis': '⭐|☆',
+    'success-emoji': '🏆',
+  };
+  const save = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    guildId: config.SERVER_ID,
+    fields: { getTextInputValue: (key) => values[key] },
+    deferUpdate: async function deferUpdate() { this.deferred = true; },
+    editReply: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(save.content, /review rating settings saved/i);
+  let latestPayload = env.edits[0];
+  assert.match(JSON.stringify(latestPayload.components.map((component) => component.toJSON())),
+    /Rating: ☆☆☆☆☆/);
+
+  const vote = async (userId) => handlePanelReviewButton({
+    customId: 'gv:panel_review:vote:permanent:economy',
+    guildId: config.SERVER_ID,
+    user: { id: userId },
+    client: env.client,
+    message: {
+      components: latestPayload.components,
+      edit: async (payload) => { latestPayload = payload; return payload; },
+    },
+    deferReply: async function deferReply() { this.deferred = true; },
+    editReply: async (payload) => payload,
+    reply: async (payload) => payload,
+  }, { db: env.db });
+  const firstVote = await vote('reviewer-0');
+  assert.match(firstVote.content, /⭐☆☆☆☆/);
+  const duplicateVote = await vote('reviewer-0');
+  assert.match(duplicateVote.content, /already rated/i);
+  assert.equal(getReviewCount(env.db, config.SERVER_ID, 'permanent', 'economy'), 1);
+  for (let index = 1; index < 5; index += 1) await vote(`reviewer-${index}`);
+
+  assert.equal(getReviewCount(env.db, config.SERVER_ID, 'permanent', 'economy'), 5);
+  assert.match(JSON.stringify(latestPayload.components.map((component) => component.toJSON())), /Rating: 🏆/);
+  const allComponents = (components) => components.flatMap((component) => [
+    component,
+    ...allComponents(component.components ?? []),
+  ]);
+  const ratingButton = allComponents(latestPayload.components)
+    .find((component) => component.data?.custom_id === 'gv:panel_review:vote:permanent:economy');
+  assert.equal(ratingButton.data.disabled, true);
+  assert.equal(ratingButton.data.label, 'Rating Complete');
+  const fullVote = await vote('reviewer-5');
+  assert.match(fullVote.content, /maximum rating/i);
+  assert.equal(getReviewCount(env.db, config.SERVER_ID, 'permanent', 'economy'), 5);
+
+  env.reopen();
+  assert.equal(getReviewCount(env.db, config.SERVER_ID, 'permanent', 'economy'), 5);
+});
+
 test('Panel Editor manages all Quick Start Session defaults and clears replaced values', async (t) => {
   const env = setup(t);
   const open = await handlePanelEditorSelect(managerInteraction(env, {
@@ -289,20 +423,30 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
 
   const actionsButton = updated.components.flatMap((row) => row.components)
     .find((button) => button.data.custom_id.includes(':session_actions:'));
+  const destinationPanelId = 'd'.repeat(32);
+  const now = new Date().toISOString();
+  env.db.prepare(`
+    INSERT INTO custom_panels
+      (panel_id, guild_id, name, title, description, color_hex, footer_text, created_by, created_at, updated_at)
+    VALUES (?, ?, 'Rules Panel', 'Rules', 'Read carefully.', '#4388D1', '', ?, ?, ?)
+  `).run(destinationPanelId, config.SERVER_ID, managerId, now, now);
+  const reactionGateAction = `reaction_gate:https://discord.com/channels/${config.SERVER_ID}/${channelId}/${oldMessageId};✅;${destinationPanelId}`;
   const actionsModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: actionsButton.data.custom_id,
     showModal: async (modal) => modal,
   }), { db: env.db });
   const actionsPreview = await handlePanelEditorModal(managerInteraction(env, {
     customId: actionsModal.data.custom_id,
-    fields: { getTextInputValue: () => 'Private Reply|ℹ️|primary|reply:Session details are available here.\nSupport Ticket|🎫|success|support_ticket' },
+    guildId: config.SERVER_ID,
+    fields: { getTextInputValue: () => `Private Reply|ℹ️|primary|reply:Session details are available here.\nSupport Ticket|🎫|success|support_ticket\nRead Rules||primary|${reactionGateAction}` },
     update: async (payload) => payload,
   }), { db: env.db });
   defaults = operations.getSessionQuickStartDefaults(env.db);
-  assert.equal(defaults.extraButtons.length, 2);
+  assert.equal(defaults.extraButtons.length, 3);
   assert.deepEqual(defaults.extraButtons.map((button) => button.action_value), [
     'reply:Session details are available here.',
     'support_ticket',
+    reactionGateAction,
   ]);
   const sessionButtonIds = operations.makeSessionButtons(1, defaults).flatMap((row) => row.components)
     .map((button) => button.toJSON().custom_id)
@@ -593,7 +737,7 @@ test('panel editor turns available server sticker IDs into panel images and reje
 
 test('panel editor exposes editable arcade and game-result templates while citation facts remain separate', async (t) => {
   const env = setup(t);
-  for (const key of ['economy_games', 'economy_game_result', 'connect_four_challenge', 'connect_four_active', 'connect_four_completed', 'ticket_citation', 'testing_pass_result', 'testing_fail_result']) {
+  for (const key of ['economy_games', 'economy_game_result', 'economy_leaderboard', 'connect_four_challenge', 'connect_four_active', 'connect_four_completed', 'ticket_citation', 'testing_pass_result', 'testing_fail_result']) {
     assert.ok(panelDefinitions[key], `Missing panel editor template: ${key}`);
   }
   const activePreview = await handlePanelEditorSelect(managerInteraction(env, {
@@ -849,7 +993,7 @@ test('Town Jobs editor changes text, image placement, and button layout', async 
   }), { db: env.db });
   assert.match(getPanelEditorConfig(env.db, 'townjobs').headerImageUrl, /placehold\.co/);
   assert.deepEqual(preview.components.flatMap((row) => row.components).map((button) => button.data.custom_id.split(':')[2]), [
-    'text', 'image', 'position', 'save', 'cancel', 'button_position', 'layout', 'channel',
+    'text', 'image', 'position', 'save', 'cancel', 'reaction_gate', 'review', 'button_position', 'layout', 'channel',
   ]);
   const textModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: preview.components[0].components[0].data.custom_id, showModal: async (modal) => modal,

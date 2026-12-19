@@ -213,6 +213,23 @@ test('Town Jobs panel payload keeps image, text, divider and role actions inside
   assert.deepEqual(panel.components.map((component) => component.type), [12, 10, 14, 1]);
 });
 
+test('Town Jobs panel renders the compact rating line and a configurable review button', (t) => {
+  const env = createEnvironment(t);
+  const now = new Date().toISOString();
+  env.db.prepare(`
+    INSERT INTO panel_review_settings
+      (guild_id, panel_key, enabled, button_label, button_emoji, updated_at)
+    VALUES (?, 'townjobs', 1, 'Rate careers', '<a:gvfire:12345678901234567>', ?)
+  `).run(config.SERVER_ID, now);
+  const payload = townJobsPanelPayload(env.db);
+  const panel = payload.components[0].toJSON();
+  assert.match(JSON.stringify(panel), /Rating: ☆☆☆☆☆/);
+  const review = panel.components.flatMap((component) => component.components ?? [])
+    .find((component) => component.custom_id === 'gv:panel_review:vote:permanent:townjobs');
+  assert.ok(review);
+  assert.equal(review.emoji.id, '12345678901234567');
+});
+
 test('management dashboard exposes per-job editing and audited salary controls', async (t) => {
   const env = createEnvironment(t);
   const job = {

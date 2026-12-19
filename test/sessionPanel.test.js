@@ -181,13 +181,27 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   setConfigValue(db, 'role_management', [managerRoleId]);
   setConfigValue(db, 'SESSION_CHANNEL_ID', sessionChannelId);
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL', 'https://example.com/join');
-  setConfigValue(db, 'SESSION_QUICK_START_NAME', 'Cruise Night • {{checkin_count}}');
+  const animatedEmoji = '<a:gvfire:12345678901234567>';
+  setConfigValue(db, 'SESSION_QUICK_START_NAME', `**Cruise Night** ${animatedEmoji} • {{checkin_count}}`);
   setConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION',
-    'Meet at the main dealership. Last: {{last_checkin}}.');
+    'Meet at the **main dealership**. Last: {{last_checkin}}.');
   setConfigValue(db, 'SESSION_QUICK_START_FOOTER', 'Published: {{sent_at}}');
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL', 'Join the convoy');
   setConfigValue(db, 'SESSION_QUICK_START_CHECKIN_LABEL', 'Check in + money');
   setConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT', 50);
+  setConfigValue(db, 'SESSION_QUICK_START_EXTRA_BUTTONS', [{
+    label: 'Read Rules',
+    emoji: animatedEmoji,
+    style: 'secondary',
+    action_type: 'feature',
+    action_value: 'wallet',
+  }, {
+    label: 'Review',
+    emoji: '👍',
+    style: 'success',
+    action_type: 'feature',
+    action_value: 'review',
+  }]);
 
   const memberFor = (id, roleId) => ({
     id,
@@ -244,15 +258,31 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   assert.equal(sent.filter((payload) => payload.components).length, 1);
   const buttons = sessionButtons({ components: publishedMessage.components });
   assert.ok(!buttons.some((button) => button.custom_id === 'gv:session_join:1'));
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /## Cruise Night • 0/);
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /Last: Not yet\./);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /## \*\*Cruise Night\*\* <a:gvfire:12345678901234567> • 0/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Meet at the \*\*main dealership\*\*\. Last: Not yet\./);
   assert.match(sessionPanelText({ components: publishedMessage.components }), /Published: <t:\d+:f>/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Rating: ☆☆☆☆☆/);
   assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /Check-ins:|Last check-in:/);
   assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /SESSION LIVE|Host|Started|Session\s+#/);
   assert.equal(buttons[0].style, 5);
   assert.equal(buttons[0].url, 'https://example.com/join');
   assert.equal(buttons[1].custom_id, 'gv:session_checkin_reward:1');
   assert.equal(buttons[1].label, 'Check in + money');
+  assert.equal(buttons[2].label, 'Read Rules');
+  assert.equal(buttons[2].emoji.id, '12345678901234567');
+  assert.equal(buttons[3].label, 'Review');
+
+  let reviewReply;
+  await handleButton({
+    customId: buttons[3].custom_id,
+    user: { id: 'session-reviewer', username: 'Reviewer' },
+    channelId: sessionChannelId,
+    message: publishedMessage,
+    deferReply: async function deferReply() { this.deferred = true; },
+    editReply: async (payload) => { reviewReply = payload; return payload; },
+  }, { db, client });
+  assert.match(reviewReply.content, /⭐☆☆☆☆/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Rating: ⭐☆☆☆☆/);
   assert.equal(buttons[1].emoji.name, '💵');
   assert.equal(buttons[1].style, 3);
   assert.equal(db.prepare('SELECT reward_amount FROM sessions WHERE id = 1').get().reward_amount, 50);
@@ -268,7 +298,8 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   }, { db, client });
   assert.match(firstClaim.content, /You are checked in!/);
   assert.match(firstClaim.content, /received \*\*\$50 Dollars\*\*/);
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /## Cruise Night • 1/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }),
+    /## \*\*Cruise Night\*\* <a:gvfire:12345678901234567> • 1/);
   assert.match(sessionPanelText({ components: publishedMessage.components }), /Last: [A-Z][a-z]{2} \d{1,2}, \d{4},/);
   assert.match(sessionPanelText({ components: publishedMessage.components }), /Published: <t:\d+:f>/);
   assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /Check-ins:|Last check-in:/);

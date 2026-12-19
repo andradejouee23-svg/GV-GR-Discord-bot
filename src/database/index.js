@@ -761,6 +761,51 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       PRIMARY KEY (panel_id, action_id)
     );
 
+    CREATE TABLE IF NOT EXISTS reaction_gate_attempts (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      emoji_key TEXT NOT NULL,
+      last_attempt_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, user_id, message_id, emoji_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS panel_reaction_gate_actions (
+      guild_id TEXT NOT NULL,
+      panel_key TEXT NOT NULL,
+      message_link TEXT NOT NULL,
+      required_emoji TEXT NOT NULL,
+      destination_panel_id TEXT NOT NULL,
+      button_label TEXT NOT NULL,
+      button_emoji TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, panel_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS panel_review_settings (
+      guild_id TEXT NOT NULL,
+      panel_key TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+      button_label TEXT NOT NULL DEFAULT 'Rate this panel',
+      button_emoji TEXT NOT NULL DEFAULT '👍',
+      filled_emoji TEXT NOT NULL DEFAULT '⭐',
+      empty_emoji TEXT NOT NULL DEFAULT '☆',
+      success_emoji TEXT NOT NULL DEFAULT '🏆',
+      updated_by TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, panel_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS panel_review_votes (
+      guild_id TEXT NOT NULL,
+      target_type TEXT NOT NULL CHECK(target_type IN ('permanent', 'custom', 'session', 'giveaway')),
+      target_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, target_type, target_id, user_id)
+    );
+
     CREATE TABLE IF NOT EXISTS custom_panel_dropdowns (
       panel_id TEXT PRIMARY KEY REFERENCES custom_panels(panel_id) ON DELETE CASCADE,
       placeholder TEXT NOT NULL,
@@ -964,6 +1009,22 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS testing_result_publications (
+      source_type TEXT NOT NULL CHECK(source_type IN ('universal_form', 'testing_panel')),
+      submission_id TEXT NOT NULL,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('publishing', 'published', 'failed')),
+      attempt_count INTEGER NOT NULL DEFAULT 1,
+      last_attempt_at TEXT NOT NULL,
+      published_at TEXT,
+      channel_id TEXT,
+      message_id TEXT,
+      PRIMARY KEY (source_type, submission_id)
+    );
+    CREATE INDEX IF NOT EXISTS testing_result_publications_user_attempt
+      ON testing_result_publications(guild_id, user_id, last_attempt_at);
 
     CREATE TABLE IF NOT EXISTS driver_certifications (
       guild_id TEXT NOT NULL,

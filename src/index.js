@@ -38,10 +38,12 @@ const {
   handleTestingPanelLinkedButton,
   handleTestingPanelModal,
   handleTestingPanelSelect,
+  handleTestingResultPublishButton,
   openTestingPanelById,
 } = require('./commands/testingPanels');
 const { handleEmergencyCommand } = require('./commands/emergencyRecovery');
 const { handlePanelEditorButton, handlePanelEditorChannelSelect, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
+const { handlePanelReviewButton } = require('./commands/panelReviews');
 const {
   handleCustomPanelButton,
   handleCustomPanelChannelSelect,
@@ -247,6 +249,12 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
+        if (interaction.customId.startsWith('gv:panel_review:vote:')) {
+          return handlePanelReviewButton(interaction, context);
+        }
+        if (interaction.customId.startsWith('gv:testing_result:publish:')) {
+          return handleTestingResultPublishButton(interaction, context);
+        }
         if (interaction.customId.startsWith('mgmt:uf:')) {
           const result = await handleUniversalFormsButtonAction(interaction, context);
           if (result !== null) return result;
@@ -277,7 +285,9 @@ if (requireSetup()) {
         }
         const linkedFormResult = await handleLinkedFormButton(interaction, context);
         if (linkedFormResult !== null) return linkedFormResult;
-        if (interaction.customId.startsWith('gv:custom_panel:') || interaction.customId.startsWith('gv:support_ticket:')) {
+        if (interaction.customId.startsWith('gv:custom_panel:')
+          || interaction.customId.startsWith('gv:support_ticket:')
+          || interaction.customId.startsWith('gv:reaction_gate:permanent:')) {
           return handleCustomPanelButton(interaction, context);
         }
         if (interaction.customId.startsWith('gv:formreview:')) return handleFormReviewButton(interaction, context);

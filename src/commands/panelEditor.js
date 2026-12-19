@@ -19,12 +19,21 @@ const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, makeEmbed, setConfigValue, validId } = require('../utils/discord');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
+const {
+  appendReviewButton,
+  appendReviewFooter,
+  getPanelReviewSettings,
+  reviewLine,
+  reviewTemplateVariables,
+  validateReviewEmoji,
+} = require('./panelReviews');
 
 const draftLifetimeMs = 30 * 60_000;
 const panelDefinitions = {
   staff: { label: 'Staff Duty Panel', title: '🕐 GV GR STAFF DUTY', description: 'Clock in, clock out, or check who is currently on duty.', color: '#8B63C7', buttonPosition: 'inside' },
   economy: { label: 'Economy Panel', title: '💰 GV GR | ECONOMY', description: 'Manage your virtual roleplay money from one place.', color: '#1F7AE0', buttonDividerEnabled: true },
   economy_daily: { label: 'Daily Economy Panel', title: '💰 GV GR | DAILY ECONOMY', description: 'Wallet, games, and shop.', color: '#1F7AE0', buttonDividerEnabled: true },
+  economy_leaderboard: { label: 'Public Economy Leaderboard', title: '🏆 GV GR • ECONOMY LEADERBOARD', description: 'Top players ranked by total wallet and bank wealth.', color: '#F1C40F', buttonDividerEnabled: true, buttonPosition: 'inside' },
   economy_games: { label: 'Games Arcade', title: '🎮 GV GR Games Arcade', description: 'Choose a game below. Wagers are limited to {{max_bet}}. Completed results are private unless you choose to share them.', color: '#1F7AE0' },
   economy_game_result: { label: 'Economy Game Results', title: '🎮 {{game_name}} Result', description: '<@{{player_id}}> {{result}}\n\n**Wager:** {{wager}}\n**Payout:** {{payout}}', color: '#1F7AE0' },
   session_quick_start: { label: 'Quick Start Session Defaults', title: '🎙️ Quick Start Session', description: 'Edit the defaults used by Quick Start and the Session Started announcement template.', color: '#4388D1', buttonPosition: 'inside', buttonDividerEnabled: true },
@@ -64,11 +73,28 @@ const panelDefinitions = {
   welcome: { label: 'Welcome Messages', title: 'WELCOME TO GV GR!', description: 'Welcome to Greenville RP. We are glad you are here.', color: '#36A765', buttonDividerEnabled: true },
   testing_pass_result: { label: 'Testing Pass Result', title: '🎉 {{test_name}} • PASSED', description: 'Congratulations, {{player}}! You passed.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)', color: '#36A765', buttonPosition: 'inside', buttonDividerEnabled: true },
   testing_fail_result: { label: 'Testing Fail Result', title: '📝 {{test_name}} • NOT PASSED', description: '{{player}}, you did not pass this attempt.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)\n\nReview the material and try again when you are ready.', color: '#E04B4B', buttonPosition: 'inside', buttonDividerEnabled: true },
+  reaction_gate_denied: { label: 'Reaction Gate Not Reacted', title: '🔒 Reaction Required', description: '{{member}}, please react with {{required_reaction}} to [the required message]({{reaction_message_url}}) before viewing **{{destination_panel}}**. After reacting, press the panel button again.', color: '#E6B83F', buttonPosition: 'inside', buttonDividerEnabled: true },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
 };
+const reactionGatePanelKeys = new Set([
+  'staff',
+  'economy',
+  'economy_daily',
+  'economy_leaderboard',
+  'giveaway',
+  'police_dashboard',
+  'shop',
+  'townjobs',
+  'vehicle',
+  'atsv',
+  'driver_license',
+  'forms',
+]);
+const reviewablePanelKeys = new Set(reactionGatePanelKeys);
 const panelTemplateVariableGuide = {
   economy: ['{{currency}} — economy currency name'],
   economy_daily: ['{{currency}} — economy currency name'],
+  economy_leaderboard: ['{{currency}} — economy currency name'],
   shop: ['{{currency}} — economy currency name'],
   economy_games: ['{{max_bet}} — maximum arcade wager', '{{currency}} — economy currency name'],
   economy_game_result: ['{{game_name}} — game name', '{{player_id}} — player mention ID', '{{result}} — outcome text', '{{wager}} — wager amount', '{{payout}} — payout amount'],
@@ -91,6 +117,7 @@ const panelTemplateVariableGuide = {
   ticket_citation: ['{{ticket_id}} — citation number', '{{member}} — driver mention', '{{officer}} — issuing officer mention', '{{fine}} — fine amount', '{{reason}} — citation reason', '{{deadline}} — payment deadline', '{{status}} — citation status'],
   testing_pass_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — passed'],
   testing_fail_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — failed'],
+  reaction_gate_denied: ['{{member}} — member mention', '{{required_reaction}} — exact required reaction', '{{reaction_message_url}} — clickable link to the required message', '{{destination_panel}} — destination custom panel name'],
 };
 const commonPanelVariables = [
   '{{member}} — member mention',
@@ -100,6 +127,8 @@ const commonPanelVariables = [
   '{{server_name}} — server name',
   '{{server_id}} — server ID',
   '{{current_time}} — current time',
+  '{{review_rating}} — five-step review meter, ending with the configured success emoji',
+  '{{review_count}} — number of unique thumbs-up ratings received',
 ];
 
 function parseHex(value) {
@@ -136,7 +165,10 @@ function panelVariables(variables = {}) {
 
 function renderPanelEmbed(db, panelKey, variables = {}) {
   const data = getPanelEditorConfig(db, panelKey);
-  const resolvedVariables = panelVariables(variables);
+  const resolvedVariables = panelVariables({
+    ...reviewTemplateVariables(db, config.SERVER_ID, panelKey, 'permanent', panelKey),
+    ...variables,
+  });
   const embed = makeEmbed(
     parseHex(data.colorHex) ?? config.EMBED_COLORS.info,
     interpolatePanelText(data.title, resolvedVariables),
@@ -185,10 +217,54 @@ function getPanelEditorConfig(db, panelKey) {
   };
 }
 
+function getPanelReactionGateButton(db, panelKey) {
+  if (!reactionGatePanelKeys.has(panelKey)) return null;
+  const gate = db.prepare(`
+    SELECT * FROM panel_reaction_gate_actions
+    WHERE guild_id = ? AND panel_key = ?
+  `).get(config.SERVER_ID, panelKey);
+  if (!gate) return null;
+  const action = `reaction_gate:${gate.message_link};${gate.required_emoji};${gate.destination_panel_id}`;
+  if (!require('./customPanels').parseReactionGateAction(db, gate.guild_id, action)) return null;
+  const button = new ButtonBuilder()
+    .setCustomId(`gv:reaction_gate:permanent:${panelKey}`)
+    .setLabel(gate.button_label)
+    .setStyle(ButtonStyle.Primary);
+  if (gate.button_emoji) button.setEmoji(gate.button_emoji);
+  return button;
+}
+
+function appendPanelReactionGateButton(db, panelKey, components = []) {
+  const button = getPanelReactionGateButton(db, panelKey);
+  if (!button) return components;
+  const customId = button.data.custom_id;
+  if (components.some((row) => row.components?.some((component) => component.data?.custom_id === customId))) {
+    return components;
+  }
+  const availableRow = components.findLast((row) => row.components?.length < 5);
+  if (availableRow) {
+    availableRow.addComponents(button);
+    return components;
+  }
+  if (components.length >= 5) throw new Error(`The ${panelKey} panel has no room for a reaction-gate button.`);
+  components.push(new ActionRowBuilder().addComponents(button));
+  return components;
+}
+
 function applyPanelCustomization(db, panelKey, embed, components = [], variables = {}) {
   const row = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
-  if (!row) return { embed, components };
-  variables = panelVariables(variables);
+  if (!row) {
+    const customizedEmbed = appendPermanentReviewMeter(db, panelKey, embed);
+    return {
+      embed: customizedEmbed,
+      components: appendReviewButton(db, config.SERVER_ID, panelKey, 'permanent', panelKey,
+        appendPanelReactionGateButton(db, panelKey, components)),
+    };
+  }
+  variables = panelVariables({
+    ...reviewTemplateVariables(db, config.SERVER_ID, panelKey, 'permanent', panelKey),
+    ...variables,
+  });
   const color = parseHex(row.color_hex);
   if (row.title) embed.setTitle(interpolatePanelText(row.title, variables));
   if (row.description != null) embed.setDescription(interpolatePanelText(row.description, variables) || ' ');
@@ -230,7 +306,19 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
       if (override.emoji) component.setEmoji(interpolatePanelText(override.emoji, variables));
     }
   }
-  return { embed, components };
+  const customizedEmbed = appendPermanentReviewMeter(db, panelKey, embed);
+  return {
+    embed: customizedEmbed,
+    components: appendReviewButton(db, config.SERVER_ID, panelKey, 'permanent', panelKey,
+      appendPanelReactionGateButton(db, panelKey, components)),
+  };
+}
+
+function appendPermanentReviewMeter(db, panelKey, embed) {
+  const settings = getPanelReviewSettings(db, config.SERVER_ID, panelKey);
+  return settings.enabled
+    ? appendReviewFooter(embed, reviewLine(db, config.SERVER_ID, panelKey, 'permanent', panelKey))
+    : embed;
 }
 
 function createDraft(db, actorId, panelKey, now = new Date()) {
@@ -271,7 +359,7 @@ function panelMenu() {
     .addOptions(Object.entries(panelDefinitions).map(([value, panel]) => ({ label: panel.label, value, description: panel.title.slice(0, 100) }))))];
 }
 
-function editorButtons(draft) {
+function baseEditorButtons(draft) {
   if (draft.panel_key === 'ticket_citation') {
     return [
       new ActionRowBuilder().addComponents(
@@ -340,6 +428,84 @@ function panelLayoutMenu(draft) {
       { label: 'Show divider before buttons', value: 'button_divider_on' },
       { label: 'Hide divider before buttons', value: 'button_divider_off' },
     ]));
+}
+
+function editorButtons(draft) {
+  const controls = baseEditorButtons(draft);
+  const extraButtons = [];
+  if (reactionGatePanelKeys.has(draft.panel_key)) {
+    extraButtons.push(new ButtonBuilder()
+      .setCustomId(`gv:panel_editor:reaction_gate:${draft.draft_id}`)
+      .setLabel('Edit Reaction Gate')
+      .setEmoji('🔒')
+      .setStyle(ButtonStyle.Secondary));
+  }
+  if (reviewablePanelKeys.has(draft.panel_key)) {
+    extraButtons.push(new ButtonBuilder()
+      .setCustomId(`gv:panel_editor:review:${draft.draft_id}`)
+      .setLabel('Review Rating')
+      .setEmoji('⭐')
+      .setStyle(ButtonStyle.Secondary));
+  }
+  for (const button of extraButtons) {
+    const row = controls.findLast((component) => component.components?.length < 5);
+    if (row) row.addComponents(button);
+    else controls.push(new ActionRowBuilder().addComponents(button));
+  }
+  return controls;
+}
+
+function panelReviewModal(db, draft) {
+  const settings = getPanelReviewSettings(db, config.SERVER_ID, draft.panel_key);
+  const fields = [
+    ['enabled', 'Enable review button (yes/no)', 3, settings.enabled ? 'yes' : 'no'],
+    ['button-label', 'Review button label', 80, settings.buttonLabel],
+    ['button-emoji', 'Review button emoji', 100, settings.buttonEmoji],
+    ['rating-emojis', 'Filled and empty symbols, separated by |', 201, `${settings.filledEmoji}|${settings.emptyEmoji}`],
+    ['success-emoji', 'Completed rating emoji', 100, settings.successEmoji],
+  ];
+  return new ModalBuilder()
+    .setCustomId(`gv:panel_editor:modal:review:${draft.draft_id}`)
+    .setTitle('Panel Review Rating')
+    .addComponents(fields.map(([id, label, maxLength, value]) => new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId(id)
+        .setLabel(label)
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(maxLength)
+        .setValue(String(value)),
+    )));
+}
+
+function reactionGateModal(db, draft) {
+  const existing = db.prepare(`
+    SELECT * FROM panel_reaction_gate_actions
+    WHERE guild_id = ? AND panel_key = ?
+  `).get(config.SERVER_ID, draft.panel_key);
+  const fields = [
+    ['message-link', 'Same-server Discord message link', 512, existing?.message_link ?? ''],
+    ['reaction', 'Exact required emoji', 100, existing?.required_emoji ?? ''],
+    ['panel-id', 'Destination Custom Panel ID', 32, existing?.destination_panel_id ?? ''],
+    ['button-label', 'Gate button label', 80, existing?.button_label ?? 'View Panel'],
+    ['button-emoji', 'Gate button emoji (optional)', 100, existing?.button_emoji ?? '🔒'],
+  ];
+  return new ModalBuilder()
+    .setCustomId(`gv:panel_editor:modal:reaction_gate:${draft.draft_id}`)
+    .setTitle('Reaction Gate Button')
+    .addComponents(fields.map(([id, label, maxLength, value]) => {
+      const input = new TextInputBuilder()
+        .setCustomId(id)
+        .setLabel(label)
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(maxLength)
+        .setPlaceholder(id === 'message-link'
+          ? 'https://discord.com/channels/server/channel/message'
+          : id === 'reaction' ? '✅ or <:rules:12345678901234567>' : '');
+      if (value) input.setValue(String(value));
+      return new ActionRowBuilder().addComponents(input);
+    }));
 }
 
 function editorPreview(draft) {
@@ -631,8 +797,10 @@ function panelTarget(db, key) {
   const targets = {
     police_dashboard: ['POLICE_DASHBOARD_PANEL_CHANNEL_ID', 'POLICE_DASHBOARD_PANEL_MESSAGE_ID'],
     staff: ['STAFF_ACTIVITY_CHANNEL_ID', 'panel_message'],
+    forms: ['FORMS_PANEL_CHANNEL_ID', 'FORMS_PANEL_MESSAGE_ID'],
     economy: ['ECONOMY_PANEL_MESSAGE_CHANNEL_ID', 'ECONOMY_PANEL_MESSAGE_ID'],
     economy_daily: ['ECONOMY_DAILY_PANEL_MESSAGE_CHANNEL_ID', 'ECONOMY_DAILY_PANEL_MESSAGE_ID'],
+    economy_leaderboard: ['ECONOMY_LEADERBOARD_PANEL_CHANNEL_ID', 'ECONOMY_LEADERBOARD_PANEL_MESSAGE_ID'],
     townjobs: ['TOWN_JOBS_PANEL_CHANNEL_ID', 'TOWN_JOBS_PANEL_MESSAGE_ID'],
     vehicle: ['VEHICLE_REGISTRATION_CHANNEL_ID', 'vehicle_panel_message_id'],
     atsv: ['ATSV_PANEL_CHANNEL_ID', 'ATSV_PANEL_MESSAGE_ID', 'ATSV_PANEL_MESSAGE_CHANNEL_ID'],
@@ -678,6 +846,7 @@ async function renderPanelPayload(db, key, client) {
   const settings = getPanelEditorConfig(db, key);
   if (key === 'townjobs') return require('./townJobs').townJobsPanelPayload(db);
   if (key === 'police_dashboard') return require('./tickets').policeDashboardPayload(db);
+  if (key === 'economy_leaderboard') return require('./economy').economyPublicLeaderboardPayload(db);
   let embed;
   let components;
   if (key === 'staff') {
@@ -858,7 +1027,7 @@ function sessionActionsModal(draft) {
     if (button.action_type === 'form') return `form:${value}`;
     if (button.action_type === 'panel' && value.startsWith('url:')) return `link:${value.slice(4)}`;
     if (button.action_type === 'panel'
-      && !/^(reply-panel:|reward:|dm:|reply:|role:|channel:|checkin$|support_ticket$)/.test(value)) {
+      && !/^(reply-panel:|reaction_gate:|reward:|dm:|reply:|role:|channel:|checkin$|support_ticket$)/.test(value)) {
       return `panel:${value}`;
     }
     return value;
@@ -874,7 +1043,7 @@ function sessionActionsModal(draft) {
     .setMaxLength(4000)
     .setPlaceholder(actions.length > 4000
       ? 'Saved action list too long. Blank removes it; add a shorter list.'
-      : 'Example: Wallet|💰|secondary|wallet. Blank removes all custom actions.');
+      : 'Wallet|💰|secondary|wallet. Gate: Read Rules||primary|reaction_gate:<link>;<emoji>;<panel-id>');
   if (actions && actions.length <= 4000) input.setValue(actions);
   return new ModalBuilder()
     .setCustomId(`gv:panel_editor:modal:session_actions:${draft.draft_id}`)
@@ -883,7 +1052,7 @@ function sessionActionsModal(draft) {
 }
 
 async function handlePanelEditorButton(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions|reaction_gate|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
@@ -896,6 +1065,18 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (match[1] === 'session_reward') return interaction.showModal(sessionJoinModal(draft));
   if (match[1] === 'session_link') return interaction.showModal(sessionLinkModal(draft));
   if (match[1] === 'session_actions') return interaction.showModal(sessionActionsModal(draft));
+  if (match[1] === 'review') {
+    if (!reviewablePanelKeys.has(draft.panel_key)) {
+      return interaction.reply({ content: 'This panel does not support review ratings.', ephemeral: true });
+    }
+    return interaction.showModal(panelReviewModal(ctx.db, draft));
+  }
+  if (match[1] === 'reaction_gate') {
+    if (!reactionGatePanelKeys.has(draft.panel_key)) {
+      return interaction.reply({ content: 'This panel does not support a reaction-gate button.', ephemeral: true });
+    }
+    return interaction.showModal(reactionGateModal(ctx.db, draft));
+  }
   if (match[1] === 'color') return interaction.showModal(colorModal(draft));
   if (match[1] === 'image') return interaction.showModal(imageModal(draft));
   if (match[1] === 'position') {
@@ -984,7 +1165,7 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_reward|session_link|session_actions):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_reward|session_link|session_actions|reaction_gate|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
@@ -1070,6 +1251,112 @@ async function handlePanelEditorModal(interaction, ctx) {
     }
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
     return interaction.update(editorPreview(draft));
+  }
+  if (match[1] === 'review') {
+    if (!reviewablePanelKeys.has(draft.panel_key)) {
+      return interaction.reply({ content: 'This panel does not support review ratings.', ephemeral: true });
+    }
+    const enabledInput = interaction.fields.getTextInputValue('enabled').trim().toLowerCase();
+    const buttonLabel = interaction.fields.getTextInputValue('button-label').trim();
+    const buttonEmoji = interaction.fields.getTextInputValue('button-emoji').trim();
+    const ratingEmojis = interaction.fields.getTextInputValue('rating-emojis').split('|').map((emoji) => emoji.trim());
+    const successEmoji = interaction.fields.getTextInputValue('success-emoji').trim();
+    if (!['yes', 'no'].includes(enabledInput) || !buttonLabel || buttonLabel.length > 80
+      || ratingEmojis.length !== 2 || !validateReviewEmoji(buttonEmoji)
+      || !validateReviewEmoji(ratingEmojis[0]) || !validateReviewEmoji(ratingEmojis[1])
+      || !validateReviewEmoji(successEmoji)) {
+      return interaction.reply({
+        content: 'Enter yes or no, a 1–80 character label, and valid Unicode/custom emojis. The rating symbols must be two emojis separated by |.',
+        ephemeral: true,
+      });
+    }
+    const now = new Date().toISOString();
+    ctx.db.prepare(`
+      INSERT INTO panel_review_settings
+        (guild_id, panel_key, enabled, button_label, button_emoji, filled_emoji,
+         empty_emoji, success_emoji, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(guild_id, panel_key) DO UPDATE SET
+        enabled = excluded.enabled,
+        button_label = excluded.button_label,
+        button_emoji = excluded.button_emoji,
+        filled_emoji = excluded.filled_emoji,
+        empty_emoji = excluded.empty_emoji,
+        success_emoji = excluded.success_emoji,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at
+    `).run(interaction.guildId, draft.panel_key, Number(enabledInput === 'yes'), buttonLabel,
+      buttonEmoji, ratingEmojis[0], ratingEmojis[1], successEmoji, interaction.user.id, now);
+    if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
+    let refreshed = { refreshed: false };
+    try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, draft.data); }
+    catch (error) { console.error(`Could not refresh ${draft.panel_key} review rating settings:`, error); }
+    return interaction.editReply({
+      content: `${draft.panel_key} review rating settings saved.${refreshed.refreshed
+        ? ' The published panel was updated.'
+        : ' The change will appear the next time this panel is published.'}`,
+      embeds: [],
+      components: [],
+    });
+  }
+  if (match[1] === 'reaction_gate') {
+    if (!reactionGatePanelKeys.has(draft.panel_key)) {
+      return interaction.reply({ content: 'This panel does not support a reaction-gate button.', ephemeral: true });
+    }
+    const messageLink = interaction.fields.getTextInputValue('message-link').trim();
+    const requiredEmoji = interaction.fields.getTextInputValue('reaction').trim();
+    const destinationPanelId = interaction.fields.getTextInputValue('panel-id').trim();
+    const buttonLabel = interaction.fields.getTextInputValue('button-label').trim();
+    const buttonEmoji = interaction.fields.getTextInputValue('button-emoji').trim();
+    if (!messageLink && !requiredEmoji && !destinationPanelId) {
+      ctx.db.prepare('DELETE FROM panel_reaction_gate_actions WHERE guild_id = ? AND panel_key = ?')
+        .run(interaction.guildId, draft.panel_key);
+    } else {
+      const action = `reaction_gate:${messageLink};${requiredEmoji};${destinationPanelId}`;
+      if (messageLink.length > 512 || !buttonLabel || buttonLabel.length > 80 || buttonEmoji.length > 100
+        || !require('./customPanels').parseReactionGateAction(ctx.db, interaction.guildId, action)) {
+        return interaction.reply({
+          content: 'Enter a same-server Discord message link, exact valid emoji, active Custom Panel ID, and a button label up to 80 characters. Leave the message link, reaction, and panel ID blank to remove the gate.',
+          ephemeral: true,
+        });
+      }
+      try {
+        const testButton = new ButtonBuilder().setCustomId('gv:reaction_gate:validate')
+          .setLabel(buttonLabel).setStyle(ButtonStyle.Primary);
+        if (buttonEmoji) testButton.setEmoji(buttonEmoji);
+        testButton.toJSON();
+      } catch {
+        return interaction.reply({ content: 'Enter a valid button label and Unicode or custom Discord emoji.', ephemeral: true });
+      }
+      const now = new Date().toISOString();
+      ctx.db.prepare(`
+        INSERT INTO panel_reaction_gate_actions
+          (guild_id, panel_key, message_link, required_emoji, destination_panel_id,
+           button_label, button_emoji, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(guild_id, panel_key) DO UPDATE SET
+          message_link = excluded.message_link,
+          required_emoji = excluded.required_emoji,
+          destination_panel_id = excluded.destination_panel_id,
+          button_label = excluded.button_label,
+          button_emoji = excluded.button_emoji,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at
+      `).run(interaction.guildId, draft.panel_key, messageLink, requiredEmoji, destinationPanelId,
+        buttonLabel, buttonEmoji, interaction.user.id, now);
+    }
+    if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
+    let refreshed = { refreshed: false, reason: 'no-existing-panel' };
+    try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, draft.data); }
+    catch (error) { console.error(`Could not refresh ${draft.panel_key} reaction-gate action:`, error.message); }
+    const note = refreshed.refreshed
+      ? ' The published panel was updated.'
+      : ' The change is saved and will appear the next time this panel is published.';
+    return interaction.editReply({
+      content: `${draft.panel_key} reaction-gate action saved.${note}`,
+      embeds: [],
+      components: [],
+    });
   }
   if (match[1] === 'text') {
     const title = interaction.fields.getTextInputValue('title').trim();
@@ -1167,6 +1454,7 @@ async function handlePanelEditorModal(interaction, ctx) {
 
 module.exports = {
   applyPanelCustomization,
+  appendPanelReactionGateButton,
   applyPanelButtonPosition,
   getPanelEditorConfig,
   ensurePanelHeader,

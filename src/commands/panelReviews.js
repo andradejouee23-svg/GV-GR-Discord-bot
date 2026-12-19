@@ -1,0 +1,267 @@
+const {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+} = require('discord.js');
+const config = require('../../config');
+
+const reviewLimit = 5;
+const defaultReviewSettings = {
+  enabled: false,
+  buttonLabel: 'Rate this panel',
+  buttonEmoji: '👍',
+  filledEmoji: '⭐',
+  emptyEmoji: '☆',
+  successEmoji: '🏆',
+};
+
+function getPanelReviewSettings(db, guildId, panelKey) {
+  const row = db.prepare(`
+    SELECT * FROM panel_review_settings
+    WHERE guild_id = ? AND panel_key = ?
+  `).get(guildId, panelKey);
+  return {
+    enabled: Boolean(row?.enabled),
+    buttonLabel: row?.button_label ?? defaultReviewSettings.buttonLabel,
+    buttonEmoji: row?.button_emoji ?? defaultReviewSettings.buttonEmoji,
+    filledEmoji: row?.filled_emoji ?? defaultReviewSettings.filledEmoji,
+    emptyEmoji: row?.empty_emoji ?? defaultReviewSettings.emptyEmoji,
+    successEmoji: row?.success_emoji ?? defaultReviewSettings.successEmoji,
+  };
+}
+
+function getReviewCount(db, guildId, targetType, targetId) {
+  return db.prepare(`
+    SELECT COUNT(*) AS count FROM panel_review_votes
+    WHERE guild_id = ? AND target_type = ? AND target_id = ?
+  `).get(guildId, targetType, String(targetId)).count;
+}
+
+function reviewMeter(settings, count) {
+  if (count >= reviewLimit) return settings.successEmoji;
+  return `${settings.filledEmoji.repeat(count)}${settings.emptyEmoji.repeat(reviewLimit - count)}`;
+}
+
+function reviewLine(db, guildId, panelKey, targetType, targetId) {
+  const settings = getPanelReviewSettings(db, guildId, panelKey);
+  const count = getReviewCount(db, guildId, targetType, targetId);
+  return `Rating: ${reviewMeter(settings, count)} (${Math.min(count, reviewLimit)}/${reviewLimit})`;
+}
+
+function reviewTemplateVariables(db, guildId, panelKey, targetType, targetId) {
+  const settings = getPanelReviewSettings(db, guildId, panelKey);
+  const count = getReviewCount(db, guildId, targetType, targetId);
+  return {
+    review_count: String(count),
+    review_rating: reviewMeter(settings, count),
+  };
+}
+
+function appendReviewFooter(embed, line) {
+  const previous = embed.data.footer?.text ?? '';
+  embed.setFooter({ text: [previous, line].filter(Boolean).join(' • ').slice(0, 2048) });
+  return embed;
+}
+
+function reviewButton(db, guildId, panelKey, targetType, targetId, disabled = false) {
+  const settings = getPanelReviewSettings(db, guildId, panelKey);
+  const count = getReviewCount(db, guildId, targetType, targetId);
+  const complete = count >= reviewLimit;
+  const button = new ButtonBuilder()
+    .setCustomId(`gv:panel_review:vote:${targetType}:${targetId}`)
+    .setLabel(complete ? 'Rating Complete' : settings.buttonLabel)
+    .setStyle(complete ? ButtonStyle.Success : ButtonStyle.Secondary)
+    .setDisabled(disabled || complete);
+  const emoji = complete ? settings.successEmoji : settings.buttonEmoji;
+  if (emoji) button.setEmoji(emoji);
+  return button;
+}
+
+function appendReviewButton(db, guildId, panelKey, targetType, targetId, components = [], disabled = false) {
+  const settings = getPanelReviewSettings(db, guildId, panelKey);
+  if (!settings.enabled) return components;
+  const button = reviewButton(db, guildId, panelKey, targetType, targetId, disabled);
+  const customId = button.data.custom_id;
+  if (components.some((row) => row.components?.some((component) => component.data?.custom_id === customId))) {
+    return components;
+  }
+  const row = components.findLast((component) => component.components?.length < 5);
+  if (row) row.addComponents(button);
+  else if (components.length < 5) components.push(new ActionRowBuilder().addComponents(button));
+  else throw new Error(`The ${panelKey} panel has no room for its review button.`);
+  return components;
+}
+
+function validateReviewEmoji(value) {
+  if (typeof value !== 'string' || !value || value.length > 100) return false;
+  try {
+    new ButtonBuilder()
+      .setCustomId('gv:panel_review:validate')
+      .setLabel('Rate')
+      .setStyle(ButtonStyle.Secondary)
+      .setEmoji(value)
+      .toJSON();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function refreshRatedPanel(interaction, ctx, targetType, targetId) {
+  const guildId = interaction.guildId ?? config.SERVER_ID;
+  if (targetType === 'custom') {
+    const panel = ctx.db.prepare(`
+      SELECT * FROM custom_panels
+      WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL
+    `).get(targetId, guildId);
+    if (!panel) throw new Error('The Custom Panel is no longer available.');
+    return interaction.message.edit(require('./customPanels').panelPreviewPayload(ctx.db, panel));
+  }
+  if (targetType === 'session') {
+    const session = ctx.db.prepare(`
+      SELECT id, name, channel_id, message_id, started_at, panel_config_json,
+        checkin_count, last_checkin_at
+      FROM sessions WHERE id = ? AND status = 'active'
+    `).get(Number(targetId));
+    if (!session?.panel_config_json) throw new Error('The Quick Start session has ended or has no saved panel.');
+    const operations = require('./operations');
+    const payload = operations.quickStartSessionPayload(
+      ctx.db,
+      session.id,
+      JSON.parse(session.panel_config_json),
+      session.checkin_count ?? 0,
+      session.last_checkin_at,
+      session.started_at,
+    );
+    return interaction.message.edit(payload);
+  }
+  if (targetType === 'giveaway') {
+    const giveaway = ctx.db.prepare('SELECT * FROM giveaways WHERE giveaway_id = ? AND guild_id = ?')
+      .get(targetId, guildId);
+    if (!giveaway) throw new Error('The giveaway is no longer available.');
+    const giveaways = require('./giveaways');
+    const payload = giveaway.status === 'ended'
+      ? giveaways.giveawayEndedPayload(ctx.db, giveaway, JSON.parse(giveaway.winners_json ?? '[]'))
+      : giveaways.giveawayPayload(ctx.db, giveaway);
+    return interaction.message.edit(payload);
+  }
+  const panelEditor = require('./panelEditor');
+  let payload;
+  if (targetId === 'economy_leaderboard') {
+    const pageButton = interaction.message.components
+      .flatMap((component) => component.components ?? [])
+      .find((component) => component.label?.startsWith('Page ')
+        && /^gv:economy:public_leaderboard:page:\d+$/.test(component.customId ?? ''));
+    payload = require('./economy').economyPublicLeaderboardPayload(ctx.db,
+      Math.max(0, Number(pageButton?.label?.match(/^Page (\d+)\//)?.[1] ?? 1) - 1));
+  } else if (targetId === 'shop') {
+    const pageButton = interaction.message.components
+      .flatMap((component) => component.components ?? [])
+      .find((component) => component.label?.startsWith('Page ')
+        && /^gv:economy:shop:page:\d+$/.test(component.customId ?? ''));
+    payload = require('./economy').shopPagePayload(ctx.db,
+      Math.max(0, Number(pageButton?.label?.match(/^Page (\d+)\//)?.[1] ?? 1) - 1));
+  } else {
+    payload = await panelEditor.renderPanelPayload(ctx.db, targetId, interaction.client);
+  }
+  if (!payload) throw new Error(`Could not rebuild the ${targetId} panel.`);
+  delete payload.ephemeral;
+  return interaction.message.edit(payload);
+}
+
+async function recordPanelReview(interaction, ctx, targetType, targetId) {
+  const guildId = interaction.guildId ?? config.SERVER_ID;
+  const panelKey = targetType === 'custom' ? 'custom'
+    : targetType === 'session' ? 'session_quick_start'
+      : targetType === 'giveaway' ? 'giveaway' : targetId;
+  if (targetType === 'permanent' && !getPanelReviewSettings(ctx.db, guildId, panelKey).enabled) {
+    return interaction.reply({ content: 'Reviews are not enabled for this panel.', ephemeral: true });
+  }
+  if (targetType === 'custom') {
+    const configured = ctx.db.prepare(`
+      SELECT 1 FROM custom_panel_buttons
+      WHERE panel_id = ? AND action_type = 'feature' AND action_value = 'review'
+      UNION ALL
+      SELECT 1 FROM custom_panel_dropdowns d, json_each(d.options_json) o
+      WHERE d.panel_id = ? AND json_extract(o.value, '$.action_type') = 'feature'
+        AND json_extract(o.value, '$.action_value') = 'review'
+      LIMIT 1
+    `).get(targetId, targetId);
+    if (!configured) return interaction.reply({ content: 'This panel no longer accepts reviews.', ephemeral: true });
+  }
+  if (targetType === 'session') {
+    const session = ctx.db.prepare('SELECT status, panel_config_json FROM sessions WHERE id = ?').get(Number(targetId));
+    if (session?.status !== 'active' || !session.panel_config_json
+      || !JSON.parse(session.panel_config_json).extraButtons?.some((button) => button.action_value === 'review')) {
+      return interaction.reply({ content: 'This session no longer accepts reviews.', ephemeral: true });
+    }
+  }
+  if (targetType === 'giveaway') {
+    const giveaway = ctx.db.prepare('SELECT status FROM giveaways WHERE giveaway_id = ? AND guild_id = ?')
+      .get(targetId, guildId);
+    if (!giveaway || giveaway.status === 'ended') {
+      return interaction.reply({ content: 'This giveaway no longer accepts reviews.', ephemeral: true });
+    }
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+  const now = new Date().toISOString();
+  const outcome = ctx.db.transaction(() => {
+    const count = getReviewCount(ctx.db, guildId, targetType, targetId);
+    if (count >= reviewLimit) return { full: true, count };
+    const inserted = ctx.db.prepare(`
+      INSERT OR IGNORE INTO panel_review_votes
+        (guild_id, target_type, target_id, user_id, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(guildId, targetType, String(targetId), interaction.user.id, now);
+    return {
+      added: inserted.changes > 0,
+      count: getReviewCount(ctx.db, guildId, targetType, targetId),
+    };
+  })();
+  if (!outcome.added) {
+    return interaction.editReply({
+      content: outcome.full ? 'This panel has reached its maximum rating.' : 'You have already rated this panel.',
+    });
+  }
+
+  let refreshError = null;
+  try {
+    await refreshRatedPanel(interaction, ctx, targetType, targetId);
+  } catch (error) {
+    refreshError = error;
+    console.error(`Could not refresh ${targetType} panel review ${targetId}:`, error);
+  }
+  const settings = getPanelReviewSettings(ctx.db, guildId, panelKey);
+  const meter = reviewMeter(settings, outcome.count);
+  return interaction.editReply({
+    content: refreshError
+      ? `Your rating was saved (${meter}), but the panel display could not refresh. Please contact staff.`
+      : `Thanks for rating this panel: ${meter}`,
+  });
+}
+
+async function handlePanelReviewButton(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:panel_review:vote:(permanent|giveaway):([a-z0-9_-]+)$/);
+  if (!match) return null;
+  if (!interaction.message || !interaction.message.edit) {
+    return interaction.reply({ content: 'I could not update this panel. Please try again later.', ephemeral: true });
+  }
+  return recordPanelReview(interaction, ctx, match[1], match[2]);
+}
+
+module.exports = {
+  appendReviewButton,
+  appendReviewFooter,
+  defaultReviewSettings,
+  getPanelReviewSettings,
+  getReviewCount,
+  handlePanelReviewButton,
+  recordPanelReview,
+  reviewButton,
+  reviewLine,
+  reviewLimit,
+  reviewMeter,
+  reviewTemplateVariables,
+  validateReviewEmoji,
+};

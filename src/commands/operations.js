@@ -218,10 +218,11 @@ function updateSessionCheckinFooter(embed, count, lastCheckinAt, sentAt) {
   return embed;
 }
 
-async function updateSessionCheckinPanel(interaction, session, result) {
+async function updateSessionCheckinPanel(interaction, db, session, result) {
   if (session.panel_config_json) {
     const panelConfig = JSON.parse(session.panel_config_json);
     await interaction.message.edit(quickStartSessionPayload(
+      db,
       session.id,
       panelConfig,
       result.count,
@@ -358,8 +359,13 @@ function getSessionQuickStartDefaults(db) {
   };
 }
 
-function quickStartSessionPayload(sessionId, panelConfig, checkinCount, lastCheckinAt, sentAt) {
-  const variables = sessionVariableValues(checkinCount, lastCheckinAt, sentAt);
+function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, lastCheckinAt, sentAt) {
+  const variables = {
+    ...sessionVariableValues(checkinCount, lastCheckinAt, sentAt),
+    ...require('./panelReviews').reviewTemplateVariables(
+      db, config.SERVER_ID, 'session_quick_start', 'session', sessionId,
+    ),
+  };
   const templates = [
     panelConfig.titleTemplate,
     panelConfig.descriptionTemplate,
@@ -373,7 +379,13 @@ function quickStartSessionPayload(sessionId, panelConfig, checkinCount, lastChec
     ? makeEmbed(panelConfig.color, title, description || ' ')
     : new EmbedBuilder().setColor(panelConfig.color).setDescription(description || ' '))
     .setTimestamp(new Date(sentAt));
-  if (footer) embed.setFooter({ text: footer });
+  const hasReviewAction = panelConfig.extraButtons?.some((button) => (
+    button.action_type === 'feature' && button.action_value === 'review'
+  ));
+  const review = hasReviewAction
+    ? require('./panelReviews').reviewLine(db, config.SERVER_ID, 'session_quick_start', 'session', sessionId)
+    : '';
+  if (footer || review) embed.setFooter({ text: [footer, review].filter(Boolean).join(' • ') });
   if (panelConfig.imageUrl) embed.setImage(panelConfig.imageUrl);
   if (panelConfig.authorIconUrl) {
     embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: panelConfig.authorIconUrl });
@@ -546,7 +558,7 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   const liveDetails = `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? `\n\n💵 Use **${defaults.checkinButtonLabel || 'Check in'}** for a one-time session reward.` : ''}`;
   let payload;
   if (panelConfig) {
-    payload = quickStartSessionPayload(sessionId, panelConfig, 0, null, now);
+    payload = quickStartSessionPayload(ctx.db, sessionId, panelConfig, 0, null, now);
   } else {
     const embed = (title
       ? makeEmbed(defaults.color, title, liveDetails)
@@ -631,7 +643,7 @@ async function recordSessionCheckin(interaction, ctx, session) {
     });
   }
   try {
-    await updateSessionCheckinPanel(interaction, session, result);
+    await updateSessionCheckinPanel(interaction, ctx.db, session, result);
   } catch (error) {
     console.error(`Could not update check-in count for session #${session.id}:`, error.message);
     return interaction.editReply({
@@ -671,7 +683,7 @@ async function handleSessionPanelButton(interaction, ctx, routedCustomId = inter
     }
 
     try {
-      await updateSessionCheckinPanel(interaction, session, result);
+      await updateSessionCheckinPanel(interaction, ctx.db, session, result);
     } catch (error) {
       console.error(`Could not update check-in count for session #${session.id}:`, error.message);
       return interaction.editReply({
@@ -1115,6 +1127,7 @@ module.exports = {
   sessionVariableValues,
   renderSessionTemplate,
   getSessionQuickStartDefaults,
+  quickStartSessionPayload,
   publishSessionAnnouncement,
   configureSessionQuickStart,
   submitSessionModal,

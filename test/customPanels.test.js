@@ -13,6 +13,7 @@ const {
   executePanelAction,
   panelPreviewPayload,
   parsePanelButtons,
+  parseReactionGateAction,
   parsePanelDropdown,
   restorePanelVersion,
 } = require('../src/commands/customPanels');
@@ -142,14 +143,14 @@ test('management can create and edit a custom panel and save validated buttons',
   assert.equal((await handleCustomPanelButton(buttonEdit, { db })).toJSON().custom_id, `gv:custom_panel:modal:buttons:${panel.panel_id}`);
   await handleCustomPanelModal({
     ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
-    fields: { getTextInputValue: () => 'Wallet||secondary|wallet\nShop||secondary|shop' },
+    fields: { getTextInputValue: () => 'Wallet||secondary|wallet\nShop||secondary|shop', getCheckboxGroup: () => [] },
   }, { db });
   const originalButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panel.panel_id);
   assert.equal(originalButtons.length, 2);
 
   await handleCustomPanelModal({
     ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
-    fields: { getTextInputValue: () => 'Shop||secondary|shop\nWallet||secondary|wallet' },
+    fields: { getTextInputValue: () => 'Shop||secondary|shop\nWallet||secondary|wallet', getCheckboxGroup: () => [] },
   }, { db });
   const reorderedButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panel.panel_id);
   assert.deepEqual(reorderedButtons, [
@@ -183,7 +184,7 @@ test('management can create and edit a custom panel and save validated buttons',
 
   await handleCustomPanelModal({
     ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
-    fields: { getTextInputValue: () => 'Website|🌐|primary|link:https://example.com/rules' },
+    fields: { getTextInputValue: () => 'Website|🌐|primary|link:https://example.com/rules', getCheckboxGroup: () => [] },
   }, { db });
   const linkPreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panel.panel_id));
   const linkButton = linkPreview.components.flatMap((component) => component.components ?? [])
@@ -397,12 +398,17 @@ test('custom panel actions accept only supported features, enabled forms, and pa
     'Wallet||secondary|wallet',
     `Apply|📝|success|form:${formId}`,
     'Economy||primary|panel:economy',
+    'Public Leaderboard|🏆|primary|public_leaderboard',
     `Details||primary|reply-panel:${privatePanelId}`,
     'Claim 250||success|reward:250',
     'Check in||success|checkin',
   ].join('\n'));
-  assert.equal(parsed.buttons.length, 6);
+  assert.equal(parsed.buttons.length, 7);
   assert.equal(parsed.buttons[1].type, 'form');
+  assert.deepEqual(
+    { type: parsed.buttons[3].type, value: parsed.buttons[3].value },
+    { type: 'feature', value: 'public_leaderboard' },
+  );
   assert.match(parsePanelButtons(db, guildId, 'Run code||danger|shell').error, /supported feature/i);
   assert.match(parsePanelButtons(db, guildId, 'Apply||success|form:missing').error, /enabled Universal Form/i);
   assert.match(parsePanelButtons(db, guildId, 'Wallet||invalid|wallet').error, /supported style/i);
@@ -483,6 +489,316 @@ test('custom-panel support tickets create private channels, prevent duplicates, 
   }, { db });
   assert.equal(db.prepare('SELECT status FROM support_tickets WHERE ticket_id = ?').get(ticket.ticket_id).status, 'closed');
   assert.match(JSON.stringify(closed.components[0].toJSON()), /Ticket Closed/);
+});
+
+test('reaction gates validate exact reactions and privately show the destination panel or denial link', async (t) => {
+  const db = openStore(t);
+  const panelId = 'a'.repeat(32);
+  insertPanel(db, { panelId });
+  db.prepare('UPDATE custom_panels SET name = ?, title = ?, description = ? WHERE panel_id = ?')
+    .run('Rules Complete', '## Rules Complete', '**Welcome** <a:gvfire:12345678901234567>', panelId);
+  const messageLink = `https://discord.com/channels/${guildId}/${oldChannelId}/${newChannelId}`;
+  const actionValue = `reaction_gate:${messageLink};✅;${panelId}`;
+  const parsed = parseReactionGateAction(db, guildId, actionValue);
+  assert.equal(parsed.requiredEmoji, '✅');
+  assert.equal(parsed.destinationPanelName, 'Rules Complete');
+  assert.equal(parseReactionGateAction(db, '1551269087492047059', actionValue), null);
+  assert.equal(parseReactionGateAction(db, guildId,
+    `reaction_gate:${messageLink};<a:rules:12345678901234567>;${panelId}`).requiredEmoji,
+  '<a:rules:12345678901234567>');
+  assert.equal(parsePanelButtons(db, guildId, `Read Rules||primary|${actionValue}`).error, undefined);
+  assert.match(parsePanelButtons(db, guildId,
+    `Read Rules||primary|reaction_gate:https://example.com/${guildId}/${oldChannelId}/${newChannelId};✅;${panelId}`).error,
+  /same-server-message-link/i);
+
+  const makeInteraction = (userId, reactionUsers, reactionEmoji = { name: '✅', id: null }) => {
+    let response;
+    const reaction = {
+      emoji: reactionEmoji,
+      users: { fetch: async (options) => typeof reactionUsers === 'function' ? reactionUsers(options) : reactionUsers },
+    };
+    const channel = {
+      guildId,
+      isTextBased: () => true,
+      permissionsFor: () => ({ has: () => true }),
+      messages: {
+        fetch: async (options) => {
+          assert.deepEqual(options, { message: newChannelId, force: true });
+          return {
+          guildId,
+          reactions: { cache: { find: (predicate) => predicate(reaction) ? reaction : undefined } },
+          };
+        },
+      },
+    };
+    return {
+      get response() { return response; },
+      interaction: {
+        guildId,
+        user: { id: userId, username: userId },
+        guild: { members: { me: {} } },
+        client: { channels: { fetch: async () => channel } },
+        deferReply: async function deferReply() { this.deferred = true; },
+        editReply: async (payload) => { response = payload; return payload; },
+        reply: async (payload) => { response = payload; return payload; },
+      },
+    };
+  };
+  const allowedUsers = new Map([['gate-player', { id: 'gate-player' }]]);
+  const allowed = makeInteraction('gate-player', allowedUsers);
+  await executePanelAction(allowed.interaction, { db }, 'panel', actionValue);
+  assert.equal(allowed.response.ephemeral, true);
+  assert.match(JSON.stringify(allowed.response.components), /Rules Complete/);
+  assert.match(JSON.stringify(allowed.response.components), /<a:gvfire:12345678901234567>/);
+
+  const denied = makeInteraction('unreacted-player', new Map());
+  await executePanelAction(denied.interaction, { db }, 'panel', actionValue);
+  assert.equal(denied.response.ephemeral, true);
+  assert.match(JSON.stringify(denied.response.components), new RegExp(messageLink.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(JSON.stringify(denied.response.components), /React to the message/);
+
+  const retryUsers = new Map();
+  const immediateRetry = makeInteraction('rapid-retry-player', retryUsers);
+  await executePanelAction(immediateRetry.interaction, { db }, 'panel', actionValue);
+  retryUsers.set('rapid-retry-player', { id: 'rapid-retry-player' });
+  await executePanelAction(immediateRetry.interaction, { db }, 'panel', actionValue);
+  assert.match(JSON.stringify(immediateRetry.response.components), /Rules Complete/);
+
+  const customReactionAction = `reaction_gate:${messageLink};<a:rules:12345678901234567>;${panelId}`;
+  const customReaction = makeInteraction(
+    'custom-reaction-player',
+    new Map([['custom-reaction-player', { id: 'custom-reaction-player' }]]),
+    { name: 'rules', id: '12345678901234567', animated: true },
+  );
+  await executePanelAction(customReaction.interaction, { db }, 'panel', customReactionAction);
+  assert.match(JSON.stringify(customReaction.response.components), /Rules Complete/);
+
+  const variationSelectorGate = `reaction_gate:${messageLink};❤️;${panelId}`;
+  const variationSelectorReaction = makeInteraction(
+    'variation-selector-player',
+    new Map([['variation-selector-player', { id: 'variation-selector-player' }]]),
+    { name: '❤', id: null },
+  );
+  await executePanelAction(variationSelectorReaction.interaction, { db }, 'panel', variationSelectorGate);
+  assert.match(JSON.stringify(variationSelectorReaction.response.components), /Rules Complete/);
+
+  const firstPage = new Map(Array.from({ length: 100 }, (_, index) => [
+    `page-${index}`,
+    { id: `page-${index}` },
+  ]));
+  const fetchOptions = [];
+  const paginated = makeInteraction('late-reactor', (options) => {
+    fetchOptions.push(options);
+    return options.after
+      ? new Map([['late-reactor', { id: 'late-reactor' }]])
+      : firstPage;
+  });
+  await executePanelAction(paginated.interaction, { db }, 'panel', actionValue);
+  assert.equal(fetchOptions.length, 2);
+  assert.equal(fetchOptions[1].after, 'page-99');
+  assert.match(JSON.stringify(paginated.response.components), /Rules Complete/);
+});
+
+test('custom panel review actions preserve custom emoji and update the five-symbol meter', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'b'.repeat(32);
+  const buttonId = 'd'.repeat(32);
+  insertPanel(db, { panelId });
+  const parsed = parsePanelButtons(db, guildId, 'Review|<a:gvfire:12345678901234567>|success|review');
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.buttons[0].value, 'review');
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+    VALUES (?, ?, 0, ?, ?, ?, ?, ?)
+  `).run(buttonId, panelId, parsed.buttons[0].label, parsed.buttons[0].emoji,
+    parsed.buttons[0].style, parsed.buttons[0].type, parsed.buttons[0].value);
+
+  let latestPanel = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId));
+  assert.match(JSON.stringify(latestPanel.components.map((component) => component.toJSON())), /Rating: ☆☆☆☆☆/);
+  assert.match(JSON.stringify(latestPanel.components.map((component) => component.toJSON())), /"id":"12345678901234567"/);
+
+  const castVote = async (userId) => {
+    let response;
+    await handleCustomPanelButton({
+      customId: `gv:custom_panel:button:${buttonId}`,
+      guildId,
+      user: { id: userId },
+      client: {},
+      message: { edit: async (payload) => { latestPanel = payload; return payload; } },
+      deferReply: async function deferReply() { this.deferred = true; },
+      editReply: async (payload) => { response = payload; return payload; },
+      reply: async (payload) => { response = payload; return payload; },
+    }, { db });
+    return response;
+  };
+  assert.match((await castVote('panel-reviewer')).content, /⭐☆☆☆☆/);
+  assert.match(JSON.stringify(latestPanel.components.map((component) => component.toJSON())), /Rating: ⭐☆☆☆☆/);
+  assert.match((await castVote('panel-reviewer')).content, /already rated/i);
+  assert.match((await castVote('panel-reviewer-2')).content, /⭐⭐☆☆☆/);
+});
+
+test('reaction checkbox gates one-time prizes and keeps custom panel check-ins and ratings visible', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'c'.repeat(32);
+  const publishedPanelMessageId = '1666064708792047061';
+  insertPanel(db, { panelId, channelId: oldChannelId, messageId: publishedPanelMessageId });
+
+  const messageLink = `https://discord.com/channels/${guildId}/${oldChannelId}/${newChannelId}`;
+  const requiredEmoji = '<a:rules:12345678901234567>';
+  const prizeButtonEmoji = '<a:gvfire:12345678901234568>';
+  const editorInteraction = managerInteraction(`gv:custom_panel:buttons:${panelId}`, db, {});
+  editorInteraction.showModal = async (modal) => modal;
+  const editor = await handleCustomPanelButton(editorInteraction, { db });
+  const modalJson = editor.toJSON();
+  const checkbox = modalJson.components.find((component) => component.component.type === 22);
+  assert.equal(checkbox.component.options[0].default, false);
+
+  const values = {
+    buttons: `Claim Prize|${prizeButtonEmoji}|success|reward:250\nRate Panel|⭐|secondary|review`,
+    'reaction-message-link': messageLink,
+    'reaction-emoji': requiredEmoji,
+  };
+  const invalidMessageLink = `https://discord.com/channels/999999999999999999/${oldChannelId}/${newChannelId}`;
+  const invalidSettings = await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panelId}`, db, {}),
+    fields: {
+      getTextInputValue: (key) => key === 'reaction-message-link' ? invalidMessageLink : values[key],
+      getCheckboxGroup: () => ['required'],
+    },
+  }, { db });
+  assert.match(invalidSettings.content, /same-server Discord message link/i);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM custom_panel_buttons WHERE panel_id = ?')
+    .get(panelId).count, 0);
+
+  await handleCustomPanelModal({
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panelId}`, db, {}),
+    fields: {
+      getTextInputValue: (key) => values[key],
+      getCheckboxGroup: (key) => key === 'require-reaction' ? ['required'] : [],
+    },
+  }, { db });
+
+  const claimButton = db.prepare(`
+    SELECT * FROM custom_panel_buttons WHERE panel_id = ? AND position = 0
+  `).get(panelId);
+  const reviewButton = db.prepare(`
+    SELECT * FROM custom_panel_buttons WHERE panel_id = ? AND position = 1
+  `).get(panelId);
+  const claimButtonId = claimButton.button_id;
+  const reviewButtonId = reviewButton.button_id;
+  assert.equal(claimButton.action_value,
+    `reaction_checkin_reward:${messageLink};${requiredEmoji};250`);
+  assert.match(JSON.stringify(panelPreviewPayload(db, db.prepare(
+    'SELECT * FROM custom_panels WHERE panel_id = ?',
+  ).get(panelId))), /"id":"12345678901234568"/);
+  const reopenEditor = managerInteraction(`gv:custom_panel:buttons:${panelId}`, db, {});
+  reopenEditor.showModal = async (modal) => modal;
+  const reopenedModal = (await handleCustomPanelButton(reopenEditor, { db })).toJSON();
+  assert.equal(reopenedModal.components.find((component) => component.component.type === 22)
+    .component.options[0].default, true);
+  assert.equal(reopenedModal.components.find((component) => component.component.custom_id === 'reaction-message-link')
+    .component.value, messageLink);
+  assert.equal(reopenedModal.components.find((component) => component.component.custom_id === 'reaction-emoji')
+    .component.value, requiredEmoji);
+
+  const users = new Map();
+  let latestPublishedPanel;
+  const reaction = {
+    emoji: { name: 'rules', id: '12345678901234567', animated: true },
+    users: { fetch: async () => users },
+  };
+  const sourceMessage = {
+    guildId,
+    reactions: { cache: { find: (predicate) => predicate(reaction) ? reaction : undefined } },
+  };
+  const client = {
+    channels: {
+      fetch: async (targetChannelId) => ({
+        id: targetChannelId,
+        guildId,
+        isTextBased: () => true,
+        permissionsFor: () => ({ has: () => true }),
+        messages: {
+          fetch: async (options) => {
+            const targetMessageId = typeof options === 'string' ? options : options.message;
+            if (targetMessageId === newChannelId) assert.equal(options.force, true);
+            return targetMessageId === publishedPanelMessageId
+              ? { edit: async (payload) => { latestPublishedPanel = payload; return payload; } }
+              : sourceMessage;
+          },
+        },
+      }),
+    },
+  };
+  const click = async (buttonId, userId) => {
+    let response;
+    await handleCustomPanelButton({
+      customId: `gv:custom_panel:button:${buttonId}`,
+      guildId,
+      guild: { members: { me: {} } },
+      user: { id: userId, username: userId },
+      client,
+      deferReply: async function deferReply() { this.deferred = true; },
+      editReply: async (payload) => { response = payload; return payload; },
+      reply: async (payload) => { response = payload; return payload; },
+      message: { edit: async (payload) => { latestPublishedPanel = payload; return payload; } },
+    }, { db });
+    return response;
+  };
+
+  const blocked = await click(claimButtonId, 'prize-claimer');
+  assert.match(JSON.stringify(blocked), /React with <a:rules:12345678901234567>/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM economy_transactions').get().count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM custom_panel_checkins WHERE panel_id = ?').get(panelId).count, 0);
+
+  users.set('prize-claimer', { id: 'prize-claimer' });
+  const claimed = await click(claimButtonId, 'prize-claimer');
+  assert.match(claimed.content, /You are checked in!/);
+  assert.match(claimed.content, /Check-ins:\*\* 1/);
+  assert.match(claimed.content, /received \*\*250 Dollars\*\*/);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
+    .get('prize-claimer').wallet_balance, 250);
+  assert.equal(db.prepare('SELECT count FROM custom_panel_checkins WHERE panel_id = ? AND action_id = ?')
+    .get(panelId, claimButtonId).count, 1);
+  assert.match(JSON.stringify(latestPublishedPanel), /Check-ins: 1/);
+  assert.match(JSON.stringify(latestPublishedPanel), /Rating: ☆☆☆☆☆ \(0\/5\)/);
+
+  users.set('race-claimer', { id: 'race-claimer' });
+  const concurrentClaims = await Promise.all([
+    click(claimButtonId, 'race-claimer'),
+    click(claimButtonId, 'race-claimer'),
+  ]);
+  assert.equal(concurrentClaims.filter((response) => /already claimed/i.test(response.content)).length, 1);
+  assert.equal(concurrentClaims.filter((response) => /You are checked in!/i.test(response.content)).length, 1);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
+    .get('race-claimer').wallet_balance, 250);
+  assert.equal(db.prepare('SELECT count FROM custom_panel_checkins WHERE panel_id = ? AND action_id = ?')
+    .get(panelId, claimButtonId).count, 2);
+
+  const duplicate = await click(claimButtonId, 'prize-claimer');
+  assert.match(duplicate.content, /already claimed/i);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
+    .get('prize-claimer').wallet_balance, 250);
+  assert.equal(db.prepare('SELECT count FROM custom_panel_checkins WHERE panel_id = ? AND action_id = ?')
+    .get(panelId, claimButtonId).count, 2);
+
+  for (let index = 0; index < 5; index += 1) {
+    await click(reviewButtonId, `rating-user-${index}`);
+  }
+  assert.match(JSON.stringify(latestPublishedPanel), /Check-ins: 2 • Rating: 🏆 \(5\/5\)/);
+  const allComponents = (components) => components.flatMap((component) => [
+    component,
+    ...allComponents(component.components ?? []),
+  ]);
+  const completedRating = allComponents(latestPublishedPanel.components)
+    .find((component) => component.data?.custom_id === `gv:custom_panel:button:${reviewButtonId}`);
+  assert.equal(completedRating.data.disabled, true);
+  assert.equal(completedRating.data.style, 3);
+  assert.equal(completedRating.data.label, 'Rating Complete');
+  assert.equal(completedRating.data.emoji.name, '🏆');
 });
 
 test('custom panel dropdowns publish supported actions and return custom replies privately', async (t) => {

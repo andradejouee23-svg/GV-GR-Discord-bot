@@ -56,6 +56,13 @@ const {
   validId,
 } = require('../utils/discord');
 const {
+  appendReviewButton,
+  appendReviewFooter,
+  getPanelReviewSettings,
+  reviewLine,
+} = require('./panelReviews');
+const {
+  appendPanelReactionGateButton,
   applyPanelCustomization,
   ensurePanelHeader,
   getPanelEditorConfig,
@@ -3383,6 +3390,96 @@ async function handleEconomyLeaderboard(interaction, ctx, ranking = 'wealth') {
   return interaction.reply({ embeds: [makeEmbed(getEconomySettings(ctx.db).panelColor, `🏆 Economy Leaderboard • ${labels[ranking]}`, description.slice(0, 4000))], ephemeral: true });
 }
 
+function economyPublicLeaderboardPayload(db, page = 0) {
+  const pageSize = 10;
+  const accountCount = db.prepare('SELECT COUNT(*) AS count FROM economy_accounts').get().count;
+  const pageCount = Math.max(1, Math.ceil(accountCount / pageSize));
+  const safePage = Number.isSafeInteger(page) ? Math.min(Math.max(page, 0), pageCount - 1) : 0;
+  const rows = db.prepare(`
+    SELECT user_id, wallet_balance, bank_balance, lifetime_earnings
+    FROM economy_accounts
+    ORDER BY wallet_balance + bank_balance DESC, lifetime_earnings DESC, user_id ASC
+    LIMIT ? OFFSET ?
+  `).all(pageSize, safePage * pageSize);
+  const shown = rows;
+  const economySettings = getEconomySettings(db);
+  const panelSettings = getPanelEditorConfig(db, 'economy_leaderboard');
+  const embed = renderPanelEmbed(db, 'economy_leaderboard', {
+    currency: economySettings.currencyName,
+  });
+  if (getPanelReviewSettings(db, config.SERVER_ID, 'economy_leaderboard').enabled) {
+    appendReviewFooter(embed, reviewLine(db, config.SERVER_ID, 'economy_leaderboard', 'permanent', 'economy_leaderboard'));
+  }
+  const container = new ContainerBuilder().setAccentColor(embed.data.color ?? economySettings.panelColor);
+
+  if (embed.data.image?.url && panelSettings.headerImagePosition === 'top') {
+    const image = new MediaGalleryItemBuilder().setURL(embed.data.image.url);
+    if (panelSettings.headerImageAltText) image.setDescription(panelSettings.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+    if (panelSettings.imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    }
+  }
+  if (embed.data.author?.name) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`*${embed.data.author.name}*`));
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${embed.data.title ?? '🏆 GV GR • ECONOMY LEADERBOARD'}`));
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  if (embed.data.description) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(embed.data.description));
+  }
+  for (const field of embed.data.fields ?? []) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`**${field.name}**\n${field.value}`));
+  }
+  const leaderboard = shown.length
+    ? shown.map((row, index) => {
+      const rank = safePage * pageSize + index + 1;
+      const icon = ['🥇', '🥈', '🥉'][rank - 1] ?? '🔹';
+      const total = row.wallet_balance + row.bank_balance;
+      return `${icon} **#${rank}** <@${row.user_id}>\n　💰 **${formatCurrency(total, economySettings.currencyName)}** • 👛 ${formatCurrency(row.wallet_balance, economySettings.currencyName)} • 🏦 ${formatCurrency(row.bank_balance, economySettings.currencyName)}`;
+    }).join('\n\n')
+    : 'No economy accounts have been created yet.';
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(leaderboard));
+  if (embed.data.footer?.text) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${embed.data.footer.text}`));
+  }
+  if (embed.data.image?.url && panelSettings.headerImagePosition === 'bottom') {
+    const image = new MediaGalleryItemBuilder().setURL(embed.data.image.url);
+    if (panelSettings.headerImageAltText) image.setDescription(panelSettings.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
+    if (panelSettings.imageDividerEnabled) {
+      container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    }
+  }
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`gv:economy:public_leaderboard:page:${safePage - 1}`)
+      .setLabel('Previous').setEmoji('⬅️').setStyle(ButtonStyle.Secondary).setDisabled(safePage === 0),
+    new ButtonBuilder().setCustomId(`gv:economy:public_leaderboard:page:${safePage}`)
+      .setLabel(`Page ${safePage + 1}/${pageCount}`).setStyle(ButtonStyle.Secondary).setDisabled(true),
+    new ButtonBuilder().setCustomId(`gv:economy:public_leaderboard:page:${safePage + 1}`)
+      .setLabel('Next').setEmoji('➡️').setStyle(ButtonStyle.Secondary).setDisabled(safePage >= pageCount - 1),
+  ));
+  const reviewRows = appendReviewButton(db, config.SERVER_ID, 'economy_leaderboard', 'permanent',
+    'economy_leaderboard', []);
+  const reviewButtonRows = appendPanelReactionGateButton(db, 'economy_leaderboard', reviewRows);
+  if (panelSettings.buttonPosition === 'outside') {
+    return {
+      flags: MessageFlags.IsComponentsV2,
+      embeds: [],
+      components: [container, ...reviewButtonRows],
+      allowedMentions: { parse: [] },
+    };
+  }
+  for (const row of reviewButtonRows) container.addActionRowComponents(row);
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
 async function handleEconomyAdmin(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   const target = interaction.options.getUser('member', true);
@@ -3740,6 +3837,10 @@ async function handleEconomyModal(interaction, ctx) {
 }
 
 async function handleEconomyButton(interaction, ctx, routedCustomId = interaction.customId) {
+  const publicLeaderboardPage = routedCustomId.match(/^gv:economy:public_leaderboard:page:(\d+)$/);
+  if (publicLeaderboardPage) {
+    return interaction.update(economyPublicLeaderboardPayload(ctx.db, Number(publicLeaderboardPage[1])));
+  }
   if (routedCustomId === 'gv:economy:delivery:start') return startDeliveryRush(interaction, ctx);
   const deliveryChoice = routedCustomId.match(/^gv:economy:delivery:choose:([a-f0-9-]{36}):(fast|safe|shortcut)$/);
   if (deliveryChoice) return chooseDeliveryRoute(interaction, ctx, deliveryChoice[1], deliveryChoice[2]);
@@ -3937,6 +4038,8 @@ module.exports = {
   getPlayerPurchaseHistory,
   getWallet,
   handleEconomyButton,
+  economyPublicLeaderboardPayload,
+  shopPagePayload,
   handleEconomyCommand,
   handleEconomyModal,
   handleEconomyManagementButton,

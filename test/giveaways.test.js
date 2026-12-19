@@ -30,10 +30,10 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   db.prepare(`
     INSERT INTO panel_editor_configs (
       panel_key, title, description, color_hex, title_divider_enabled,
-      button_divider_enabled, button_position, updated_by, updated_at
-    ) VALUES ('giveaway', '🎁 {{prize}}', 'Prize: {{prize}} • Winner: {{winner}} • {{status}}',
-      '#123ABC', 0, 0, 'inside', ?, ?)
-  `).run(managerId, now);
+      button_divider_enabled, button_position, button_labels_json, updated_by, updated_at
+    ) VALUES ('giveaway', '🎁 {{prize}}', '**Prize:** {{prize}} • Winner: {{winner}} • {{status}}',
+      '#123ABC', 0, 0, 'inside', ?, ?, ?)
+  `).run(JSON.stringify([{ label: 'Enter Giveaway', emoji: '<a:gvfire:12345678901234567>' }]), managerId, now);
   const guild = {
     ownerId: 'owner',
     members: {
@@ -54,7 +54,7 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
     options: {
       getSubcommand: () => 'create',
       getChannel: () => channel,
-      getString: (key) => key === 'prize' ? 'Test Prize' : key === 'reward-type' ? 'text' : null,
+      getString: (key) => key === 'prize' ? '**Test Prize** <a:gvfire:12345678901234567>' : key === 'reward-type' ? 'text' : null,
       getInteger: (key) => ['duration', 'winners'].includes(key) ? 1 : null,
       getRole: () => null,
     },
@@ -63,6 +63,13 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   assert.match(created.content, /Giveaway created/i);
   const giveaway = db.prepare('SELECT * FROM giveaways').get();
   assert.equal(giveaway.message_id, 'giveaway-message');
+  const initialPanelJson = JSON.stringify({
+    ...sent[0],
+    components: sent[0].components?.map((component) => component.toJSON()),
+  });
+  assert.match(initialPanelJson, /\*\*Test Prize\*\* <a:gvfire:12345678901234567>/);
+  assert.match(initialPanelJson, /\*\*Prize:\*\*/);
+  assert.match(initialPanelJson, /"id":"12345678901234567"/);
 
   let failFirstPanelEdit = true;
   const giveawayMessage = {

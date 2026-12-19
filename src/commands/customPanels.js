@@ -3,6 +3,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  CheckboxGroupBuilder,
   ChannelType,
   ChannelSelectMenuBuilder,
   ContainerBuilder,
@@ -10,6 +11,7 @@ const {
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
   MessageFlags,
+  LabelBuilder,
   ModalBuilder,
   PermissionFlagsBits,
   SeparatorBuilder,
@@ -63,6 +65,9 @@ const featureActionGuide = [
       ['shop', 'Browse and buy available shop products.'],
       ['games', 'Open the economy games menu.'],
       ['leaderboard', 'Show the server economy leaderboard.'],
+      ['public_leaderboard', 'Open the published public Economy Leaderboard panel.'],
+      ['reaction_gate:<message-link>;<emoji>;<panel-id>', 'Require the member’s exact reaction before privately opening a custom panel.'],
+      ['review', 'Cast one thumbs-up review for this panel; the five-symbol meter advances to its success emoji.'],
       ['transactions', 'Show your transaction history.'],
       ['daily', 'Claim your daily reward.'],
       ['inventory', 'Show your purchased products.'],
@@ -82,10 +87,11 @@ const featureActionGuide = [
   },
 ];
 const featureActions = new Set(featureActionGuide.flatMap(({ actions }) => actions.map(([value]) => value)));
-const navigablePanels = new Set(['economy', 'economy_daily', 'shop', 'townjobs', 'vehicle', 'atsv', 'driver_license']);
+const navigablePanels = new Set(['economy', 'economy_daily', 'economy_leaderboard', 'shop', 'townjobs', 'vehicle', 'atsv', 'driver_license']);
 const panelActionGuide = [
   ['panel:economy', 'Open the Economy Panel.'],
   ['panel:economy_daily', 'Open the daily Economy Panel.'],
+  ['panel:economy_leaderboard', 'Preview the Economy Leaderboard.'],
   ['panel:shop', 'Open the Economy Shop panel.'],
   ['panel:townjobs', 'Open the Town Jobs panel.'],
   ['panel:vehicle', 'Open the Vehicle Registration panel.'],
@@ -221,22 +227,34 @@ function panelTitleText(title, variables) {
 
 function customPanelComponents(db, panelId, { disabled = false } = {}) {
   const buttons = panelButtons(db, panelId);
+  const guildId = db.prepare('SELECT guild_id FROM custom_panels WHERE panel_id = ?').get(panelId)?.guild_id
+    ?? config.SERVER_ID;
   const rows = [];
   for (let offset = 0; offset < buttons.length; offset += 5) {
     const row = new ActionRowBuilder();
     for (const button of buttons.slice(offset, offset + 5)) {
+      const isReview = button.action_type === 'feature' && button.action_value === 'review';
+      const reviewSettings = isReview
+        ? require('./panelReviews').getPanelReviewSettings(db, guildId, 'custom')
+        : null;
+      const reviewComplete = isReview
+        && require('./panelReviews').getReviewCount(db, guildId, 'custom', panelId)
+          >= require('./panelReviews').reviewLimit;
       const linkUrl = button.action_type === 'panel' && button.action_value.startsWith('url:')
         ? button.action_value.slice(4)
         : null;
-      const builder = new ButtonBuilder().setLabel(button.label);
+      const builder = new ButtonBuilder()
+        .setLabel(reviewComplete ? 'Rating Complete' : button.label)
+        .setStyle(reviewComplete ? ButtonStyle.Success : buttonStyles[button.style] ?? ButtonStyle.Secondary)
+        .setDisabled(disabled || reviewComplete);
       if (linkUrl && !disabled) {
         builder.setStyle(ButtonStyle.Link).setURL(linkUrl);
       } else {
         builder.setCustomId(disabled ? `gv:custom_panel:preview:${button.button_id}` : `gv:custom_panel:button:${button.button_id}`)
-          .setStyle(buttonStyles[button.style] ?? ButtonStyle.Secondary)
-          .setDisabled(disabled);
+          .setDisabled(disabled || reviewComplete);
       }
-      if (button.emoji) builder.setEmoji(button.emoji);
+      const emoji = reviewComplete ? reviewSettings.successEmoji : button.emoji;
+      if (emoji) builder.setEmoji(emoji);
       row.addComponents(builder);
     }
     rows.push(row);
@@ -286,10 +304,24 @@ function panelComponentsV2Payload(db, panel, actions, { disabled = false, includ
       .setDivider(true)
       .setSpacing(SeparatorSpacingSize.Small));
   }
+  const buttons = panelButtons(db, panel.panel_id);
+  const dropdown = panelDropdown(db, panel.panel_id);
+  const hasReviewAction = buttons.some((button) => button.action_type === 'feature' && button.action_value === 'review')
+    || Boolean(dropdown?.options.some((option) => option.action_type === 'feature' && option.action_value === 'review'));
+  const checkinCount = Number(variables.checkin_count ?? 0);
+  const hasCheckinAction = buttons.some((button) => button.action_type === 'panel'
+    && (button.action_value === 'checkin' || button.action_value.startsWith('reaction_checkin_reward:')))
+    || Boolean(dropdown?.options.some((option) => option.action_type === 'panel'
+      && (option.action_value === 'checkin' || option.action_value.startsWith('reaction_checkin_reward:'))));
+  const statusText = [
+    hasCheckinAction ? `Check-ins: ${checkinCount.toLocaleString('en-US')}` : '',
+    hasReviewAction ? require('./panelReviews').reviewLine(db, panel.guild_id, 'custom', 'custom', panel.panel_id) : '',
+  ].filter(Boolean);
   const text = [
     panel.title ? panelTitleText(panel.title, variables) : '',
     interpolateCustomPanelText(panel.description, variables) || ' ',
     panel.footer_text ? `-# ${interpolateCustomPanelText(panel.footer_text, variables)}` : '',
+    statusText.length ? `-# ${statusText.join(' • ')}` : '',
   ].filter(Boolean).join('\n\n');
   for (const display of splitPanelText(text)) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(display));
@@ -355,7 +387,7 @@ function buttonGuidePayload() {
   const embed = makeEmbed(
     config.EMBED_COLORS.management,
     '🧭 Custom Panel Action Guide',
-    'Use the exact action token after the final `|` in each button or dropdown option. Configure the target panel or form first. Text supports `{{member}}`, `{{member_name}}`, `{{member_id}}`, `{{server_name}}`, `{{server_id}}`, `{{current_time}}`, and `{{checkin_count}}`; available game-template variables appear in Panel Editor.',
+    'Use the exact action token after the final `|` in each button or dropdown option. Configure the target panel or form first. Text supports `{{member}}`, `{{member_name}}`, `{{member_id}}`, `{{server_name}}`, `{{server_id}}`, `{{current_time}}`, `{{checkin_count}}`, `{{review_rating}}`, and `{{review_count}}`; available game-template variables appear in Panel Editor.',
   );
   embed.addFields(...featureActionGuide.map((group) => ({
     name: group.name,
@@ -378,7 +410,9 @@ function buttonGuidePayload() {
         '`reply-panel:<panel-id>` — Privately reply with a custom panel.',
         '`reward:<amount>` — Credit the player a fixed amount once per action.',
         '`checkin` — Privately confirm check-in and increment the panel counter.',
+        '**Reaction-gated rewards:** In **Edit Buttons**, check **Require a reaction before a reward can be claimed**, then set the exact message link and emoji. Reward buttons verify the reaction, grant the prize once, and increment the check-in counter from that same button.',
         '`support_ticket` — Open a private support channel with a close button.',
+        '`reaction_gate:<message-link>;<emoji>;<panel-id>` — Require that exact reaction before privately opening the destination custom panel.',
       ].join('\n'),
     },
   );
@@ -467,6 +501,9 @@ function customPanelVariables(db, panel, overrides = {}) {
     checkin_count: checkinCount,
     current_time: `<t:${Math.floor(Date.now() / 1000)}:F>`,
     server_id: panel.guild_id,
+    ...require('./panelReviews').reviewTemplateVariables(
+      db, panel.guild_id, 'custom', 'custom', panel.panel_id,
+    ),
     ...overrides,
   };
 }
@@ -474,20 +511,58 @@ function customPanelVariables(db, panel, overrides = {}) {
 function serializePanelAction(actionType, actionValue) {
   if (actionType === 'feature') return actionValue;
   if (actionType === 'form') return `form:${actionValue}`;
+  if (actionType === 'panel' && actionValue.startsWith('reaction_checkin_reward:')) {
+    const reward = actionValue.match(/^reaction_checkin_reward:[^;]+;[^;]+;(\d+)$/);
+    if (reward) return `reward:${reward[1]}`;
+  }
   if (actionValue.startsWith('url:')) return `link:${actionValue.slice(4)}`;
   return actionValue;
 }
 
 function buttonListModal(db, panel) {
   const rows = panelButtons(db, panel.panel_id);
+  const configuredGate = rows.map((button) => (
+    button.action_type === 'panel'
+      ? parseReactionCheckinRewardAction(panel.guild_id, button.action_value)
+      : null
+  )).find(Boolean);
   const value = rows.map((button) =>
     `${button.label}|${button.emoji}|${button.style}|${serializePanelAction(button.action_type, button.action_value)}`)
     .join('\n');
-  return new ModalBuilder().setCustomId(`gv:custom_panel:modal:buttons:${panel.panel_id}`).setTitle('Configure Panel Buttons')
-    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('buttons')
-      .setLabel('Button format: label|emoji|style|action').setStyle(TextInputStyle.Paragraph)
-      .setMaxLength(4000).setRequired(false).setValue(value)
-    .setPlaceholder('Wallet||secondary|wallet\nVehicles||secondary|vehicle_mine')));
+  const buttonsInput = new TextInputBuilder().setCustomId('buttons')
+    .setStyle(TextInputStyle.Paragraph).setMaxLength(4000).setRequired(false)
+    .setPlaceholder('Wallet||secondary|wallet\nPrize|🎁|success|reward:500');
+  if (value) buttonsInput.setValue(value);
+  const requiredReaction = new CheckboxGroupBuilder()
+    .setCustomId('require-reaction')
+    .setOptions([{
+      label: 'Require a reaction before a reward can be claimed',
+      value: 'required',
+      default: Boolean(configuredGate),
+    }])
+    .setMinValues(0)
+    .setMaxValues(1)
+    .setRequired(false);
+  const messageLinkInput = new TextInputBuilder().setCustomId('reaction-message-link')
+    .setStyle(TextInputStyle.Short).setMaxLength(512).setRequired(false)
+    .setPlaceholder('https://discord.com/channels/server/channel/message');
+  if (configuredGate) messageLinkInput.setValue(configuredGate.messageLink);
+  const reactionEmojiInput = new TextInputBuilder().setCustomId('reaction-emoji')
+    .setStyle(TextInputStyle.Short).setMaxLength(100).setRequired(false)
+    .setPlaceholder('✅ or <a:rules:12345678901234567>');
+  if (configuredGate) reactionEmojiInput.setValue(configuredGate.requiredEmoji);
+  return new ModalBuilder()
+    .setCustomId(`gv:custom_panel:modal:buttons:${panel.panel_id}`)
+    .setTitle('Configure Panel Buttons')
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Buttons: label|emoji|style|action').setTextInputComponent(buttonsInput),
+      new LabelBuilder()
+        .setLabel('Reaction requirement')
+        .setDescription('When checked, each reward action also checks in the member after the required reaction.')
+        .setCheckboxGroupComponent(requiredReaction),
+      new LabelBuilder().setLabel('Required Discord message link').setTextInputComponent(messageLinkInput),
+      new LabelBuilder().setLabel('Required reaction emoji').setTextInputComponent(reactionEmojiInput),
+    );
 }
 
 function dropdownModal(db, panel) {
@@ -511,6 +586,16 @@ function dropdownModal(db, panel) {
 function validateButtonAction(db, guildId, rawAction) {
   const action = String(rawAction ?? '').trim();
   if (featureActions.has(action)) return { type: 'feature', value: action };
+  if (action.startsWith('reaction_checkin_reward:')) {
+    return parseReactionCheckinRewardAction(guildId, action)
+      ? { type: 'panel', value: action }
+      : { error: 'Use the reaction checkbox with a reward action, a same-server message link, and an exact emoji.' };
+  }
+  if (action.startsWith('reaction_gate:')) {
+    return parseReactionGateAction(db, guildId, action)
+      ? { type: 'panel', value: action }
+      : { error: 'Use reaction_gate:<same-server-message-link>;<exact-emoji>;<active-custom-panel-id>.' };
+  }
   if (action.startsWith('link:')) {
     const url = action.slice(5).trim();
     if (url && url.length <= 512 && validImageUrl(url)) return { type: 'panel', value: `url:${url}` };
@@ -569,6 +654,56 @@ function validateButtonAction(db, guildId, rawAction) {
     return { type: 'panel', value: `reply:${action.slice(6).trim()}` };
   }
   return { error: 'Choose a supported feature, enabled form ID, panel key, HTTPS link, role/channel ID, dm:message, reply:message, reply-panel:<panel-id>, reward:<amount>, checkin, or support_ticket.' };
+}
+
+function parseReactionMessageTarget(guildId, messageLink, requiredEmoji) {
+  let url;
+  try { url = new URL(messageLink); } catch { return null; }
+  if (url.protocol !== 'https:' || !['discord.com', 'www.discord.com', 'discordapp.com', 'www.discordapp.com'].includes(url.hostname)
+    || url.username || url.password || url.search || url.hash) return null;
+  const messageMatch = url.pathname.match(/^\/channels\/(\d{17,20})\/(\d{17,20})\/(\d{17,20})\/?$/);
+  if (!messageMatch || messageMatch[1] !== guildId) return null;
+  try {
+    new ButtonBuilder().setCustomId('gv:reaction_gate:validate').setLabel('Verify')
+      .setStyle(ButtonStyle.Secondary).setEmoji(requiredEmoji).toJSON();
+  } catch {
+    return null;
+  }
+  return {
+    guildId: messageMatch[1],
+    channelId: messageMatch[2],
+    messageId: messageMatch[3],
+    messageLink,
+    requiredEmoji,
+  };
+}
+
+function parseReactionCheckinRewardAction(guildId, actionValue) {
+  const match = actionValue.match(/^reaction_checkin_reward:([^;]+);([^;]+);(\d+)$/i);
+  if (!match) return null;
+  const [, messageLink, requiredEmoji, rawAmount] = match;
+  const message = parseReactionMessageTarget(guildId, messageLink, requiredEmoji);
+  const amount = Number(rawAmount);
+  if (!message || !Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) return null;
+  return { ...message, amount };
+}
+
+function parseReactionGateAction(db, guildId, actionValue) {
+  const match = actionValue.match(/^reaction_gate:([^;]+);([^;]+);([a-f0-9]{32})$/i);
+  if (!match) return null;
+  const [, messageLink, requiredEmoji, destinationPanelId] = match;
+  const message = parseReactionMessageTarget(guildId, messageLink, requiredEmoji);
+  if (!message) return null;
+  const destination = db.prepare(`
+    SELECT panel_id, name FROM custom_panels
+    WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL
+  `).get(destinationPanelId, guildId);
+  if (!destination) return null;
+  return {
+    ...message,
+    destinationPanelId,
+    destinationPanelName: destination.name,
+  };
 }
 
 function parsePanelButtons(db, guildId, text) {
@@ -761,6 +896,10 @@ function validStoredAction(db, guildId, actionType, actionValue) {
       && Boolean(db.prepare('SELECT form_id FROM universal_forms WHERE form_id = ? AND guild_id = ?').get(actionValue, guildId));
   }
   if (actionType !== 'panel') return false;
+  if (actionValue.startsWith('reaction_checkin_reward:')) {
+    return Boolean(parseReactionCheckinRewardAction(guildId, actionValue));
+  }
+  if (actionValue.startsWith('reaction_gate:')) return Boolean(parseReactionGateAction(db, guildId, actionValue));
   if (navigablePanels.has(actionValue)) return true;
   if (actionValue.startsWith('url:')) return validImageUrl(actionValue.slice(4));
   if (actionValue.startsWith('role:') || actionValue.startsWith('channel:')) {
@@ -883,11 +1022,272 @@ function customPanelMenu(db, guildId) {
   return rows;
 }
 
+function formatRequiredReaction(emoji) {
+  const custom = emoji.match(/^<a?:[a-zA-Z0-9_]+:(\d{17,20})>$/);
+  return custom ? custom[1] : emoji;
+}
+
+async function memberHasRequiredReaction(reaction, userId) {
+  let after;
+  while (true) {
+    const users = await reaction.users.fetch({ limit: 100, ...(after ? { after } : {}) });
+    if (users.has(userId)) return true;
+    if (users.size < 100) return false;
+    after = [...users.values()].at(-1)?.id;
+    if (!after) return false;
+  }
+}
+
+function reactionEmojiMatches(candidate, requiredEmoji) {
+  const customEmoji = requiredEmoji.match(/^<a?:[a-zA-Z0-9_]+:(\d{17,20})>$/);
+  if (customEmoji) return candidate.emoji.id === customEmoji[1];
+  const normalize = (emoji) => String(emoji ?? '').normalize('NFC').replace(/[\uFE0E\uFE0F]/g, '');
+  return !candidate.emoji.id && normalize(candidate.emoji.name) === normalize(requiredEmoji);
+}
+
+async function verifyRequiredReaction(interaction, gate) {
+  const channel = await interaction.client.channels.fetch(gate.channelId);
+  if (!channel?.isTextBased() || channel.guildId !== interaction.guildId || !channel.messages?.fetch) {
+    return { error: 'I could not access the configured reaction message in this server.' };
+  }
+  const botMember = interaction.guild?.members?.me
+    ?? (interaction.guild?.members?.fetchMe ? await interaction.guild.members.fetchMe() : null);
+  const permissions = botMember ? channel.permissionsFor(botMember) : null;
+  if (!permissions?.has(PermissionFlagsBits.ViewChannel)
+    || !permissions.has(PermissionFlagsBits.ReadMessageHistory)) {
+    return { error: 'The bot needs View Channel and Read Message History access to check the required reaction.' };
+  }
+  const message = await channel.messages.fetch({ message: gate.messageId, force: true });
+  if (message.guildId !== interaction.guildId) {
+    return { error: 'The configured reaction message is not in this server.' };
+  }
+  const reaction = message.reactions.cache.find((candidate) => reactionEmojiMatches(candidate, gate.requiredEmoji));
+  return { reacted: Boolean(reaction && await memberHasRequiredReaction(reaction, interaction.user.id)) };
+}
+
+function reactionGatePromptPayload(db, gate, interaction) {
+  const panelEditor = require('./panelEditor');
+  const embed = panelEditor.renderPanelEmbed(db, 'reaction_gate_denied', {
+    member: `<@${interaction.user.id}>`,
+    required_reaction: gate.requiredEmoji,
+    reaction_message_url: `https://discord.com/channels/${gate.guildId}/${gate.channelId}/${gate.messageId}`,
+    destination_panel: gate.destinationPanelName,
+  });
+  const settings = panelEditor.getPanelEditorConfig(db, 'reaction_gate_denied');
+  const container = new ContainerBuilder().setAccentColor(embed.data.color ?? config.EMBED_COLORS.warning);
+  const image = embed.data.image?.url;
+  if (image && settings.headerImagePosition === 'top') {
+    const galleryItem = new MediaGalleryItemBuilder().setURL(image);
+    if (settings.headerImageAltText) galleryItem.setDescription(settings.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(galleryItem));
+    if (settings.imageDividerEnabled) container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  }
+  if (embed.data.author?.name) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`*${embed.data.author.name}*`));
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${embed.data.title ?? '🔒 Reaction Required'}`));
+  if (settings.titleDividerEnabled) container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  if (embed.data.description) {
+    for (let offset = 0; offset < embed.data.description.length; offset += 4000) {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(embed.data.description.slice(offset, offset + 4000)));
+    }
+  }
+  for (const field of embed.data.fields ?? []) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`**${field.name}**\n${field.value}`));
+  }
+  if (embed.data.footer?.text) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${embed.data.footer.text}`));
+  if (image && settings.headerImagePosition === 'bottom') {
+    const galleryItem = new MediaGalleryItemBuilder().setURL(image);
+    if (settings.headerImageAltText) galleryItem.setDescription(settings.headerImageAltText);
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(galleryItem));
+    if (settings.imageDividerEnabled) container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  }
+  if (settings.buttonDividerEnabled) container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  const linkButton = new ButtonBuilder()
+    .setStyle(ButtonStyle.Link)
+    .setLabel(settings.buttonLabels[0]?.label || 'React to the message')
+    .setURL(`https://discord.com/channels/${gate.guildId}/${gate.channelId}/${gate.messageId}`);
+  if (settings.buttonLabels[0]?.emoji) linkButton.setEmoji(settings.buttonLabels[0].emoji);
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(linkButton));
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
+    ephemeral: true,
+    allowedMentions: { parse: [] },
+  };
+}
+
+async function handleReactionGate(interaction, ctx, actionValue) {
+  const gate = parseReactionGateAction(ctx.db, interaction.guildId, actionValue);
+  if (!gate) {
+    return interaction.reply({ content: 'This reaction gate is no longer configured correctly.', ephemeral: true });
+  }
+  if (typeof interaction.deferReply === 'function' && !interaction.deferred && !interaction.replied) {
+    await interaction.deferReply({ ephemeral: true });
+  }
+  const respond = (payload) => interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(payload)
+    : interaction.reply({ ...payload, ephemeral: true });
+
+  try {
+    const verification = await verifyRequiredReaction(interaction, gate);
+    if (verification.error) return respond({ content: verification.error });
+    if (!verification.reacted) {
+      return respond(reactionGatePromptPayload(ctx.db, gate, interaction));
+    }
+    const destination = panelById(ctx.db, gate.destinationPanelId, interaction.guildId);
+    if (!destination) {
+      return respond({ content: 'The destination custom panel is no longer available. Ask staff to configure the gate again.' });
+    }
+    return respond({
+      ...panelPreviewPayload(ctx.db, destination, {
+        variables: {
+          member: `<@${interaction.user.id}>`,
+          member_id: interaction.user.id,
+          member_name: interaction.user.globalName ?? interaction.user.username ?? '',
+          member_count: interaction.guild?.memberCount ?? '',
+          server_name: interaction.guild?.name ?? '',
+          server_id: interaction.guildId,
+        },
+      }),
+      ephemeral: true,
+    });
+  } catch (error) {
+    console.error(`Could not verify reaction gate for message ${gate.messageId}:`, error.message);
+    return respond({ content: 'I could not verify the required reaction right now. Please try again later.' });
+  }
+}
+
+function reactionClaimPromptPayload(gate) {
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.warning)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `React with ${gate.requiredEmoji} to [the required message](https://discord.com/channels/${gate.guildId}/${gate.channelId}/${gate.messageId}), then press this button again to claim your reward and check in.`,
+    ))
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setStyle(ButtonStyle.Link)
+        .setLabel('Open Required Message')
+        .setURL(`https://discord.com/channels/${gate.guildId}/${gate.channelId}/${gate.messageId}`),
+    ));
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
+async function claimReactionCheckinReward(interaction, ctx, actionValue, actionId, panelId) {
+  if (!actionId || !panelId) {
+    return interaction.reply({ content: 'This reaction-gated reward is not attached to a valid panel action.', ephemeral: true });
+  }
+  const gate = parseReactionCheckinRewardAction(interaction.guildId, actionValue);
+  if (!gate) {
+    return interaction.reply({ content: 'This reaction-gated reward is no longer configured correctly.', ephemeral: true });
+  }
+  if (typeof interaction.deferReply === 'function' && !interaction.deferred && !interaction.replied) {
+    await interaction.deferReply({ ephemeral: true });
+  }
+  const respond = (payload) => interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(payload)
+    : interaction.reply({ ...payload, ephemeral: true });
+  let verification;
+  try {
+    verification = await verifyRequiredReaction(interaction, gate);
+  } catch (error) {
+    console.error(`Could not verify reaction for custom panel reward ${panelId}:`, error.message);
+    return respond({ content: 'I could not verify the required reaction right now. Your check-in and reward were not recorded.' });
+  }
+  if (verification.error) return respond({ content: verification.error });
+  if (!verification.reacted) return respond(reactionClaimPromptPayload(gate));
+
+  const economy = require('./economy');
+  const now = new Date().toISOString();
+  const actionKey = interaction.values?.[0] ?? interaction.customId;
+  const idempotencyKey = `custom_panel_reaction_reward:${interaction.guildId}:${interaction.user.id}:${actionKey}`;
+  let result;
+  try {
+    result = ctx.db.transaction(() => {
+      if (ctx.db.prepare('SELECT 1 FROM economy_transactions WHERE idempotency_key = ?').get(idempotencyKey)) {
+        return { alreadyClaimed: true };
+      }
+      const account = economy.ensureEconomyAccount(ctx.db, interaction.user.id, now);
+      const walletAfter = account.wallet_balance + gate.amount;
+      const lifetimeAfter = account.lifetime_earnings + gate.amount;
+      if (!Number.isSafeInteger(walletAfter) || !Number.isSafeInteger(lifetimeAfter)) {
+        throw new Error('This reward would exceed the safe account balance limit.');
+      }
+      ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+        .run(walletAfter, lifetimeAfter, interaction.user.id);
+      ctx.db.prepare(`
+        INSERT INTO custom_panel_checkins (panel_id, action_id, count) VALUES (?, ?, 1)
+        ON CONFLICT(panel_id, action_id) DO UPDATE SET count = count + 1
+      `).run(panelId, actionId);
+      const checkinCount = ctx.db.prepare(
+        'SELECT COALESCE(SUM(count), 0) AS count FROM custom_panel_checkins WHERE panel_id = ?',
+      ).get(panelId).count;
+      economy.recordEconomyTransaction(ctx.db, {
+        userId: interaction.user.id,
+        type: 'custom_panel_reward',
+        amount: gate.amount,
+        walletAfter,
+        bankAfter: account.bank_balance,
+        description: 'Reaction-gated custom panel check-in reward',
+        metadata: { panelAction: actionValue },
+        idempotencyKey,
+        now,
+      });
+      return { alreadyClaimed: false, walletAfter, checkinCount };
+    })();
+  } catch (error) {
+    console.error(`Could not grant reaction-gated custom panel reward for ${panelId}:`, error);
+    return respond({ content: 'I could not grant this reward. Your check-in was not recorded; please try again or contact staff.' });
+  }
+  if (result.alreadyClaimed) {
+    return respond({ content: 'You already claimed this reward and checked in.' });
+  }
+
+  let refreshFailed = false;
+  const panel = panelById(ctx.db, panelId, interaction.guildId);
+  if (panel?.channel_id && panel.message_id) {
+    try {
+      const channel = await interaction.client.channels.fetch(panel.channel_id);
+      if (!channel?.isTextBased() || channel.guildId !== interaction.guildId) {
+        throw new Error('The published custom panel channel is unavailable.');
+      }
+      const message = await channel.messages.fetch(panel.message_id);
+      if (!message) throw new Error('The published custom panel message is unavailable.');
+      await message.edit(panelPreviewPayload(ctx.db, panel));
+    } catch (error) {
+      refreshFailed = true;
+      console.error(`Could not refresh check-in counter for custom panel ${panelId}:`, error.message);
+    }
+  }
+  const currencyName = economy.getEconomySettings(ctx.db).currencyName;
+  return respond({
+    content: `You are checked in! **Check-ins:** ${result.checkinCount.toLocaleString('en-US')}. You received **${gate.amount.toLocaleString('en-US')} ${currencyName}**.${refreshFailed ? ' Your reward was granted, but the panel counter could not refresh; please contact staff.' : ''}`,
+    allowedMentions: { parse: [] },
+  });
+}
+
 async function executePanelAction(interaction, ctx, actionType, actionValue, actionId = null, panelId = null) {
+  if (actionType === 'feature' && actionValue === 'review') {
+    if (panelId) return require('./panelReviews').recordPanelReview(interaction, ctx, 'custom', panelId);
+    const sessionMatch = String(actionId ?? '').match(/^session:(\d+):\d+$/);
+    if (sessionMatch) return require('./panelReviews').recordPanelReview(interaction, ctx, 'session', sessionMatch[1]);
+    return interaction.reply({ content: 'This review button is not attached to a supported panel.', ephemeral: true });
+  }
   if (actionType === 'form') {
     return require('./universalForms').openUniversalFormById(interaction, ctx, actionValue);
   }
   if (actionType === 'panel') {
+    if (actionValue.startsWith('reaction_gate:')) {
+      return handleReactionGate(interaction, ctx, actionValue);
+    }
+    if (actionValue.startsWith('reaction_checkin_reward:')) {
+      return claimReactionCheckinReward(interaction, ctx, actionValue, actionId, panelId);
+    }
     if (actionValue === 'support_ticket') return openSupportTicket(interaction, ctx);
     if (actionValue.startsWith('reply-panel:')) {
       const panelId = actionValue.slice(12);
@@ -1085,6 +1485,27 @@ async function executePanelAction(interaction, ctx, actionType, actionValue, act
       sessionActions[actionValue],
     );
   }
+  if (actionValue === 'public_leaderboard') {
+    const channelId = getConfigValue(ctx.db, 'ECONOMY_LEADERBOARD_PANEL_CHANNEL_ID');
+    const messageId = getConfigValue(ctx.db, 'ECONOMY_LEADERBOARD_PANEL_MESSAGE_ID');
+    if (!validId(channelId) || !validId(messageId)) {
+      return interaction.reply({
+        content: 'The public Economy Leaderboard has not been published yet. Staff can publish it from Panel Editor.',
+        ephemeral: true,
+      });
+    }
+    return interaction.reply({
+      content: 'Open the public Economy Leaderboard:',
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setStyle(ButtonStyle.Link)
+          .setLabel('View Leaderboard')
+          .setEmoji('🏆')
+          .setURL(`https://discord.com/channels/${interaction.guildId}/${channelId}/${messageId}`),
+      )],
+      ephemeral: true,
+    });
+  }
   const routes = {
     wallet: ['economy', 'gv:economy:wallet'],
     work: ['economy', 'gv:economy:work'],
@@ -1281,6 +1702,16 @@ async function handleSupportTicketClose(interaction, ctx) {
 
 async function handleCustomPanelButton(interaction, ctx) {
   if (interaction.customId.startsWith('gv:support_ticket:')) return handleSupportTicketClose(interaction, ctx);
+  const permanentGate = interaction.customId.match(/^gv:reaction_gate:permanent:([a-z_]+)$/);
+  if (permanentGate) {
+    const gate = ctx.db.prepare(`
+      SELECT * FROM panel_reaction_gate_actions
+      WHERE guild_id = ? AND panel_key = ?
+    `).get(interaction.guildId, permanentGate[1]);
+    if (!gate) return interaction.reply({ content: 'This reaction gate is no longer configured.', ephemeral: true });
+    return handleReactionGate(interaction, ctx,
+      `reaction_gate:${gate.message_link};${gate.required_emoji};${gate.destination_panel_id}`);
+  }
   if (!interaction.customId.startsWith('gv:custom_panel:')) return null;
   if (interaction.customId.startsWith('gv:custom_panel:button:')) {
     const buttonId = interaction.customId.slice('gv:custom_panel:button:'.length);
@@ -1537,12 +1968,41 @@ async function handleCustomPanelModal(interaction, ctx) {
     if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
     const parsed = parsePanelButtons(ctx.db, interaction.guildId, interaction.fields.getTextInputValue('buttons'));
     if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
+    const requireReaction = interaction.fields.getCheckboxGroup('require-reaction').includes('required');
+    let buttons = parsed.buttons;
+    if (requireReaction) {
+      const messageLink = interaction.fields.getTextInputValue('reaction-message-link').trim();
+      const requiredEmoji = interaction.fields.getTextInputValue('reaction-emoji').trim();
+      if (!parseReactionMessageTarget(interaction.guildId, messageLink, requiredEmoji)) {
+        return interaction.reply({
+          content: 'Enter a valid same-server Discord message link and the exact Unicode or custom reaction emoji.',
+          ephemeral: true,
+        });
+      }
+      const rewardButtons = buttons.filter((button) => (
+        button.type === 'panel' && /^reward:\d+$/.test(button.value)
+      ));
+      if (!rewardButtons.length) {
+        return interaction.reply({
+          content: 'Add at least one `reward:<amount>` button action before enabling the reaction requirement.',
+          ephemeral: true,
+        });
+      }
+      buttons = buttons.map((button) => (
+        button.type === 'panel' && /^reward:\d+$/.test(button.value)
+          ? {
+            ...button,
+            value: `reaction_checkin_reward:${messageLink};${requiredEmoji};${button.value.slice(7)}`,
+          }
+          : button
+      ));
+    }
     const hasDropdown = Boolean(panelDropdown(ctx.db, panel.panel_id));
     const buttonLimit = customPanelButtonLimit(panel, hasDropdown, true);
-    if (parsed.buttons.length > buttonLimit) {
+    if (buttons.length > buttonLimit) {
       return interaction.reply({ content: `This layout supports at most ${buttonLimit} buttons. Remove some buttons or choose a simpler layout.`, ephemeral: true });
     }
-    savePanelButtons(ctx.db, panel.panel_id, parsed.buttons, interaction.user.id);
+    savePanelButtons(ctx.db, panel.panel_id, buttons, interaction.user.id);
     return interaction.reply(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId), 'Button actions saved as a draft.'));
   }
   const dropdownMatch = interaction.customId.match(/^gv:custom_panel:modal:dropdown:([a-f0-9]{32})$/);
@@ -1664,6 +2124,7 @@ module.exports = {
   panelLayoutPayload,
   panelPreviewPayload,
   parsePanelButtons,
+  parseReactionGateAction,
   parsePanelDropdown,
   panelVersionsPayload,
   restorePanelVersion,

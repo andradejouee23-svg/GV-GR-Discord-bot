@@ -504,6 +504,16 @@ async function notifyApplicant(client, db, application, embed, approved) {
   return result ? 'channel' : 'failed';
 }
 
+function publishVehicleMediaButton(vehicle, applicantId) {
+  if (!vehicle.image_url) return [];
+  return [new ActionRowBuilder().addComponents(new ButtonBuilder()
+    .setCustomId(`mgmt:vehicle:publish_media:${applicantId}:${vehicle.id}`)
+    .setLabel(vehicle.media_message_id ? 'Published in Media' : 'Publish Photo to Media')
+    .setEmoji('🖼️')
+    .setStyle(vehicle.media_message_id ? ButtonStyle.Secondary : ButtonStyle.Success)
+    .setDisabled(Boolean(vehicle.media_message_id || vehicle.media_published_at === 'publishing')))];
+}
+
 async function handleApproval(interaction, ctx, applicationId, expectedApplicantId = null) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   processVehicleExpirations(ctx.db);
@@ -535,7 +545,10 @@ async function handleApproval(interaction, ctx, applicationId, expectedApplicant
   }
   const approved = ctx.db.prepare('SELECT * FROM vehicle_applications WHERE id = ?').get(applicationId);
   const embed = decisionEmbed(approved, true);
-  await interaction.update({ embeds: [embed], components: [] });
+  await interaction.update({
+    embeds: [embed],
+    components: publishVehicleMediaButton(approved, approved.applicant_id),
+  });
   const notification = await notifyApplicant(interaction.client, ctx.db, approved, embed, true);
   if (notification !== 'dm') {
     await interaction.followUp({ content: notification === 'channel'
@@ -852,10 +865,7 @@ function vehicleManagementDetailsPayload(vehicle, applicantId, page) {
     actions.push(new ButtonBuilder().setCustomId(`mgmt:vehicle:deny:${applicantId}:${vehicle.id}`).setLabel('Deny').setEmoji('⛔').setStyle(ButtonStyle.Danger));
   }
   if (vehicle.status === 'approved' && vehicle.image_url) {
-    actions.push(new ButtonBuilder()
-      .setCustomId(`mgmt:vehicle:publish_media:${applicantId}:${vehicle.id}`)
-      .setLabel(vehicle.media_message_id ? 'Published in Media' : 'Publish to Media')
-      .setEmoji('🖼️').setStyle(ButtonStyle.Secondary).setDisabled(Boolean(vehicle.media_message_id || vehicle.media_published_at === 'publishing')));
+    actions.push(...publishVehicleMediaButton(vehicle, applicantId)[0].components);
   }
   if (['pending', 'approved'].includes(vehicle.status)) {
     actions.push(new ButtonBuilder().setCustomId(`mgmt:vehicle:edit:${applicantId}:${vehicle.id}`).setLabel('Edit').setEmoji('✏️').setStyle(ButtonStyle.Primary));

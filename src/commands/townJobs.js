@@ -17,6 +17,11 @@ const {
   TextInputStyle,
 } = require('discord.js');
 const config = require('../../config');
+const {
+  appendReviewButton,
+  getPanelReviewSettings,
+  reviewLine,
+} = require('./panelReviews');
 const { ensureManagement } = require('./staff');
 const {
   getConfigValue,
@@ -24,7 +29,7 @@ const {
   setConfigValue,
   validId,
 } = require('../utils/discord');
-const { getPanelEditorConfig, removeStoredPanelHeader } = require('./panelEditor');
+const { appendPanelReactionGateButton, getPanelEditorConfig, removeStoredPanelHeader } = require('./panelEditor');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
 const buttonStyles = {
@@ -149,7 +154,14 @@ function townJobsPanelPayload(db) {
   for (const text of splitTextDisplay(townJobsPanelText(settings))) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
   }
-  for (const row of makeJobComponents(settings.options)) container.addActionRowComponents(row);
+  if (getPanelReviewSettings(db, config.SERVER_ID, 'townjobs').enabled) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `-# ${reviewLine(db, config.SERVER_ID, 'townjobs', 'permanent', 'townjobs')}`,
+    ));
+  }
+  const actionRows = appendPanelReactionGateButton(db, 'townjobs', makeJobComponents(settings.options));
+  appendReviewButton(db, config.SERVER_ID, 'townjobs', 'permanent', 'townjobs', actionRows);
+  for (const row of actionRows) container.addActionRowComponents(row);
   return applyPanelButtonPosition({
     flags: MessageFlags.IsComponentsV2,
     embeds: [],

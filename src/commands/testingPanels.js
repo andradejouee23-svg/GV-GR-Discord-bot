@@ -25,7 +25,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
-const { makeEmbed, validId } = require('../utils/discord');
+const { getConfigValue, makeEmbed, validId } = require('../utils/discord');
 const { getPanelEditorConfig, renderPanelEmbed } = require('./panelEditor');
 
 const draftLifetimeMs = 30 * 60_000;
@@ -507,7 +507,16 @@ function testingQuestionPayload(panel, questions, draft) {
   };
 }
 
-function testingResultPayload(db, panel, userId, passed, score, total, retakeCustomId = `gv:testing_panel:retake:${panel.panel_id}`) {
+function testingResultPayload(
+  db,
+  panel,
+  userId,
+  passed,
+  score,
+  total,
+  retakeCustomId = `gv:testing_panel:retake:${panel.panel_id}`,
+  publishCustomId = null,
+) {
   const resultPanelKey = passed ? 'testing_pass_result' : 'testing_fail_result';
   const testName = String(panel.test_name ?? panel.title ?? panel.name ?? 'Knowledge Test').trim() || 'Knowledge Test';
   const resultEmbed = renderPanelEmbed(db, resultPanelKey, {
@@ -571,18 +580,29 @@ function testingResultPayload(db, panel, userId, passed, score, total, retakeCus
         .setSpacing(SeparatorSpacingSize.Small));
     }
   }
+  const resultButtons = [];
+  if (publishCustomId) {
+    resultButtons.push(new ButtonBuilder()
+      .setCustomId(publishCustomId)
+      .setLabel('Publish Your Results')
+      .setEmoji('📣')
+      .setStyle(ButtonStyle.Success));
+  }
   if (!passed) {
+    const retake = new ButtonBuilder()
+      .setCustomId(retakeCustomId)
+      .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')
+      .setStyle(ButtonStyle.Primary);
+    if (settings.buttonLabels[0]?.emoji) retake.setEmoji(settings.buttonLabels[0].emoji);
+    resultButtons.push(retake);
+  }
+  if (resultButtons.length) {
     if (settings.buttonDividerEnabled) {
       container.addSeparatorComponents(new SeparatorBuilder()
         .setDivider(true)
         .setSpacing(SeparatorSpacingSize.Small));
     }
-    const button = new ButtonBuilder()
-      .setCustomId(retakeCustomId)
-      .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')
-      .setStyle(ButtonStyle.Primary);
-    if (settings.buttonLabels[0]?.emoji) button.setEmoji(settings.buttonLabels[0].emoji);
-    container.addActionRowComponents(new ActionRowBuilder().addComponents(button));
+    container.addActionRowComponents(new ActionRowBuilder().addComponents(resultButtons));
   }
   return {
     flags: MessageFlags.IsComponentsV2,
@@ -590,6 +610,118 @@ function testingResultPayload(db, panel, userId, passed, score, total, retakeCus
     components: [container],
     allowedMentions: { parse: [] },
   };
+}
+
+function testingResultSubmission(db, submissionId, userId, guildId) {
+  const panel = db.prepare(`
+    SELECT s.submission_id, s.guild_id, s.user_id, s.result_score, s.result_status,
+      p.title AS test_name, p.passing_score,
+      (SELECT COUNT(*) FROM testing_panel_questions q WHERE q.panel_id = p.panel_id) AS total
+    FROM testing_panel_submissions s
+    JOIN testing_panels p ON p.panel_id = s.panel_id
+    WHERE s.submission_id = ? AND s.guild_id = ? AND s.user_id = ?
+  `).get(submissionId, guildId, userId);
+  if (panel) return { ...panel, source_type: 'testing_panel' };
+  const form = db.prepare(`
+    SELECT s.submission_id, s.guild_id, s.user_id, s.result_score, s.result_status,
+      f.name AS test_name, f.passing_score,
+      (SELECT COUNT(*) FROM universal_form_questions q WHERE q.form_id = f.form_id) AS total
+    FROM universal_form_submissions s
+    JOIN universal_forms f ON f.form_id = s.form_id
+    WHERE s.submission_id = ? AND s.guild_id = ? AND s.user_id = ?
+  `).get(submissionId, guildId, userId);
+  return form ? { ...form, source_type: 'universal_form' } : null;
+}
+
+async function handleTestingResultPublishButton(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:testing_result:publish:([a-f0-9]{32})$/);
+  if (!match) return null;
+  const [, submissionId] = match;
+  const submission = testingResultSubmission(ctx.db, submissionId, interaction.user.id, interaction.guildId);
+  if (!submission || !['passed', 'failed'].includes(submission.result_status)) {
+    return interaction.reply({ content: 'This result is not available to publish from your account.', ephemeral: true });
+  }
+  const channelId = getConfigValue(ctx.db, 'VEHICLE_MEDIA_CHANNEL_ID');
+  if (!validId(channelId)) {
+    return interaction.reply({ content: 'Approved Vehicle Media is not configured. Ask staff to set it with `/staffconfig channel` first.', ephemeral: true });
+  }
+  let channel;
+  try {
+    channel = await interaction.client.channels.fetch(channelId);
+  } catch (error) {
+    console.error(`Could not fetch result publication channel ${channelId}:`, error.message);
+    return interaction.reply({ content: 'I could not access the configured Approved Vehicle Media channel.', ephemeral: true });
+  }
+  if (!channel?.isTextBased() || !channel.send || channel.guildId !== interaction.guildId) {
+    return interaction.reply({ content: 'The configured Approved Vehicle Media channel is unavailable in this server.', ephemeral: true });
+  }
+  const permissions = channel.permissionsFor(interaction.guild?.members?.me);
+  if (!permissions?.has(PermissionFlagsBits.ViewChannel)
+    || !permissions.has(PermissionFlagsBits.SendMessages)
+    || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
+    return interaction.reply({ content: 'The bot needs View Channel, Send Messages, and Embed Links in Approved Vehicle Media.', ephemeral: true });
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const previous = ctx.db.prepare(`
+    SELECT status, attempt_count, last_attempt_at FROM testing_result_publications
+    WHERE source_type = ? AND submission_id = ?
+  `).get(submission.source_type, submissionId);
+  if (previous?.status === 'published') {
+    return interaction.reply({ content: 'You have already published this test result.', ephemeral: true });
+  }
+  if (previous?.status === 'publishing') {
+    return interaction.reply({ content: 'This result is already being published. Please wait for it to finish.', ephemeral: true });
+  }
+  if (previous?.attempt_count >= 3) {
+    return interaction.reply({ content: 'This result has reached its safe retry limit. Please contact staff if it still needs to be published.', ephemeral: true });
+  }
+  const recentAttempt = ctx.db.prepare(`
+    SELECT last_attempt_at FROM testing_result_publications
+    WHERE guild_id = ? AND user_id = ? ORDER BY last_attempt_at DESC LIMIT 1
+  `).get(interaction.guildId, interaction.user.id);
+  if (recentAttempt && now.getTime() - Date.parse(recentAttempt.last_attempt_at) < 15_000) {
+    return interaction.reply({ content: 'Please wait a few seconds before publishing another test result.', ephemeral: true });
+  }
+  const claim = ctx.db.prepare(`
+    INSERT INTO testing_result_publications
+      (source_type, submission_id, guild_id, user_id, status, attempt_count, last_attempt_at)
+    VALUES (?, ?, ?, ?, 'publishing', 1, ?)
+    ON CONFLICT(source_type, submission_id) DO UPDATE SET
+      status = 'publishing', attempt_count = attempt_count + 1, last_attempt_at = excluded.last_attempt_at
+    WHERE status = 'failed' AND attempt_count < 3
+      AND last_attempt_at <= ?
+  `).run(submission.source_type, submissionId, interaction.guildId, interaction.user.id, nowIso,
+    new Date(now.getTime() - 60_000).toISOString());
+  if (!claim.changes) {
+    return interaction.reply({ content: 'This result has reached its safe retry limit. Please contact staff if it still needs to be published.', ephemeral: true });
+  }
+
+  const passed = submission.result_status === 'passed';
+  const score = submission.result_score;
+  const total = submission.total;
+  try {
+    const embed = makeEmbed(
+      passed ? config.EMBED_COLORS.active : config.EMBED_COLORS.error,
+      `${passed ? '🏅' : '📝'} ${submission.test_name} • ${passed ? 'PASSED' : 'NOT PASSED'}`,
+      `**Participant:** <@${submission.user_id}>\n**Score:** ${score}/${total} (${total > 0 ? Math.round((score / total) * 100) : 0}%)\n**Passing score:** ${submission.passing_score}/${total}`,
+    ).setFooter({ text: 'GV GR • Shared test result' });
+    const message = await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+    ctx.db.prepare(`
+      UPDATE testing_result_publications
+      SET status = 'published', published_at = ?, channel_id = ?, message_id = ?
+      WHERE source_type = ? AND submission_id = ? AND status = 'publishing'
+    `).run(new Date().toISOString(), channel.id, message.id, submission.source_type, submissionId);
+    return interaction.reply({ content: `Your test result was published to <#${channel.id}>.`, ephemeral: true });
+  } catch (error) {
+    ctx.db.prepare(`
+      UPDATE testing_result_publications SET status = 'failed'
+      WHERE source_type = ? AND submission_id = ? AND status = 'publishing'
+    `).run(submission.source_type, submissionId);
+    console.error(`Could not publish test result ${submissionId}:`, error.message);
+    return interaction.reply({ content: 'I could not publish this result. Please try again later.', ephemeral: true });
+  }
 }
 
 async function openTestingPanelById(interaction, ctx, panelId, { preview = false } = {}) {
@@ -726,7 +858,8 @@ async function handleTestingPanelAnswer(interaction, ctx) {
       console.error(`Could not deliver Testing Panel result ${submissionId}:`, error.message);
     }
   }
-  const result = testingResultPayload(ctx.db, panel, interaction.user.id, passed, score, questions.length);
+  const result = testingResultPayload(ctx.db, panel, interaction.user.id, passed, score, questions.length,
+    undefined, `gv:testing_result:publish:${submissionId}`);
   return interaction.deferred && typeof interaction.editReply === 'function'
     ? interaction.editReply(result)
     : interaction.update(result);
@@ -901,6 +1034,7 @@ module.exports = {
   configureTestingPanel,
   configureTestingPanelPresentation,
   testingResultPayload,
+  handleTestingResultPublishButton,
   addOrUpdateTestingQuestion,
   configureTestingQuestionImage,
   deleteTestingQuestion,

@@ -14,6 +14,7 @@ const {
   configureTestingQuestionImage,
   createTestingPanel,
   handleTestingPanelAnswer,
+  handleTestingResultPublishButton,
   handleTestingPanelButton,
   handleTestingPanelLinkedButton,
   handleTestingPanelModal,
@@ -174,9 +175,13 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   const completedPanel = completed.components[0].toJSON();
   assert.match(JSON.stringify(completedPanel), /Test Passed|PASSED/);
   assert.match(JSON.stringify(completedPanel), /Great job!/);
+  assert.match(JSON.stringify(completedPanel), /Publish Your Results/);
   assert.doesNotMatch(JSON.stringify(completedPanel), /Retake Test/);
   assert.ok(completedPanel.components.filter((component) => component.type === 14).length >= 1);
-  assert.notEqual(completedPanel.components.at(-1).type, 1);
+  assert.equal(completedPanel.components.at(-1).type, 1);
+  const publishCustomId = completedPanel.components.at(-1).components
+    .find((component) => component.custom_id?.startsWith('gv:testing_result:publish:'))?.custom_id;
+  assert.ok(publishCustomId);
   assert.deepEqual(events, ['defer', 'editReply']);
   const submission = db.prepare('SELECT * FROM testing_panel_submissions WHERE panel_id = ?').get(panelId);
   assert.equal(submission.result_score, 2);
@@ -184,6 +189,30 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   assert.equal(sent.length, 1);
   assert.match(sent[0].embeds[0].data.description, /Score:/);
   assert.deepEqual(grantedRoles, [roleId]);
+
+  setConfigValue(db, 'VEHICLE_MEDIA_CHANNEL_ID', channelId);
+  const publicPosts = [];
+  const publisher = {
+    customId: publishCustomId,
+    guildId,
+    guild: { members: { me: {} } },
+    user: { id: memberId },
+    client: { channels: { fetch: async (id) => ({
+      id,
+      guildId,
+      isTextBased: () => true,
+      permissionsFor: () => ({ has: () => true }),
+      send: async (payload) => { publicPosts.push(payload); return { id: 'public-panel-result' }; },
+    }) } },
+    reply: async (payload) => payload,
+  };
+  const publishReply = await handleTestingResultPublishButton(publisher, { db });
+  assert.match(publishReply.content, /published to/);
+  assert.equal(publicPosts.length, 1);
+  assert.match(publicPosts[0].embeds[0].data.title, /GV GR Knowledge Test • PASSED/);
+  const duplicatePublish = await handleTestingResultPublishButton(publisher, { db });
+  assert.match(duplicatePublish.content, /already published/);
+  assert.equal(publicPosts.length, 1);
 
   const retake = await handleTestingPanelAnswer({
     customId: `gv:testing_panel:retake:${panelId}`,
