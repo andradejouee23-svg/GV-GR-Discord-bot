@@ -75,8 +75,11 @@ const panelTemplateVariableGuide = {
   giveaway: [
     '{{prize}} — displayed prize description',
     '{{winner_count}} — winner count',
+    '{{winner}} — winner mention or no eligible entries',
+    '{{winners}} — all winner mentions',
     '{{entries}} — current entry count',
     '{{ends_at}} — relative end time',
+    '{{status}} — Open or Ended',
     '{{role_id}} — required entry role or None',
     '{{reward_type}} — text, role, money, or both',
     '{{reward_role}} — prize role or None',
@@ -534,7 +537,7 @@ function textModal(draft) {
   const templateHints = {
     economy_games: 'Tokens: {{max_bet}}, {{currency}}',
     economy_game_result: 'Tokens: {{game_name}}, {{player_id}}, {{result}}, {{wager}}, {{payout}}',
-    giveaway: 'Tokens: {{prize}}, {{winner_count}}, {{entries}}, {{ends_at}}, {{reward_type}}, {{reward_role}}, {{reward_amount}}',
+    giveaway: 'Tokens: {{prize}}, {{winner_count}}, {{winner}}, {{winners}}, {{entries}}, {{ends_at}}, {{status}}, {{role_id}}, {{reward_type}}, {{reward_role}}, {{reward_amount}}',
   };
   return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle(`Edit ${panelDefinitions[draft.panel_key].label}`)
     .addComponents(

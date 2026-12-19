@@ -9,13 +9,21 @@ const { ensureManagement } = require('./staff');
 const { getPanelEditorConfig, renderPanelEmbed } = require('./panelEditor');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
-function giveawayVariables(giveaway, entryCount) {
+function giveawayVariables(giveaway, entryCount, winners = null) {
   const rewardRole = giveaway.reward_role_id ? `<@&${giveaway.reward_role_id}>` : 'None';
+  const winnerTags = winners === null
+    ? 'Not selected yet'
+    : winners.length
+      ? winners.map((id) => `<@${id}>`).join(', ')
+      : 'No eligible entries';
   return {
     prize: giveaway.prize,
     winner_count: String(giveaway.winner_count),
+    winner: winnerTags,
+    winners: winnerTags,
     entries: String(entryCount),
     ends_at: `<t:${Math.floor(Date.parse(giveaway.ends_at) / 1000)}:R>`,
+    status: giveaway.status === 'ended' ? 'Ended' : 'Open',
     role_id: giveaway.role_id ? `<@&${giveaway.role_id}>` : 'None',
     reward_type: giveaway.reward_type ?? 'text',
     reward_role: rewardRole,
@@ -29,7 +37,7 @@ function giveawayEntryButton(db, giveaway, disabled = false) {
   const button = new ButtonBuilder()
     .setCustomId(`gv:giveaway:enter:${giveaway.giveaway_id}`)
     .setLabel(override.label || 'Enter Giveaway')
-    .setStyle(ButtonStyle.Primary)
+    .setStyle(disabled ? ButtonStyle.Success : ButtonStyle.Primary)
     .setDisabled(disabled);
   button.setEmoji(override.emoji || '🎉');
   return button;
@@ -52,12 +60,23 @@ function giveawayPayload(db, giveaway, entries = null) {
 function giveawayEndedPayload(db, giveaway, winners) {
   const entryCount = db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries WHERE giveaway_id = ?')
     .get(giveaway.giveaway_id).count;
-  const embed = renderPanelEmbed(db, 'giveaway', giveawayVariables(giveaway, entryCount));
-  embed.setTitle(`${embed.data.title || 'Giveaway'} • Ended`.slice(0, 256));
-  const result = winners.length
-    ? `**Winner${winners.length === 1 ? '' : 's'}:** ${winners.map((id) => `<@${id}>`).join(', ')}`
-    : '**Result:** No eligible entries.';
-  embed.setDescription(`${embed.data.description || ''}\n\n${result}`.trim().slice(0, 4096));
+  const variables = giveawayVariables(giveaway, entryCount, winners);
+  const embed = renderPanelEmbed(db, 'giveaway', variables);
+  embed.setTitle(`${embed.data.title || 'Giveaway'} • Winners`.slice(0, 256));
+  const endedDetails = [
+    `🏆 **${winners.length ? `Winner${winners.length === 1 ? '' : 's'}` : 'Result'}:** ${variables.winners}`,
+    `**Prize:** ${variables.prize}`,
+    `**Winner slots:** ${variables.winner_count}`,
+    `**Entries:** ${variables.entries}`,
+    `**Status:** ${variables.status}`,
+    `**Eligible role:** ${variables.role_id}`,
+    `**Reward:** ${variables.reward_type} • ${variables.reward_role} • ${variables.reward_amount}`,
+    `**Ended:** <t:${Math.floor(Date.parse(giveaway.ends_at) / 1000)}:F>`,
+  ].join('\n');
+  const descriptionBudget = Math.max(0, 4096 - endedDetails.length - 2);
+  const configuredDescription = embed.data.description?.slice(0, descriptionBudget).trimEnd() ?? '';
+  embed.setDescription(`${configuredDescription ? `${configuredDescription}\n\n` : ''}${endedDetails}`);
+  embed.setColor(0x36A765);
   const footer = embed.data.footer?.text;
   embed.setFooter({ text: `${footer ? `${footer} • ` : ''}Giveaway ID: ${giveaway.giveaway_id}`.slice(0, 2048) });
   const panelConfig = getPanelEditorConfig(db, 'giveaway');
@@ -65,7 +84,11 @@ function giveawayEndedPayload(db, giveaway, winners) {
     embeds: [embed],
     components: [new ActionRowBuilder().addComponents(giveawayEntryButton(db, giveaway, true))],
     allowedMentions: { users: winners, parse: [] },
-  }, panelConfig.buttonPosition, panelConfig);
+  }, panelConfig.buttonPosition, {
+    ...panelConfig,
+    titleDividerEnabled: true,
+    buttonDividerEnabled: true,
+  });
 }
 
 async function updateGiveawayMessage(client, db, giveaway) {

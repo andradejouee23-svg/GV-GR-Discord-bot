@@ -26,6 +26,14 @@ function openStore(t) {
 test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [roleId]);
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO panel_editor_configs (
+      panel_key, title, description, color_hex, title_divider_enabled,
+      button_divider_enabled, button_position, updated_by, updated_at
+    ) VALUES ('giveaway', '🎁 {{prize}}', 'Prize: {{prize}} • Winner: {{winner}} • {{status}}',
+      '#123ABC', 0, 0, 'inside', ?, ?)
+  `).run(managerId, now);
   const guild = {
     ownerId: 'owner',
     members: {
@@ -93,6 +101,28 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   }
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries').get().count, 2);
 
+  const updatedPrize = 'Updated Community Prize';
+  await handleGiveawayCommand({
+    commandName: 'giveaway',
+    guildId,
+    guild,
+    user: { id: managerId },
+    client: giveawayClient,
+    options: {
+      getSubcommand: () => 'edit',
+      getString: (key) => key === 'giveaway-id' ? giveaway.giveaway_id : key === 'prize' ? updatedPrize : null,
+      getInteger: () => null,
+      getRole: () => null,
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  const activePanelJson = JSON.stringify({
+    ...editedPayload,
+    components: editedPayload.components.map((component) => component.toJSON()),
+  });
+  assert.ok(activePanelJson.includes(updatedPrize));
+  assert.ok(!activePanelJson.includes('Test Prize'));
+
   editedPayload = undefined;
   db.prepare('UPDATE giveaways SET ends_at = ? WHERE giveaway_id = ?')
     .run('2000-01-01T00:00:00.000Z', giveaway.giveaway_id);
@@ -108,14 +138,21 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
     ...editedPayload,
     components: editedPayload.components.map((component) => component.toJSON()),
   });
-  assert.match(endedPanelJson, /Ended/);
+  assert.match(endedPanelJson, /Winners/);
   assert.ok(endedPanelJson.includes(`<@${firstWinners[0]}>`));
   assert.deepEqual(editedPayload.allowedMentions.users, firstWinners);
+  const endedContainer = editedPayload.components[0].toJSON();
+  assert.equal(endedContainer.accent_color, 0x36A765);
+  const endedTitleIndex = endedContainer.components.findIndex((component) =>
+    component.type === 10 && component.content.startsWith('## '));
+  assert.equal(endedContainer.components[endedTitleIndex + 1].type, 14);
+  const endedButtonIndex = endedContainer.components.findIndex((component) => component.type === 1);
+  assert.equal(endedContainer.components[endedButtonIndex - 1].type, 14);
+  const endedButtonComponent = endedContainer.components[endedButtonIndex].components[0];
+  assert.equal(endedButtonComponent.style, 3);
+  assert.equal(endedButtonComponent.disabled, true);
   assert.ok(db.prepare('SELECT ended_message_updated_at FROM giveaways WHERE giveaway_id = ?')
     .get(giveaway.giveaway_id).ended_message_updated_at);
-  const endedButton = editedPayload.components[0].toJSON().components
-    .find((component) => component.type === 1).components[0];
-  assert.equal(endedButton.disabled, true);
 
   let rerollReply;
   await handleGiveawayCommand({
@@ -142,6 +179,7 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   const rerolledButton = editedPayload.components[0].toJSON().components
     .find((component) => component.type === 1).components[0];
   assert.equal(rerolledButton.disabled, true);
+  assert.equal(rerolledButton.style, 3);
 });
 
 test('giveaway role and money prizes are automatically granted once and can be safely retried', async (t) => {
