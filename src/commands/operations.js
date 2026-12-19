@@ -57,7 +57,7 @@ function makeSessionPanelModal(hostId, db) {
     );
 }
 
-function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFromConfig()) {
+function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFromConfig(), db = null, includeReview = false) {
   const buttons = [];
   if (defaults.buttonUrl) {
     const linkButton = new ButtonBuilder().setLabel(defaults.buttonUrlLabel).setStyle(ButtonStyle.Link).setURL(defaults.buttonUrl);
@@ -138,6 +138,14 @@ function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFr
         .setEmoji(extra.emoji || 'ℹ️')
         .setStyle(ButtonStyle.Secondary));
     }
+  }
+  const hasReviewAction = defaults.extraButtons?.some((button) => (
+    button.action_type === 'feature' && button.action_value === 'review'
+  ));
+  if (includeReview && db && defaults.reviewEnabled && !hasReviewAction) {
+    buttons.push(require('./panelReviews').reviewButton(
+      db, config.SERVER_ID, 'session_quick_start', 'session', sessionId,
+    ));
   }
   const rows = [];
   for (let offset = 0; offset < buttons.length; offset += 5) {
@@ -319,6 +327,9 @@ function getSessionQuickStartDefaults(db) {
     buttonUrlEmoji: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_EMOJI'),
     checkinButtonLabel: getConfigValue(db, 'SESSION_QUICK_START_CHECKIN_LABEL'),
     rewardAmount: getConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT'),
+    requireReaction: getConfigValue(db, 'SESSION_QUICK_START_REQUIRE_REACTION'),
+    reactionMessageLink: getConfigValue(db, 'SESSION_QUICK_START_REACTION_MESSAGE_LINK'),
+    requiredReactionEmoji: getConfigValue(db, 'SESSION_QUICK_START_REACTION_EMOJI'),
     extraButtons: getConfigValue(db, 'SESSION_QUICK_START_EXTRA_BUTTONS'),
     titleTemplate: getConfigValue(db, 'SESSION_QUICK_START_TITLE'),
     dividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_DIVIDER_ENABLED'),
@@ -355,6 +366,12 @@ function getSessionQuickStartDefaults(db) {
     titleDividerEnabled: saved.titleDividerEnabled === null ? defaults.titleDividerEnabled : Boolean(saved.titleDividerEnabled),
     buttonDividerEnabled: saved.buttonDividerEnabled === null ? defaults.buttonDividerEnabled : Boolean(saved.buttonDividerEnabled),
     buttonPosition: ['inside', 'outside'].includes(saved.buttonPosition) ? saved.buttonPosition : defaults.buttonPosition,
+    requireReaction: saved.requireReaction === null ? false : Boolean(saved.requireReaction),
+    reactionMessageLink: String(saved.reactionMessageLink ?? ''),
+    requiredReactionEmoji: String(saved.requiredReactionEmoji ?? ''),
+    reviewEnabled: require('./panelReviews').getPanelReviewSettings(
+      db, config.SERVER_ID, 'session_quick_start',
+    ).enabled,
     compactText: defaults.compactText,
   };
 }
@@ -382,7 +399,10 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
   const hasReviewAction = panelConfig.extraButtons?.some((button) => (
     button.action_type === 'feature' && button.action_value === 'review'
   ));
-  const review = hasReviewAction
+  const reviewEnabled = require('./panelReviews').getPanelReviewSettings(
+    db, config.SERVER_ID, 'session_quick_start',
+  ).enabled;
+  const review = hasReviewAction || reviewEnabled
     ? require('./panelReviews').reviewLine(db, config.SERVER_ID, 'session_quick_start', 'session', sessionId)
     : '';
   if (footer || review) embed.setFooter({ text: [footer, review].filter(Boolean).join(' • ') });
@@ -392,7 +412,7 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
   }
   return applyPanelButtonPosition({
     embeds: [embed],
-    components: makeSessionButtons(sessionId, panelConfig),
+    components: makeSessionButtons(sessionId, { ...panelConfig, reviewEnabled }, db, true),
   }, panelConfig.buttonPosition, {
     headerImageUrl: panelConfig.imageUrl ?? '',
     headerImageAltText: panelConfig.headerImageAltText,
@@ -442,7 +462,11 @@ async function configureSessionQuickStart(interaction, ctx) {
     if (parsedActions.error) return interaction.reply({ content: `Custom actions: ${parsedActions.error}`, ephemeral: true });
     const defaults = getSessionQuickStartDefaults(ctx.db);
     const nextUrl = removeButtonUrl ? null : buttonUrl ?? defaults.buttonUrl;
-    const fixedButtons = 1 + Number(Boolean(nextUrl));
+    const hasReviewAction = parsedActions.buttons.some((button) => (
+      button.type === 'feature' && button.value === 'review'
+    ));
+    const fixedButtons = 1 + Number(Boolean(nextUrl))
+      + Number(Boolean(defaults.reviewEnabled && !hasReviewAction));
     if (parsedActions.buttons.length + fixedButtons > 25) {
       return interaction.reply({ content: 'Quick Start supports at most 25 buttons in total, including check-in/reward and link buttons.', ephemeral: true });
     }
@@ -538,6 +562,10 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
     buttonUrlEmoji: defaults.buttonUrlEmoji,
     checkinButtonLabel: defaults.checkinButtonLabel,
     rewardAmount,
+    requireReaction: defaults.requireReaction,
+    reactionMessageLink: defaults.reactionMessageLink,
+    requiredReactionEmoji: defaults.requiredReactionEmoji,
+    reviewEnabled: defaults.reviewEnabled,
     extraButtons: defaults.extraButtons,
     authorIconUrl: interaction.guild?.iconURL() ?? null,
   } : null;
@@ -669,6 +697,42 @@ async function handleSessionPanelButton(interaction, ctx, routedCustomId = inter
     }
 
     await interaction.deferReply({ ephemeral: true });
+    let panelConfig = null;
+    try {
+      panelConfig = session.panel_config_json ? JSON.parse(session.panel_config_json) : null;
+    } catch (error) {
+      console.error(`Could not read Quick Start configuration for session #${session.id}:`, error);
+      return interaction.editReply({
+        content: 'This session configuration could not be read. No check-in or reward was recorded; please contact staff.',
+      });
+    }
+    if (panelConfig?.requireReaction) {
+      const reactionHelpers = require('./customPanels');
+      const gate = reactionHelpers.parseReactionMessageTarget(
+        interaction.guildId ?? config.SERVER_ID,
+        panelConfig.reactionMessageLink,
+        panelConfig.requiredReactionEmoji,
+      );
+      if (!gate) {
+        console.error(`Quick Start session #${session.id} has an invalid saved reaction requirement.`);
+        return interaction.editReply({
+          content: 'This session’s reaction requirement is misconfigured. No check-in or reward was recorded; please contact staff.',
+        });
+      }
+      let verification;
+      try {
+        verification = await reactionHelpers.verifyRequiredReaction(interaction, gate);
+      } catch (error) {
+        console.error(`Could not verify Quick Start reaction for session #${session.id}:`, error);
+        return interaction.editReply({
+          content: 'I could not verify the required reaction right now. No check-in or reward was recorded; please try again later.',
+        });
+      }
+      if (verification.error) return interaction.editReply({ content: verification.error });
+      if (!verification.reacted) {
+        return interaction.editReply(reactionHelpers.reactionClaimPromptPayload(gate));
+      }
+    }
     const result = checkInAndClaimSessionReward(ctx.db, sessionId, interaction.user.id);
     if (!result.recorded) {
       return interaction.editReply({

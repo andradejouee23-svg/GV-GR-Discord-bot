@@ -639,6 +639,31 @@ test('custom panel review actions preserve custom emoji and update the five-symb
   assert.match((await castVote('panel-reviewer-2')).content, /⭐⭐☆☆☆/);
 });
 
+test('custom panel rating design is saved per panel and renders the framed meter', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'e'.repeat(32);
+  insertPanel(db, { panelId });
+  const buttons = parsePanelButtons(db, guildId, 'Review|⭐|success|review').buttons;
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+    VALUES (?, ?, 0, ?, ?, ?, ?, ?)
+  `).run('f'.repeat(32), panelId, buttons[0].label, buttons[0].emoji,
+    buttons[0].style, buttons[0].type, buttons[0].value);
+
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:rating_style:${panelId}`, db, {}),
+    values: ['bar'],
+  }, { db });
+
+  assert.equal(db.prepare(`
+    SELECT display_style FROM panel_review_settings WHERE guild_id = ? AND panel_key = ?
+  `).get(guildId, panelId).display_style, 'bar');
+  const rendered = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId));
+  assert.match(JSON.stringify(rendered.components.map((component) => component.toJSON())), /Rating: ▰ ☆☆☆☆☆ ▰/);
+});
+
 test('reaction checkbox gates one-time prizes and keeps custom panel check-ins and ratings visible', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [managerRoleId]);

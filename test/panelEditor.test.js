@@ -332,6 +332,30 @@ test('Panel review ratings advance once per member and switch to a disabled succ
   assert.equal(getReviewCount(env.db, config.SERVER_ID, 'permanent', 'economy'), 5);
 });
 
+test('Panel Editor offers both rating designs and saves the framed meter selection', async (t) => {
+  const env = setup(t);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const layoutMenu = preview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:layout:'));
+  const options = layoutMenu.toJSON().options.map((option) => option.label);
+  assert.ok(options.includes('Rating design: Classic Stars'));
+  assert.ok(options.includes('Rating design: Framed Meter'));
+
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutMenu.data.custom_id,
+    values: ['review_style_bar'],
+    deferUpdate: async () => {},
+    editReply: async (payload) => payload,
+  }), { db: env.db });
+  assert.equal(env.db.prepare(`
+    SELECT display_style FROM panel_review_settings WHERE guild_id = ? AND panel_key = 'economy'
+  `).get(config.SERVER_ID).display_style, 'bar');
+});
+
 test('Panel Editor manages all Quick Start Session defaults and clears replaced values', async (t) => {
   const env = setup(t);
   const open = await handlePanelEditorSelect(managerInteraction(env, {
@@ -378,7 +402,11 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
   }), { db: env.db });
   const rewardPreview = await handlePanelEditorModal(managerInteraction(env, {
     customId: rewardModal.data.custom_id,
-    fields: { getTextInputValue: (key) => key === 'reward' ? '75' : 'Get Reward' },
+    fields: {
+      getTextInputValue: (key) => key === 'reward' ? '75'
+        : key === 'button-label' ? 'Get Reward' : '',
+      getCheckboxGroup: () => [],
+    },
     update: async (payload) => payload,
   }), { db: env.db });
   defaults = operations.getSessionQuickStartDefaults(env.db);
@@ -601,6 +629,176 @@ test('Quick Start editor saves image, dividers, and in-panel button placement', 
   assert.equal(container.components[galleryIndex + 1].type, 14);
   const actionRowIndex = container.components.findIndex((component) => component.type === 1);
   assert.equal(container.components[actionRowIndex - 1].type, 14);
+});
+
+test('Quick Start editor exposes its guide, reaction-gated reward, and enableable rating', async (t) => {
+  const env = setup(t);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['session_quick_start'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const controls = preview.components.flatMap((row) => row.components);
+  const guideButton = controls.find((button) => button.data.custom_id.includes(':session_guide:'));
+  const guide = await handlePanelEditorButton(managerInteraction(env, {
+    customId: guideButton.data.custom_id,
+  }), { db: env.db });
+  assert.match(guide.embeds[0].data.title, /Quick Start Action Guide/);
+  assert.match(guide.embeds[0].data.description, /same check-in button again/);
+
+  const rewardButton = controls.find((button) => button.data.custom_id.includes(':session_reward:'));
+  const rewardModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: rewardButton.data.custom_id,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  assert.equal(rewardModal.toJSON().components.length, 5);
+  const invalidReaction = await handlePanelEditorModal(managerInteraction(env, {
+    customId: rewardModal.data.custom_id,
+    guildId: config.SERVER_ID,
+    fields: {
+      getTextInputValue: (key) => ({
+        reward: '50',
+        'button-label': 'Check in',
+        'reaction-message-link': 'https://example.com/not-a-discord-message',
+        'reaction-emoji': '✅',
+      }[key]),
+      getCheckboxGroup: () => ['required'],
+    },
+  }), { db: env.db });
+  assert.match(invalidReaction.content, /valid same-server Discord message link/);
+  assert.equal(require('../src/commands/operations').getSessionQuickStartDefaults(env.db).requireReaction, false);
+
+  const reactionLink = `https://discord.com/channels/${config.SERVER_ID}/1666064708795306158/1666064708795306159`;
+  await handlePanelEditorModal(managerInteraction(env, {
+    customId: rewardModal.data.custom_id,
+    guildId: config.SERVER_ID,
+    fields: {
+      getTextInputValue: (key) => ({
+        reward: '50',
+        'button-label': 'Check in',
+        'reaction-message-link': reactionLink,
+        'reaction-emoji': '<a:rules:12345678901234567>',
+      }[key]),
+      getCheckboxGroup: () => ['required'],
+    },
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const operations = require('../src/commands/operations');
+  let defaults = operations.getSessionQuickStartDefaults(env.db);
+  assert.equal(defaults.requireReaction, true);
+  assert.equal(defaults.reactionMessageLink, reactionLink);
+  assert.equal(defaults.requiredReactionEmoji, '<a:rules:12345678901234567>');
+  env.reopen();
+  defaults = operations.getSessionQuickStartDefaults(env.db);
+  assert.equal(defaults.requireReaction, true);
+  assert.equal(defaults.requiredReactionEmoji, '<a:rules:12345678901234567>');
+
+  let refreshedPreview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['session_quick_start'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const reactionOffModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: refreshedPreview.components.flatMap((row) => row.components)
+      .find((button) => button.data.custom_id.includes(':session_reward:')).data.custom_id,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  refreshedPreview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: reactionOffModal.data.custom_id,
+    guildId: config.SERVER_ID,
+    fields: {
+      getTextInputValue: (key) => ({ reward: '50', 'button-label': 'Check in' }[key] ?? ''),
+      getCheckboxGroup: () => [],
+    },
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.equal(operations.getSessionQuickStartDefaults(env.db).requireReaction, false);
+
+  const startedAt = new Date().toISOString();
+  env.db.prepare(`
+    INSERT INTO sessions (name, host_id, host_name, channel_id, message_id, started_at, panel_config_json)
+    VALUES ('Quick Start', ?, ?, ?, ?, ?, ?)
+  `).run(managerId, 'Manager', channelId, oldMessageId, startedAt, JSON.stringify({
+    titleTemplate: 'Quick Start',
+    descriptionTemplate: 'Join us.',
+    footerTemplate: '',
+    color: 0x4388D1,
+    extraButtons: [],
+    buttonPosition: 'outside',
+  }));
+  const ratingButton = refreshedPreview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':review:'));
+  const ratingModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: ratingButton.data.custom_id,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  const ratingFields = (enabled) => ({
+    getTextInputValue: (key) => ({
+      enabled,
+      'button-label': 'Rate this session',
+      'button-emoji': '👍',
+      'rating-emojis': '⭐|☆',
+      'success-emoji': '🏆',
+    }[key]),
+  });
+  await handlePanelEditorModal(managerInteraction(env, {
+    customId: ratingModal.data.custom_id,
+    guildId: config.SERVER_ID,
+    fields: ratingFields('yes'),
+    deferUpdate: async () => {},
+    editReply: async (payload) => payload,
+  }), { db: env.db });
+  assert.ok(env.edits.at(-1).components.flatMap((row) => row.components ?? [])
+    .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
+  let quickStartReviewReply;
+  await handlePanelReviewButton({
+    customId: 'gv:panel_review:vote:session:1',
+    guildId: config.SERVER_ID,
+    user: { id: 'quick-start-rater' },
+    message: { edit: async (updated) => { env.edits.push(updated); return updated; } },
+    deferReply: async () => {},
+    editReply: async (response) => { quickStartReviewReply = response; return response; },
+  }, { db: env.db });
+  assert.match(quickStartReviewReply.content, /⭐☆☆☆☆/);
+  assert.match(env.edits.at(-1).embeds[0].data.footer.text, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  const panelConfig = {
+    titleTemplate: 'Quick Start',
+    descriptionTemplate: 'Join us.',
+    footerTemplate: '',
+    color: 0x4388D1,
+    extraButtons: [],
+    buttonPosition: 'outside',
+  };
+  let payload = operations.quickStartSessionPayload(env.db, 1, panelConfig, 0, null, new Date().toISOString());
+  assert.match(payload.embeds[0].data.footer.text, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.ok(payload.components.flatMap((row) => row.components ?? [])
+    .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
+
+  const enabledPreview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['session_quick_start'],
+    update: async (updated) => updated,
+  }), { db: env.db });
+  const disableButton = enabledPreview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':review:'));
+  const disableModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: disableButton.data.custom_id,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  await handlePanelEditorModal(managerInteraction(env, {
+    customId: disableModal.data.custom_id,
+    guildId: config.SERVER_ID,
+    fields: ratingFields('no'),
+    deferUpdate: async () => {},
+    editReply: async (updated) => updated,
+  }), { db: env.db });
+  payload = operations.quickStartSessionPayload(env.db, 1, panelConfig, 0, null, new Date().toISOString());
+  assert.doesNotMatch(payload.embeds[0].data.footer?.text ?? '', /Rating:/);
+  assert.ok(!payload.components.flatMap((row) => row.components ?? [])
+    .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
+  assert.doesNotMatch(env.edits.at(-1).embeds[0].data.footer?.text ?? '', /Rating:/);
+  assert.ok(!env.edits.at(-1).components.flatMap((row) => row.components ?? [])
+    .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
 });
 
 test('built-in panel editor moves Economy buttons inside or outside its Components V2 container', async (t) => {

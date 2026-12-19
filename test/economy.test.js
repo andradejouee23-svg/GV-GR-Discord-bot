@@ -217,15 +217,21 @@ function createPanelEnvironment(db) {
       posts.push(payload);
       return { id: '1776064708795306156' };
     },
-    messages: { fetch: async () => ({ edit: async (payload) => { edits.push(payload); return { id: '1776064708795306156' }; } }) },
+    messages: { fetch: async () => ({
+      author: { id: 'economy-bot' },
+      edit: async (payload) => { edits.push(payload); return { id: '1776064708795306156' }; },
+      delete: async () => {},
+    }) },
   };
-  const client = { channels: { fetch: async () => channel } };
+  const client = { user: { id: 'economy-bot' }, channels: { fetch: async () => channel } };
   const interaction = (subcommand, options, userId = managerId) => {
     let lastReply;
     return {
       commandName: 'economy',
       id: `test-interaction-${++interactionCounter}`,
       guild,
+      guildId: guild.id,
+      channel,
       client,
       user: { id: userId, username: userId === managerId ? 'Manager' : 'Player' },
       options: { getSubcommand: () => subcommand, ...options },
@@ -853,6 +859,34 @@ test('public Economy Leaderboard panel is paginated, formatted, and updates in p
   const secondTexts = updated.components[0].toJSON().components
     .filter((component) => component.type === 10).map((component) => component.content);
   assert.match(secondTexts.at(-1), /#11.*<@economy-board-10>/);
+});
+
+test('only management can post or refresh the public Economy Leaderboard', async (t) => {
+  const store = makeTempDatabase(t);
+  const env = createPanelEnvironment(store.db);
+  const first = await handleEconomyCommand(env.interaction('leaderboard-panel', {
+    getChannel: () => null,
+  }), { db: store.db });
+  assert.match(first.content, /posted in/);
+  assert.equal(first.ephemeral, true);
+  assert.equal(env.posts.length, 1);
+  assert.equal(env.posts[0].flags, MessageFlags.IsComponentsV2);
+  assert.equal(env.posts[0].components.length, 1);
+
+  const refreshed = await handleEconomyCommand(env.interaction('leaderboard-panel', {
+    getChannel: () => null,
+  }), { db: store.db });
+  assert.match(refreshed.content, /refreshed in/);
+  assert.equal(env.posts.length, 1);
+  assert.equal(env.edits.length, 1);
+
+  const denied = env.interaction('leaderboard-panel', {
+    getChannel: () => null,
+  }, 'economy-player');
+  await handleEconomyCommand(denied, { db: store.db });
+  assert.match(denied.lastReply.content, /configured Economy Management role/i);
+  assert.equal(env.posts.length, 1);
+  assert.equal(env.edits.length, 1);
 });
 
 test('public Economy Leaderboard adds its compact review meter and honors outside button placement', (t) => {

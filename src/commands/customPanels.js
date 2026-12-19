@@ -235,7 +235,7 @@ function customPanelComponents(db, panelId, { disabled = false } = {}) {
     for (const button of buttons.slice(offset, offset + 5)) {
       const isReview = button.action_type === 'feature' && button.action_value === 'review';
       const reviewSettings = isReview
-        ? require('./panelReviews').getPanelReviewSettings(db, guildId, 'custom')
+        ? require('./panelReviews').getPanelReviewSettings(db, guildId, panelId)
         : null;
       const reviewComplete = isReview
         && require('./panelReviews').getReviewCount(db, guildId, 'custom', panelId)
@@ -315,7 +315,7 @@ function panelComponentsV2Payload(db, panel, actions, { disabled = false, includ
       && (option.action_value === 'checkin' || option.action_value.startsWith('reaction_checkin_reward:'))));
   const statusText = [
     hasCheckinAction ? `Check-ins: ${checkinCount.toLocaleString('en-US')}` : '',
-    hasReviewAction ? require('./panelReviews').reviewLine(db, panel.guild_id, 'custom', 'custom', panel.panel_id) : '',
+    hasReviewAction ? require('./panelReviews').reviewLine(db, panel.guild_id, panel.panel_id, 'custom', panel.panel_id) : '',
   ].filter(Boolean);
   const text = [
     panel.title ? panelTitleText(panel.title, variables) : '',
@@ -364,7 +364,9 @@ function panelPreviewPayload(db, panel, { disabled = false, includeActionDetails
   };
 }
 
-function panelControls(panelId) {
+function panelControls(db, panel) {
+  const panelId = panel.panel_id;
+  const reviewStyle = require('./panelReviews').getPanelReviewSettings(db, panel.guild_id, panelId).displayStyle;
   return [
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:custom_panel:edit:${panelId}`).setLabel('Edit Panel Details').setStyle(ButtonStyle.Primary),
@@ -380,6 +382,13 @@ function panelControls(panelId) {
       new ButtonBuilder().setCustomId(`gv:custom_panel:archive:${panelId}`).setLabel('Archive').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId(`gv:custom_panel:guide:${panelId}`).setLabel('Action Guide').setStyle(ButtonStyle.Primary),
     ),
+    new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId(`gv:custom_panel:rating_style:${panelId}`)
+      .setPlaceholder(`Rating design: ${reviewStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}`)
+      .addOptions([
+        { label: 'Classic Stars', value: 'stars', default: reviewStyle === 'stars' },
+        { label: 'Framed Meter', value: 'bar', default: reviewStyle === 'bar' },
+      ])),
   ];
 }
 
@@ -422,12 +431,14 @@ function buttonGuidePayload() {
 function customPanelDetailsPayload(db, panel, notice = '') {
   const buttons = panelButtons(db, panel.panel_id);
   const dropdown = panelDropdown(db, panel.panel_id);
+  const reviewStyle = require('./panelReviews').getPanelReviewSettings(db, panel.guild_id, panel.panel_id).displayStyle;
   const description = [
     notice,
     `**Panel ID:** \`${panel.panel_id}\``,
     `**Status:** ${panel.channel_id && panel.message_id ? `Published in <#${panel.channel_id}>` : 'Not published'}`,
     `**Buttons:** ${buttons.length}/25 · ${panel.button_position === 'inside' ? 'inside panel' : 'outside panel'}`,
     `**Dropdown:** ${dropdown ? `${dropdown.options.length} options` : 'None'}`,
+    `**Rating design:** ${reviewStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}`,
     `**Divider after image:** ${panel.image_divider_enabled ? 'On' : 'Off'}`,
     `**Divider before buttons:** ${(panel.button_divider_enabled ?? panel.divider_enabled) ? 'On' : 'Off'}`,
     `**Image display:** ${panel.image_mode === 'alt_text' ? 'Alt text' : 'Standard'}${panel.image_alt_text ? ' (description saved)' : ''}`,
@@ -437,7 +448,7 @@ function customPanelDetailsPayload(db, panel, notice = '') {
   ].filter(Boolean).join('\n');
   return {
     embeds: [makeEmbed(config.EMBED_COLORS.management, `🎨 ${panel.name}`, description)],
-    components: panelControls(panel.panel_id),
+    components: panelControls(db, panel),
     ephemeral: true,
   };
 }
@@ -502,7 +513,7 @@ function customPanelVariables(db, panel, overrides = {}) {
     current_time: `<t:${Math.floor(Date.now() / 1000)}:F>`,
     server_id: panel.guild_id,
     ...require('./panelReviews').reviewTemplateVariables(
-      db, panel.guild_id, 'custom', 'custom', panel.panel_id,
+      db, panel.guild_id, panel.panel_id, 'custom', panel.panel_id,
     ),
     ...overrides,
   };
@@ -1819,6 +1830,37 @@ async function handleCustomPanelSelect(interaction, ctx) {
     return executePanelAction(interaction, ctx, option.action_type, option.action_value, option.option_id, panel.panel_id);
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const ratingStyleMatch = interaction.customId.match(/^gv:custom_panel:rating_style:([a-f0-9]{32})$/);
+  if (ratingStyleMatch) {
+    const panel = panelById(ctx.db, ratingStyleMatch[1], interaction.guildId);
+    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    const [ratingStyle] = interaction.values;
+    if (!['stars', 'bar'].includes(ratingStyle)) {
+      return interaction.reply({ content: 'Choose a supported rating design.', ephemeral: true });
+    }
+    require('./panelReviews').setPanelReviewDisplayStyle(
+      ctx.db, panel.guild_id, panel.panel_id, ratingStyle, interaction.user.id,
+    );
+    await interaction.deferUpdate();
+    let refreshNote = ' It will appear when the panel is next published.';
+    if (panel.channel_id && panel.message_id) {
+      try {
+        const channel = await interaction.client.channels.fetch(panel.channel_id);
+        const message = channel?.isTextBased() ? await channel.messages.fetch(panel.message_id) : null;
+        if (message?.author?.id === interaction.client.user?.id) {
+          await message.edit(panelPreviewPayload(ctx.db, panel));
+          refreshNote = ' The published panel was updated.';
+        }
+      } catch (error) {
+        console.error(`Could not refresh custom panel ${panel.panel_id} rating design:`, error.message);
+        refreshNote = ' The setting was saved, but the published panel could not be refreshed; use Publish / Update to apply it.';
+      }
+    }
+    return interaction.editReply(customPanelDetailsPayload(
+      ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId),
+      `Rating design saved as ${ratingStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}.${refreshNote}`,
+    ));
+  }
   const layoutMatch = interaction.customId.match(/^gv:custom_panel:layout_(position|divider|image_divider|button_divider|image):([a-f0-9]{32})$/);
   if (layoutMatch) {
     const panel = panelById(ctx.db, layoutMatch[2], interaction.guildId);
@@ -1878,7 +1920,7 @@ async function handleCustomPanelSelect(interaction, ctx) {
   if (interaction.customId === 'gv:custom_panel:select') {
     const panel = panelById(ctx.db, interaction.values[0], interaction.guildId);
     return panel
-      ? interaction.update({ ...panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true }), components: panelControls(panel.panel_id) })
+      ? interaction.update({ ...panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true }), components: panelControls(ctx.db, panel) })
       : interaction.reply({ content: 'This custom panel is no longer available.', ephemeral: true });
   }
   const match = interaction.customId.match(/^gv:custom_panel:version_select:([a-f0-9]{32})$/);
@@ -2127,6 +2169,9 @@ module.exports = {
   parseReactionGateAction,
   parsePanelDropdown,
   panelVersionsPayload,
+  parseReactionMessageTarget,
   restorePanelVersion,
+  verifyRequiredReaction,
+  reactionClaimPromptPayload,
   supportTicketPayload,
 };

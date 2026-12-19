@@ -3390,6 +3390,87 @@ async function handleEconomyLeaderboard(interaction, ctx, ranking = 'wealth') {
   return interaction.reply({ embeds: [makeEmbed(getEconomySettings(ctx.db).panelColor, `🏆 Economy Leaderboard • ${labels[ranking]}`, description.slice(0, 4000))], ephemeral: true });
 }
 
+async function publishEconomyLeaderboardPanel(interaction, ctx) {
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  const channel = interaction.options.getChannel?.('channel') ?? interaction.channel;
+  const guildId = interaction.guildId ?? interaction.guild?.id;
+  if (!channel?.isTextBased() || !channel.send || channel.guildId !== guildId) {
+    return interaction.reply({
+      content: 'Choose a text channel in this server, or run the command in the channel where the public leaderboard should be posted.',
+      ephemeral: true,
+    });
+  }
+  const guild = interaction.guild ?? interaction.client.guilds?.cache?.get(guildId);
+  let botMember = guild?.members?.me;
+  if (!botMember && guild?.members?.fetchMe) {
+    try {
+      botMember = await guild.members.fetchMe();
+    } catch (error) {
+      console.error('Could not fetch the bot member while checking public leaderboard permissions:', error);
+    }
+  }
+  if (!botMember) {
+    return interaction.reply({
+      content: 'I could not verify my permissions in that channel. Check the bot’s access to this server and try again.',
+      ephemeral: true,
+    });
+  }
+  const permissions = channel.permissionsFor(botMember);
+  const panelSettings = getPanelEditorConfig(ctx.db, 'economy_leaderboard');
+  if (!permissions?.has(PermissionFlagsBits.ViewChannel)
+    || !permissions.has(PermissionFlagsBits.SendMessages)
+    || (panelSettings.headerImageUrl && !permissions.has(PermissionFlagsBits.EmbedLinks))) {
+    return interaction.reply({
+      content: 'The bot needs View Channel and Send Messages in the target channel (and Embed Links if the panel uses an image).',
+      ephemeral: true,
+    });
+  }
+
+  const payload = economyPublicLeaderboardPayload(ctx.db);
+  const savedChannelId = getConfigValue(ctx.db, 'ECONOMY_LEADERBOARD_PANEL_CHANNEL_ID');
+  const savedMessageId = getConfigValue(ctx.db, 'ECONOMY_LEADERBOARD_PANEL_MESSAGE_ID');
+  let message = null;
+  if (savedChannelId === channel.id && validId(savedMessageId)) {
+    try {
+      const previous = await channel.messages.fetch(savedMessageId);
+      if (previous.author?.id === interaction.client.user?.id) {
+        message = await previous.edit(payload);
+      }
+    } catch (error) {
+      if (error.code !== 10008) console.error('Could not refresh the public Economy Leaderboard:', error);
+    }
+  }
+  const refreshed = Boolean(message);
+  if (!message) {
+    try {
+      message = await channel.send(payload);
+    } catch (error) {
+      console.error('Could not post the public Economy Leaderboard:', error);
+      return interaction.reply({
+        content: 'I could not post the public Economy Leaderboard. Check the channel permissions and try again.',
+        ephemeral: true,
+      });
+    }
+  }
+  if (!refreshed && savedChannelId && savedChannelId !== channel.id && validId(savedMessageId)) {
+    try {
+      const oldChannel = await interaction.client.channels.fetch(savedChannelId);
+      const oldMessage = oldChannel?.isTextBased() ? await oldChannel.messages.fetch(savedMessageId) : null;
+      if (oldMessage?.author?.id === interaction.client.user?.id) await oldMessage.delete();
+    } catch (error) {
+      if (error.code !== 10003 && error.code !== 10008) {
+        console.error('Could not remove the previous public Economy Leaderboard:', error);
+      }
+    }
+  }
+  setConfigValue(ctx.db, 'ECONOMY_LEADERBOARD_PANEL_CHANNEL_ID', channel.id);
+  setConfigValue(ctx.db, 'ECONOMY_LEADERBOARD_PANEL_MESSAGE_ID', message.id);
+  return interaction.reply({
+    content: `Public Economy Leaderboard ${refreshed ? 'refreshed' : 'posted'} in <#${channel.id}>.`,
+    ephemeral: true,
+  });
+}
+
 function economyPublicLeaderboardPayload(db, page = 0) {
   const pageSize = 10;
   const accountCount = db.prepare('SELECT COUNT(*) AS count FROM economy_accounts').get().count;
@@ -3508,6 +3589,7 @@ async function handleEconomyCommand(interaction, ctx) {
   if (action === 'work') return work(interaction, ctx);
   if (action === 'configure') return configureEconomy(interaction, ctx);
   if (action === 'panel') return publishEconomyPanel(interaction, ctx);
+  if (action === 'leaderboard-panel') return publishEconomyLeaderboardPanel(interaction, ctx);
   if (action === 'daily-panel') return publishEconomyDailyPanel(interaction, ctx);
   if (action === 'daily') return handleDailyRewardCommand(interaction, ctx);
   if (action === 'deposit' || action === 'withdraw' || action === 'transfer') return handleBankCommand(interaction, ctx);

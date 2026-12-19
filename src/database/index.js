@@ -792,6 +792,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       filled_emoji TEXT NOT NULL DEFAULT '⭐',
       empty_emoji TEXT NOT NULL DEFAULT '☆',
       success_emoji TEXT NOT NULL DEFAULT '🏆',
+      display_style TEXT NOT NULL DEFAULT 'stars' CHECK(display_style IN ('stars', 'bar')),
       updated_by TEXT,
       updated_at TEXT NOT NULL,
       PRIMARY KEY (guild_id, panel_key)
@@ -1278,6 +1279,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!applicationDraftColumns.has('answers_json')) db.exec("ALTER TABLE temporary_admin_application_drafts ADD COLUMN answers_json TEXT NOT NULL DEFAULT '[]'");
   if (!applicationDraftColumns.has('current_page')) db.exec('ALTER TABLE temporary_admin_application_drafts ADD COLUMN current_page INTEGER NOT NULL DEFAULT 0');
   const panelEditorColumns = new Set(db.pragma('table_info(panel_editor_configs)').map((column) => column.name));
+  const panelReviewColumns = new Set(db.pragma('table_info(panel_review_settings)').map((column) => column.name));
+  if (!panelReviewColumns.has('display_style')) {
+    db.exec("ALTER TABLE panel_review_settings ADD COLUMN display_style TEXT NOT NULL DEFAULT 'stars' CHECK(display_style IN ('stars', 'bar'))");
+  }
   if (!panelEditorColumns.has('fields_json')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN fields_json TEXT NOT NULL DEFAULT '[]'");
   if (!panelEditorColumns.has('fields_replace')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN fields_replace INTEGER NOT NULL DEFAULT 0');
   if (!panelEditorColumns.has('header_image_alt_text')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_alt_text TEXT NOT NULL DEFAULT ''");

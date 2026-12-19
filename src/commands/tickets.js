@@ -109,7 +109,8 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
       ? `<t:${deadlineTimestamp}:F> (<t:${deadlineTimestamp}:R>)`
       : 'No payment deadline set',
   };
-  const { getPanelEditorConfig, interpolatePanelText } = require('./panelEditor');
+  const { getPanelEditorConfig, interpolatePanelText, appendPanelReactionGateButton } = require('./panelEditor');
+  const { appendReviewButton, getPanelReviewSettings, reviewLine } = require('./panelReviews');
   const panel = getPanelEditorConfig(db, 'ticket_citation');
   const buttons = [];
   if (ticket.status === 'open') {
@@ -126,7 +127,13 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
     .setStyle(ButtonStyle.Secondary));
   const title = interpolatePanelText(panel.title, variables);
   const description = interpolatePanelText(panel.description, variables);
-  const footer = interpolatePanelText(panel.footerText, variables);
+  const reviewSettings = getPanelReviewSettings(db, config.SERVER_ID, 'ticket_citation');
+  const footer = [
+    interpolatePanelText(panel.footerText, variables),
+    reviewSettings.enabled
+      ? reviewLine(db, config.SERVER_ID, 'ticket_citation', 'permanent', 'ticket_citation')
+      : '',
+  ].filter(Boolean).join(' • ');
   const details = [
     `**Status:** ${variables.status}`,
     `**Driver:** ${variables.member}`,
@@ -170,16 +177,22 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
     }
   }
   const actionRow = new ActionRowBuilder().addComponents(buttons);
+  const reviewRows = appendReviewButton(
+    db, config.SERVER_ID, 'ticket_citation', 'permanent', 'ticket_citation', [actionRow],
+  );
+  const actionRows = appendPanelReactionGateButton(db, 'ticket_citation', reviewRows);
   if (panel.buttonDividerEnabled) {
     container.addSeparatorComponents(new SeparatorBuilder()
       .setDivider(true)
       .setSpacing(SeparatorSpacingSize.Small));
   }
-  if (panel.buttonPosition !== 'outside') container.addActionRowComponents(actionRow);
+  if (panel.buttonPosition !== 'outside') {
+    for (const row of actionRows) container.addActionRowComponents(row);
+  }
   return {
     flags: MessageFlags.IsComponentsV2,
     embeds: [],
-    components: panel.buttonPosition === 'outside' ? [container, actionRow] : [container],
+    components: panel.buttonPosition === 'outside' ? [container, ...actionRows] : [container],
     allowedMentions: { parse: [] },
   };
 }

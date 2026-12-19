@@ -182,6 +182,10 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   setConfigValue(db, 'SESSION_CHANNEL_ID', sessionChannelId);
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL', 'https://example.com/join');
   const animatedEmoji = '<a:gvfire:12345678901234567>';
+  const requiredEmoji = '<a:rules:12345678901234568>';
+  const rulesChannelId = '1666064708795306158';
+  const rulesMessageId = '1666064708795306159';
+  let playerReacted = false;
   setConfigValue(db, 'SESSION_QUICK_START_NAME', `**Cruise Night** ${animatedEmoji} • {{checkin_count}}`);
   setConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION',
     'Meet at the **main dealership**. Last: {{last_checkin}}.');
@@ -189,6 +193,10 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL', 'Join the convoy');
   setConfigValue(db, 'SESSION_QUICK_START_CHECKIN_LABEL', 'Check in + money');
   setConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT', 50);
+  setConfigValue(db, 'SESSION_QUICK_START_REQUIRE_REACTION', 1);
+  setConfigValue(db, 'SESSION_QUICK_START_REACTION_MESSAGE_LINK',
+    `https://discord.com/channels/${config.SERVER_ID}/${rulesChannelId}/${rulesMessageId}`);
+  setConfigValue(db, 'SESSION_QUICK_START_REACTION_EMOJI', requiredEmoji);
   setConfigValue(db, 'SESSION_QUICK_START_EXTRA_BUTTONS', [{
     label: 'Read Rules',
     emoji: animatedEmoji,
@@ -237,13 +245,36 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
     },
     messages: { fetch: async (id) => id === publishedMessage?.id ? publishedMessage : null },
   };
+  const rulesChannel = {
+    id: rulesChannelId,
+    guildId: config.SERVER_ID,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    messages: {
+      fetch: async (options) => {
+        assert.deepEqual(options, { message: rulesMessageId, force: true });
+        return {
+          guildId: config.SERVER_ID,
+          reactions: {
+            cache: [{
+              emoji: { id: '12345678901234568' },
+              users: { fetch: async () => new Map(playerReacted ? [['player-id', {}]] : []) },
+            }],
+          },
+        };
+      },
+    },
+  };
   const guild = {
     id: config.SERVER_ID,
     ownerId: 'owner',
     iconURL: () => null,
     members: { fetch: async (id) => members.get(id) ?? null, me: {} },
   };
-  const client = { user: { id: 'session-bot' }, channels: { fetch: async () => channel } };
+  const client = {
+    user: { id: 'session-bot' },
+    channels: { fetch: async (id) => id === rulesChannelId ? rulesChannel : channel },
+  };
 
   let startReply;
   await handleButton({
@@ -271,6 +302,27 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   assert.equal(buttons[2].label, 'Read Rules');
   assert.equal(buttons[2].emoji.id, '12345678901234567');
   assert.equal(buttons[3].label, 'Review');
+  const savedPanelConfig = JSON.parse(db.prepare('SELECT panel_config_json FROM sessions WHERE id = 1').get().panel_config_json);
+  assert.equal(savedPanelConfig.requireReaction, true);
+  assert.equal(savedPanelConfig.requiredReactionEmoji, requiredEmoji);
+
+  let gatedReply;
+  await handleButton({
+    customId: buttons[1].custom_id,
+    user: { id: 'player-id', username: 'Player' },
+    guild,
+    guildId: config.SERVER_ID,
+    client,
+    channelId: sessionChannelId,
+    message: publishedMessage,
+    deferReply: async () => {},
+    editReply: async (payload) => { gatedReply = payload; return payload; },
+  }, { db, client });
+  assert.equal(gatedReply.flags, require('discord.js').MessageFlags.IsComponentsV2);
+  assert.match(gatedReply.components[0].toJSON().components[0].content, /React with <a:rules:/);
+  assert.equal(db.prepare('SELECT checkin_count FROM sessions WHERE id = 1').get().checkin_count, 0);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('player-id'), undefined);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM session_reward_claims WHERE session_id = 1").get().count, 0);
 
   let reviewReply;
   await handleButton({
@@ -288,9 +340,13 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   assert.equal(db.prepare('SELECT reward_amount FROM sessions WHERE id = 1').get().reward_amount, 50);
 
   let firstClaim;
+  playerReacted = true;
   await handleButton({
     customId: buttons[1].custom_id,
     user: { id: 'player-id', username: 'Player' },
+    guild,
+    guildId: config.SERVER_ID,
+    client,
     channelId: sessionChannelId,
     message: publishedMessage,
     deferReply: async () => {},
@@ -313,6 +369,9 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   await handleButton({
     customId: buttons[1].custom_id,
     user: { id: 'player-id', username: 'Player' },
+    guild,
+    guildId: config.SERVER_ID,
+    client,
     channelId: sessionChannelId,
     message: publishedMessage,
     deferReply: async () => {},

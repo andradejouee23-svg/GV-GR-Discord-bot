@@ -3,9 +3,11 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  CheckboxGroupBuilder,
   ChannelSelectMenuBuilder,
   ChannelType,
   ContainerBuilder,
+  LabelBuilder,
   MessageFlags,
   ModalBuilder,
   StringSelectMenuBuilder,
@@ -82,6 +84,7 @@ const reactionGatePanelKeys = new Set([
   'economy_daily',
   'economy_leaderboard',
   'giveaway',
+  'ticket_citation',
   'police_dashboard',
   'shop',
   'townjobs',
@@ -90,7 +93,7 @@ const reactionGatePanelKeys = new Set([
   'driver_license',
   'forms',
 ]);
-const reviewablePanelKeys = new Set(reactionGatePanelKeys);
+const reviewablePanelKeys = new Set([...reactionGatePanelKeys, 'session_quick_start']);
 const panelTemplateVariableGuide = {
   economy: ['{{currency}} — economy currency name'],
   economy_daily: ['{{currency}} — economy currency name'],
@@ -326,6 +329,9 @@ function createDraft(db, actorId, panelKey, now = new Date()) {
   const data = panelKey === 'session_quick_start'
     ? require('./operations').getSessionQuickStartDefaults(db)
     : getPanelEditorConfig(db, panelKey);
+  if (reviewablePanelKeys.has(panelKey)) {
+    data.reviewStyle = getPanelReviewSettings(db, config.SERVER_ID, panelKey).displayStyle;
+  }
   if (panelKey === 'session_quick_start') {
     data.headerImageUrl = data.imageUrl ?? '';
     data.headerImageAltText = data.headerImageAltText ?? '';
@@ -417,17 +423,27 @@ function baseEditorButtons(draft) {
 
 function panelLayoutMenu(draft) {
   const data = draft.data;
+  const ratingLabel = reviewablePanelKeys.has(draft.panel_key)
+    ? ` • Rating: ${data.reviewStyle === 'bar' ? 'framed meter' : 'classic stars'}`
+    : '';
+  const options = [
+    { label: 'Show divider after title', value: 'title_divider_on' },
+    { label: 'Hide divider after title', value: 'title_divider_off' },
+    { label: 'Show divider after image', value: 'image_divider_on' },
+    { label: 'Hide divider after image', value: 'image_divider_off' },
+    { label: 'Show divider before buttons', value: 'button_divider_on' },
+    { label: 'Hide divider before buttons', value: 'button_divider_off' },
+  ];
+  if (reviewablePanelKeys.has(draft.panel_key)) {
+    options.push(
+      { label: 'Rating design: Classic Stars', value: 'review_style_stars', default: data.reviewStyle !== 'bar' },
+      { label: 'Rating design: Framed Meter', value: 'review_style_bar', default: data.reviewStyle === 'bar' },
+    );
+  }
   return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
     .setCustomId(`gv:panel_editor:layout:${draft.draft_id}`)
-    .setPlaceholder(`Image divider ${data.imageDividerEnabled ? 'on' : 'off'} • Button divider ${data.buttonDividerEnabled ? 'on' : 'off'} • Title divider ${data.titleDividerEnabled ? 'on' : 'off'}`)
-    .addOptions([
-      { label: 'Show divider after title', value: 'title_divider_on' },
-      { label: 'Hide divider after title', value: 'title_divider_off' },
-      { label: 'Show divider after image', value: 'image_divider_on' },
-      { label: 'Hide divider after image', value: 'image_divider_off' },
-      { label: 'Show divider before buttons', value: 'button_divider_on' },
-      { label: 'Hide divider before buttons', value: 'button_divider_off' },
-    ]));
+    .setPlaceholder(`Dividers: Image divider ${data.imageDividerEnabled ? 'on' : 'off'}${ratingLabel}`)
+    .addOptions(options));
 }
 
 function editorButtons(draft) {
@@ -525,8 +541,13 @@ function editorPreview(draft) {
     if (data.imageUrl && isHttpsUrl(data.imageUrl)) embed.setImage(data.imageUrl);
     embed.addFields(
       {
-      name: 'Check-in & reward button',
-      value: `${data.checkinButtonLabel || 'Check in'}${data.rewardAmount ? ` and claim $${data.rewardAmount.toLocaleString('en-US')}` : ' (reward disabled)'}`,
+        name: 'Check-in & reward button',
+        value: `${data.checkinButtonLabel || 'Check in'}${data.rewardAmount ? ` and claim $${data.rewardAmount.toLocaleString('en-US')}` : ' (reward disabled)'}\nReaction required: ${data.requireReaction ? `${data.requiredReactionEmoji} on configured message` : 'Off'}`,
+        inline: true,
+      },
+      {
+        name: 'Review rating',
+        value: `${data.reviewEnabled ? 'Enabled' : 'Disabled'} • ${data.reviewStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}`,
         inline: true,
       },
       { name: 'Game link', value: data.buttonUrl ? `${data.buttonUrlEmoji} ${data.buttonUrlLabel}\n${data.buttonUrl}` : 'Disabled', inline: true },
@@ -560,6 +581,7 @@ function editorPreview(draft) {
           new ButtonBuilder().setCustomId(`gv:panel_editor:session_content:${draft.draft_id}`).setLabel('Edit Announcement').setStyle(ButtonStyle.Primary),
           new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`).setLabel(data.imageUrl ? 'Edit Image & Alt Text' : 'Add Panel Image').setStyle(ButtonStyle.Secondary),
           new ButtonBuilder().setCustomId(`gv:panel_editor:session_reward:${draft.draft_id}`).setLabel('Edit Join Reward').setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId(`gv:panel_editor:review:${draft.draft_id}`).setLabel('Review Rating').setEmoji('⭐').setStyle(ButtonStyle.Secondary),
         ),
         new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId(`gv:panel_editor:session_link:${draft.draft_id}`).setLabel('Edit Game Link').setStyle(ButtonStyle.Secondary),
@@ -567,6 +589,9 @@ function editorPreview(draft) {
           new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`).setLabel(`Image: ${data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`).setStyle(ButtonStyle.Secondary),
           new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`).setLabel('Save Panel Layout').setEmoji('✅').setStyle(ButtonStyle.Success),
           new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Close').setStyle(ButtonStyle.Danger),
+        ),
+        new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`gv:panel_editor:session_guide:${draft.draft_id}`).setLabel('Action Guide').setEmoji('📖').setStyle(ButtonStyle.Secondary),
         ),
         new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
           .setCustomId(`gv:panel_editor:button_position:${draft.draft_id}`)
@@ -748,12 +773,39 @@ function sessionContentModal(draft) {
 }
 
 function sessionJoinModal(draft) {
+  const reward = new TextInputBuilder().setCustomId('reward')
+    .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(String(draft.data.rewardAmount));
+  const buttonLabel = new TextInputBuilder().setCustomId('button-label')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(80)
+    .setValue(draft.data.checkinButtonLabel || 'Check in');
+  const requireReaction = new CheckboxGroupBuilder()
+    .setCustomId('require-reaction')
+    .setOptions([{
+      label: 'Require a reaction before check-in and reward',
+      value: 'required',
+      default: Boolean(draft.data.requireReaction),
+    }])
+    .setMinValues(0)
+    .setMaxValues(1)
+    .setRequired(false);
+  const messageLink = new TextInputBuilder().setCustomId('reaction-message-link')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512)
+    .setPlaceholder('https://discord.com/channels/server/channel/message');
+  if (draft.data.reactionMessageLink) messageLink.setValue(draft.data.reactionMessageLink);
+  const reactionEmoji = new TextInputBuilder().setCustomId('reaction-emoji')
+    .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(100)
+    .setPlaceholder('✅ or <a:rules:12345678901234567>');
+  if (draft.data.requiredReactionEmoji) reactionEmoji.setValue(draft.data.requiredReactionEmoji);
   return new ModalBuilder().setCustomId(`gv:panel_editor:modal:session_reward:${draft.draft_id}`).setTitle('Quick Start Join Reward')
-    .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('reward').setLabel('Join reward (0 disables)')
-        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(String(draft.data.rewardAmount))),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('button-label').setLabel('Check-in and money button label')
-        .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(80).setValue(draft.data.checkinButtonLabel || 'Check in')),
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Join reward (0 disables)').setTextInputComponent(reward),
+      new LabelBuilder().setLabel('Check-in button label').setTextInputComponent(buttonLabel),
+      new LabelBuilder()
+        .setLabel('Reaction requirement')
+        .setDescription('Checks the reaction before check-in or payout. The button never opens another panel.')
+        .setCheckboxGroupComponent(requireReaction),
+      new LabelBuilder().setLabel('Required Discord message link').setTextInputComponent(messageLink),
+      new LabelBuilder().setLabel('Required reaction emoji').setTextInputComponent(reactionEmoji),
     );
 }
 
@@ -889,6 +941,49 @@ async function renderPanelPayload(db, key, client) {
 }
 
 async function refreshExistingPanel(client, db, panelKey, data) {
+  if (panelKey === 'session_quick_start') {
+    const sessions = db.prepare(`
+      SELECT id, channel_id, message_id, panel_config_json, checkin_count,
+        last_checkin_at, started_at
+      FROM sessions
+      WHERE status = 'active' AND panel_config_json IS NOT NULL
+    `).all();
+    let refreshed = 0;
+    let failed = 0;
+    for (const session of sessions) {
+      try {
+        const channel = await client.channels.fetch(session.channel_id);
+        if (!channel?.isTextBased() || !channel.messages?.fetch || !session.message_id) {
+          failed += 1;
+          continue;
+        }
+        const message = await channel.messages.fetch(session.message_id);
+        if (message?.author?.id !== client.user?.id || typeof message.edit !== 'function') {
+          failed += 1;
+          continue;
+        }
+        const payload = require('./operations').quickStartSessionPayload(
+          db,
+          session.id,
+          JSON.parse(session.panel_config_json),
+          session.checkin_count ?? 0,
+          session.last_checkin_at,
+          session.started_at,
+        );
+        await message.edit(payload);
+        refreshed += 1;
+      } catch (error) {
+        failed += 1;
+        console.error(`Could not refresh Quick Start session #${session.id}:`, error);
+      }
+    }
+    return {
+      refreshed: refreshed > 0,
+      count: refreshed,
+      failed,
+      reason: refreshed > 0 ? null : 'no-existing-panel',
+    };
+  }
   if (panelKey === 'giveaway') {
     const result = await require('./giveaways').refreshExistingGiveawayPanels(client, db);
     return {
@@ -1052,11 +1147,18 @@ function sessionActionsModal(draft) {
 }
 
 async function handlePanelEditorButton(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions|reaction_gate|review):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+  if (match[1] === 'session_guide') {
+    return interaction.reply({
+      embeds: [makeEmbed(config.EMBED_COLORS.info, '📖 Quick Start Action Guide',
+        '**Join reward reaction check**\nUse **Edit Join Reward**. Set a reward amount, check the reaction option, then provide the Discord message link and exact emoji. Members react to that message and press the same check-in button again. Without the reaction, neither check-in nor reward is recorded. This check never opens another panel.\n\n**Rating**\nUse **Review Rating** to enable or disable a five-person rating button and meter. Disabling removes it from the active session announcement, or the next one if none is active.\n\n**Custom actions**\nUse **Edit Custom Actions** with one action per line: `label|emoji|style|action`. Example: `Wallet|💰|secondary|wallet`. Custom emojis can be used in the emoji field. The `reaction_gate:<message-link>;<emoji>;<panel-id>` action is a separate action that opens a destination panel.')],
+      ephemeral: true,
+    });
+  }
   if (draft.panel_key === 'townjobs' && ['color', 'sections'].includes(match[1])) {
     return interaction.reply({ content: 'Town Jobs only supports editing its display text and top image.', ephemeral: true });
   }
@@ -1102,6 +1204,33 @@ async function handlePanelEditorSelect(interaction, ctx) {
     const draft = getDraft(ctx.db, layoutMatch[1], interaction.user.id);
     if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
     const [option] = interaction.values;
+    const reviewStyle = {
+      review_style_stars: 'stars',
+      review_style_bar: 'bar',
+    }[option];
+    if (reviewStyle) {
+      if (!reviewablePanelKeys.has(draft.panel_key)) {
+        return interaction.reply({ content: 'This panel does not support review ratings.', ephemeral: true });
+      }
+      require('./panelReviews').setPanelReviewDisplayStyle(
+        ctx.db, interaction.guildId ?? config.SERVER_ID, draft.panel_key, reviewStyle, interaction.user.id,
+      );
+      draft.data.reviewStyle = reviewStyle;
+      saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+      if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
+      let refreshed = { refreshed: false };
+      try {
+        refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, draft.data);
+      } catch (error) {
+        console.error(`Could not refresh ${draft.panel_key} rating design:`, error);
+      }
+      const preview = editorPreview(draft);
+      preview.content = `Rating design saved as ${reviewStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}.${refreshed.refreshed
+        ? ' The published panel was updated.'
+        : ' It will appear when the panel is next published.'}`;
+      if (typeof interaction.editReply === 'function') return interaction.editReply(preview);
+      return interaction.update(preview);
+    }
     const options = {
       title_divider_on: ['titleDividerEnabled', true],
       title_divider_off: ['titleDividerEnabled', false],
@@ -1208,10 +1337,27 @@ async function handlePanelEditorModal(interaction, ctx) {
       const rawButtonLabel = interaction.fields.getTextInputValue('button-label').trim();
       if (rawButtonLabel.length > 80) return interaction.reply({ content: 'The check-in button label must be 80 characters or fewer.', ephemeral: true });
       const buttonLabel = rawButtonLabel || 'Check in';
+      const requireReaction = interaction.fields.getCheckboxGroup('require-reaction').includes('required');
+      const reactionMessageLink = interaction.fields.getTextInputValue('reaction-message-link').trim();
+      const requiredReactionEmoji = interaction.fields.getTextInputValue('reaction-emoji').trim();
+      if (requireReaction && !require('./customPanels').parseReactionMessageTarget(
+        interaction.guildId, reactionMessageLink, requiredReactionEmoji,
+      )) {
+        return interaction.reply({
+          content: 'Enter a valid same-server Discord message link and the exact Unicode or custom reaction emoji, or turn off the reaction requirement.',
+          ephemeral: true,
+        });
+      }
       setConfigValue(ctx.db, 'SESSION_QUICK_START_REWARD_AMOUNT', reward);
       setConfigValue(ctx.db, 'SESSION_QUICK_START_CHECKIN_LABEL', buttonLabel);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_REQUIRE_REACTION', Number(requireReaction));
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_REACTION_MESSAGE_LINK', reactionMessageLink);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_REACTION_EMOJI', requiredReactionEmoji);
       data.rewardAmount = reward;
       data.checkinButtonLabel = buttonLabel;
+      data.requireReaction = requireReaction;
+      data.reactionMessageLink = reactionMessageLink;
+      data.requiredReactionEmoji = requiredReactionEmoji;
     } else if (match[1] === 'session_actions') {
       const parsed = require('./customPanels').parsePanelButtons(
         ctx.db,
@@ -1219,7 +1365,11 @@ async function handlePanelEditorModal(interaction, ctx) {
         interaction.fields.getTextInputValue('actions'),
       );
       if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
-      const fixedButtons = 1 + Number(Boolean(data.buttonUrl));
+      const hasReviewAction = parsed.buttons.some((button) => (
+        button.type === 'feature' && button.value === 'review'
+      ));
+      const fixedButtons = 1 + Number(Boolean(data.buttonUrl))
+        + Number(Boolean(data.reviewEnabled && !hasReviewAction));
       if (parsed.buttons.length + fixedButtons > 25) {
         return interaction.reply({ content: 'Quick Start supports at most 25 buttons in total, including check-in/reward and link buttons.', ephemeral: true });
       }
@@ -1287,6 +1437,10 @@ async function handlePanelEditorModal(interaction, ctx) {
         updated_at = excluded.updated_at
     `).run(interaction.guildId, draft.panel_key, Number(enabledInput === 'yes'), buttonLabel,
       buttonEmoji, ratingEmojis[0], ratingEmojis[1], successEmoji, interaction.user.id, now);
+    if (draft.panel_key === 'session_quick_start') {
+      draft.data.reviewEnabled = enabledInput === 'yes';
+      saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+    }
     if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
     let refreshed = { refreshed: false };
     try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, draft.data); }
