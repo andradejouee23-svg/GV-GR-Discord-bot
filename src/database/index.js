@@ -48,6 +48,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       started_at TEXT NOT NULL,
       ended_at TEXT,
       duration_seconds INTEGER,
+      panel_config_json TEXT,
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'completed'))
     );
 
@@ -100,7 +101,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       ended_message_updated_at TEXT,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      reward_type TEXT NOT NULL DEFAULT 'text' CHECK(reward_type IN ('text', 'role', 'money', 'both')),
+      reward_role_id TEXT,
+      reward_amount INTEGER NOT NULL DEFAULT 0 CHECK(reward_amount >= 0)
     );
 
     CREATE TABLE IF NOT EXISTS giveaway_entries (
@@ -112,6 +116,23 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
 
     CREATE INDEX IF NOT EXISTS giveaway_entries_giveaway
       ON giveaway_entries(giveaway_id);
+
+    CREATE TABLE IF NOT EXISTS giveaway_awards (
+      giveaway_id TEXT NOT NULL REFERENCES giveaways(giveaway_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      award_type TEXT NOT NULL CHECK(award_type IN ('role', 'money')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'completed', 'failed')),
+      error TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (giveaway_id, user_id, award_type)
+    );
+
+    CREATE TABLE IF NOT EXISTS giveaway_winner_history (
+      giveaway_id TEXT NOT NULL REFERENCES giveaways(giveaway_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      selected_at TEXT NOT NULL,
+      PRIMARY KEY (giveaway_id, user_id)
+    );
 
     CREATE TABLE IF NOT EXISTS warnings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -225,7 +246,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       review_message_id TEXT,
       media_channel_id TEXT,
       media_message_id TEXT,
-      media_published_at TEXT
+      media_published_at TEXT,
+      owner_deleted_at TEXT
     );
 
     CREATE UNIQUE INDEX IF NOT EXISTS one_pending_vehicle_per_applicant
@@ -666,6 +688,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       header_image_alt_text TEXT NOT NULL DEFAULT '',
       header_image_position TEXT NOT NULL DEFAULT 'top' CHECK(header_image_position IN ('top', 'bottom')),
       image_divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(image_divider_enabled IN (0, 1)),
+      title_divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(title_divider_enabled IN (0, 1)),
       button_divider_enabled INTEGER CHECK(button_divider_enabled IN (0, 1)),
       button_position TEXT NOT NULL DEFAULT 'auto' CHECK(button_position IN ('auto', 'inside', 'outside')),
       fields_json TEXT NOT NULL DEFAULT '[]',
@@ -1079,6 +1102,18 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!sessionColumns.has('last_checkin_at')) {
     db.exec('ALTER TABLE sessions ADD COLUMN last_checkin_at TEXT');
   }
+  if (!sessionColumns.has('panel_config_json')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN panel_config_json TEXT');
+  }
+
+  const giveawayRewardColumns = new Set(db.pragma('table_info(giveaways)').map((column) => column.name));
+  if (!giveawayRewardColumns.has('reward_type')) {
+    db.exec("ALTER TABLE giveaways ADD COLUMN reward_type TEXT NOT NULL DEFAULT 'text' CHECK(reward_type IN ('text', 'role', 'money', 'both'))");
+  }
+  if (!giveawayRewardColumns.has('reward_role_id')) db.exec('ALTER TABLE giveaways ADD COLUMN reward_role_id TEXT');
+  if (!giveawayRewardColumns.has('reward_amount')) {
+    db.exec('ALTER TABLE giveaways ADD COLUMN reward_amount INTEGER NOT NULL DEFAULT 0 CHECK(reward_amount >= 0)');
+  }
 
   const accountColumns = new Set(db.pragma('table_info(economy_accounts)').map((column) => column.name));
   if (!accountColumns.has('last_daily_reward_at')) {
@@ -1177,6 +1212,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!panelEditorColumns.has('header_image_alt_text')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_alt_text TEXT NOT NULL DEFAULT ''");
   if (!panelEditorColumns.has('header_image_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_position TEXT NOT NULL DEFAULT 'top'");
   if (!panelEditorColumns.has('image_divider_enabled')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN image_divider_enabled INTEGER NOT NULL DEFAULT 0');
+  if (!panelEditorColumns.has('title_divider_enabled')) {
+    db.exec('ALTER TABLE panel_editor_configs ADD COLUMN title_divider_enabled INTEGER NOT NULL DEFAULT 0 CHECK(title_divider_enabled IN (0, 1))');
+    db.exec("UPDATE panel_editor_configs SET title_divider_enabled = 1 WHERE panel_key = 'giveaway'");
+  }
   if (!panelEditorColumns.has('button_divider_enabled')) {
     db.exec('ALTER TABLE panel_editor_configs ADD COLUMN button_divider_enabled INTEGER CHECK(button_divider_enabled IN (0, 1))');
   }
@@ -1226,6 +1265,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!vehicleColumns.has('media_channel_id')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_channel_id TEXT');
   if (!vehicleColumns.has('media_message_id')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_message_id TEXT');
   if (!vehicleColumns.has('media_published_at')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_published_at TEXT');
+  if (!vehicleColumns.has('owner_deleted_at')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN owner_deleted_at TEXT');
   const gameTableSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'economy_games'").get()?.sql ?? '';
   if (!gameTableSql.includes("'mines'") || !gameTableSql.includes("'risk_roll'") || !gameTableSql.includes("'lucky_draw'")) {
     db.exec(`

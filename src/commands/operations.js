@@ -67,13 +67,13 @@ function makeSessionButtons(sessionId, defaults = getSessionQuickStartDefaultsFr
   if (Number.isSafeInteger(defaults.rewardAmount) && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000) {
     buttons.push(new ButtonBuilder()
       .setCustomId(`gv:session_checkin_reward:${sessionId}`)
-      .setLabel('Check in')
+      .setLabel(defaults.checkinButtonLabel || 'Check in')
       .setEmoji('💵')
       .setStyle(ButtonStyle.Success));
   } else {
     buttons.push(new ButtonBuilder()
       .setCustomId(`gv:session_checkin_reward:${sessionId}`)
-      .setLabel('Check in')
+      .setLabel(defaults.checkinButtonLabel || 'Check in')
       .setEmoji('💵')
       .setStyle(ButtonStyle.Success));
   }
@@ -166,8 +166,7 @@ function sessionQuickStartTitle(value) {
   return normalizeSessionQuickStartName(value);
 }
 
-function sessionFooterText(baseFooter, checkinCount, lastCheckinAt, sentAt = null) {
-  const footer = String(baseFooter ?? '').split('\n\nCheck-ins:')[0] || 'GV GR • RP Session';
+function sessionVariableValues(checkinCount, lastCheckinAt, sentAt = null) {
   const lastCheckin = lastCheckinAt
     ? new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/New_York',
@@ -181,7 +180,33 @@ function sessionFooterText(baseFooter, checkinCount, lastCheckinAt, sentAt = nul
     : 'Not yet';
   const sentTimestamp = sentAt ? Math.floor(Date.parse(sentAt) / 1000) : null;
   const sentTime = Number.isSafeInteger(sentTimestamp) ? `<t:${sentTimestamp}:f>` : 'When published';
-  return `${footer}\n\nCheck-ins: ${Number(checkinCount || 0).toLocaleString('en-US')}\nLast check-in: ${lastCheckin}\nSent: ${sentTime}`.slice(0, 2048);
+  return {
+    checkin_count: Number(checkinCount || 0).toLocaleString('en-US'),
+    last_checkin: lastCheckin,
+    sent_at: sentTime,
+  };
+}
+
+function renderSessionTemplate(template, variables) {
+  return String(template ?? '').replace(/\{\{\s*(checkin_count|last_checkin|sent_at)\s*\}\}/gi,
+    (_token, name) => variables[name.toLowerCase()]);
+}
+
+function sessionTemplateVariables(...templates) {
+  const source = templates.join('\n');
+  return new Set([...source.matchAll(/\{\{\s*(checkin_count|last_checkin|sent_at)\s*\}\}/gi)]
+    .map((match) => match[1].toLowerCase()));
+}
+
+function sessionFooterText(baseFooter, checkinCount, lastCheckinAt, sentAt = null, placedVariables = new Set()) {
+  const base = String(baseFooter ?? '').split('\n\nCheck-ins:')[0] || 'GV GR • RP Session';
+  const variables = sessionVariableValues(checkinCount, lastCheckinAt, sentAt);
+  const footer = renderSessionTemplate(base, variables);
+  const lines = [];
+  if (!placedVariables.has('checkin_count')) lines.push(`Check-ins: ${variables.checkin_count}`);
+  if (!placedVariables.has('last_checkin')) lines.push(`Last check-in: ${variables.last_checkin}`);
+  if (!placedVariables.has('sent_at')) lines.push(`Sent: ${variables.sent_at}`);
+  return [footer, lines.join('\n')].filter(Boolean).join('\n\n').slice(0, 2048);
 }
 
 function updateSessionCheckinFooter(embed, count, lastCheckinAt, sentAt) {
@@ -191,6 +216,28 @@ function updateSessionCheckinFooter(embed, count, lastCheckinAt, sentAt) {
     text: sessionFooterText(embed.data.footer?.text, count, lastCheckinAt, sentAt),
   });
   return embed;
+}
+
+async function updateSessionCheckinPanel(interaction, session, result) {
+  if (session.panel_config_json) {
+    const panelConfig = JSON.parse(session.panel_config_json);
+    await interaction.message.edit(quickStartSessionPayload(
+      session.id,
+      panelConfig,
+      result.count,
+      result.lastCheckinAt,
+      result.startedAt,
+    ));
+    return;
+  }
+  if (isComponentsV2Message(interaction.message)) {
+    await updateComponentsV2CheckinFooter(interaction.message, result.count, result.lastCheckinAt, result.startedAt);
+    return;
+  }
+  const embed = EmbedBuilder.from(interaction.message.embeds[0]);
+  await interaction.message.edit({
+    embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
+  });
 }
 
 function isComponentsV2Message(message) {
@@ -242,6 +289,7 @@ function getSessionQuickStartDefaultsFromConfig() {
     buttonUrl: null,
     buttonUrlLabel: 'Open Greenville RP',
     buttonUrlEmoji: '🎮',
+    checkinButtonLabel: 'Check in',
     rewardAmount: 50,
     extraButtons: [],
     titleTemplate: '{{name}}',
@@ -250,6 +298,7 @@ function getSessionQuickStartDefaultsFromConfig() {
     headerImageAltText: '',
     headerImagePosition: 'top',
     imageDividerEnabled: false,
+    titleDividerEnabled: false,
     buttonDividerEnabled: true,
     buttonPosition: 'inside',
     compactText: true,
@@ -267,6 +316,7 @@ function getSessionQuickStartDefaults(db) {
     buttonUrl: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL'),
     buttonUrlLabel: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_LABEL'),
     buttonUrlEmoji: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL_EMOJI'),
+    checkinButtonLabel: getConfigValue(db, 'SESSION_QUICK_START_CHECKIN_LABEL'),
     rewardAmount: getConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT'),
     extraButtons: getConfigValue(db, 'SESSION_QUICK_START_EXTRA_BUTTONS'),
     titleTemplate: getConfigValue(db, 'SESSION_QUICK_START_TITLE'),
@@ -275,6 +325,7 @@ function getSessionQuickStartDefaults(db) {
     headerImageAltText: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_ALT_TEXT'),
     headerImagePosition: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_POSITION'),
     imageDividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_DIVIDER_ENABLED'),
+    titleDividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_TITLE_DIVIDER_ENABLED'),
     buttonDividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_DIVIDER_ENABLED'),
     buttonPosition: getConfigValue(db, 'SESSION_QUICK_START_BUTTON_POSITION'),
   };
@@ -291,6 +342,7 @@ function getSessionQuickStartDefaults(db) {
     buttonUrl: saved.buttonUrl ?? defaults.buttonUrl,
     buttonUrlLabel: saved.buttonUrlLabel ?? defaults.buttonUrlLabel,
     buttonUrlEmoji: saved.buttonUrlEmoji ?? defaults.buttonUrlEmoji,
+    checkinButtonLabel: String(saved.checkinButtonLabel ?? defaults.checkinButtonLabel).slice(0, 80) || defaults.checkinButtonLabel,
     rewardAmount: Number.isSafeInteger(rewardAmount) && rewardAmount >= 0 ? rewardAmount : defaults.rewardAmount,
     extraButtons: Array.isArray(saved.extraButtons) ? saved.extraButtons : defaults.extraButtons,
     titleTemplate: saved.titleTemplate ?? defaults.titleTemplate,
@@ -299,10 +351,45 @@ function getSessionQuickStartDefaults(db) {
     headerImageAltText: saved.headerImageAltText ?? defaults.headerImageAltText,
     headerImagePosition: ['top', 'bottom'].includes(saved.headerImagePosition) ? saved.headerImagePosition : defaults.headerImagePosition,
     imageDividerEnabled: saved.imageDividerEnabled === null ? defaults.imageDividerEnabled : Boolean(saved.imageDividerEnabled),
+    titleDividerEnabled: saved.titleDividerEnabled === null ? defaults.titleDividerEnabled : Boolean(saved.titleDividerEnabled),
     buttonDividerEnabled: saved.buttonDividerEnabled === null ? defaults.buttonDividerEnabled : Boolean(saved.buttonDividerEnabled),
     buttonPosition: ['inside', 'outside'].includes(saved.buttonPosition) ? saved.buttonPosition : defaults.buttonPosition,
     compactText: defaults.compactText,
   };
+}
+
+function quickStartSessionPayload(sessionId, panelConfig, checkinCount, lastCheckinAt, sentAt) {
+  const variables = sessionVariableValues(checkinCount, lastCheckinAt, sentAt);
+  const templates = [
+    panelConfig.titleTemplate,
+    panelConfig.descriptionTemplate,
+    panelConfig.footerTemplate,
+  ];
+  const placedVariables = sessionTemplateVariables(...templates);
+  const title = renderSessionTemplate(panelConfig.titleTemplate, variables);
+  const description = renderSessionTemplate(panelConfig.descriptionTemplate, variables);
+  const footer = sessionFooterText(panelConfig.footerTemplate, checkinCount, lastCheckinAt, sentAt, placedVariables);
+  const embed = (title
+    ? makeEmbed(panelConfig.color, title, description || ' ')
+    : new EmbedBuilder().setColor(panelConfig.color).setDescription(description || ' '))
+    .setTimestamp(new Date(sentAt));
+  if (footer) embed.setFooter({ text: footer });
+  if (panelConfig.imageUrl) embed.setImage(panelConfig.imageUrl);
+  if (panelConfig.authorIconUrl) {
+    embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: panelConfig.authorIconUrl });
+  }
+  return applyPanelButtonPosition({
+    embeds: [embed],
+    components: makeSessionButtons(sessionId, panelConfig),
+  }, panelConfig.buttonPosition, {
+    headerImageUrl: panelConfig.imageUrl ?? '',
+    headerImageAltText: panelConfig.headerImageAltText,
+    headerImagePosition: panelConfig.headerImagePosition,
+    imageDividerEnabled: panelConfig.imageDividerEnabled,
+    titleDividerEnabled: panelConfig.titleDividerEnabled,
+    buttonDividerEnabled: panelConfig.buttonDividerEnabled,
+    compactText: panelConfig.compactText,
+  });
 }
 
 async function configureSessionQuickStart(interaction, ctx) {
@@ -415,17 +502,40 @@ async function submitSessionModal(interaction, ctx) {
 async function publishSessionAnnouncement(interaction, ctx, host, name, description, defaults = getSessionQuickStartDefaults(ctx.db), quickStart = false) {
   const now = new Date().toISOString();
   const title = sessionQuickStartTitle(name);
-  const sessionName = title || 'Greenville RP Session';
+  const variablesAtStart = sessionVariableValues(0, null, now);
+  const sessionName = (quickStart ? renderSessionTemplate(title, variablesAtStart) : title) || 'Greenville RP Session';
   const rewardAmount = Number.isSafeInteger(defaults.rewardAmount)
     && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000
     ? defaults.rewardAmount
     : 0;
+  const panelConfig = quickStart ? {
+    titleTemplate: title,
+    descriptionTemplate: description,
+    footerTemplate: defaults.footer ?? '',
+    color: defaults.color,
+    imageUrl: defaults.imageUrl,
+    headerImageAltText: defaults.headerImageAltText,
+    headerImagePosition: defaults.headerImagePosition,
+    imageDividerEnabled: defaults.imageDividerEnabled,
+    titleDividerEnabled: defaults.titleDividerEnabled,
+    buttonDividerEnabled: defaults.buttonDividerEnabled,
+    buttonPosition: defaults.buttonPosition,
+    compactText: defaults.compactText,
+    buttonUrl: defaults.buttonUrl,
+    buttonUrlLabel: defaults.buttonUrlLabel,
+    buttonUrlEmoji: defaults.buttonUrlEmoji,
+    checkinButtonLabel: defaults.checkinButtonLabel,
+    rewardAmount,
+    extraButtons: defaults.extraButtons,
+    authorIconUrl: interaction.guild?.iconURL() ?? null,
+  } : null;
   const sessionId = ctx.db.transaction(() => {
     if (ctx.db.prepare("SELECT id FROM sessions WHERE status = 'active'").get()) return null;
     const result = ctx.db.prepare(`
-      INSERT INTO sessions (name, description, host_id, host_name, started_at, reward_amount)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(sessionName, description, host.id, host.user.username, now, rewardAmount);
+      INSERT INTO sessions (name, description, host_id, host_name, started_at, reward_amount, panel_config_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(sessionName, description, host.id, host.user.username, now, rewardAmount,
+      panelConfig ? JSON.stringify(panelConfig) : null);
     const id = Number(result.lastInsertRowid);
     ctx.db.prepare('INSERT INTO session_participants (session_id, user_id, username, joined_at) VALUES (?, ?, ?, ?)')
       .run(id, host.id, host.user.username, now);
@@ -433,25 +543,31 @@ async function publishSessionAnnouncement(interaction, ctx, host, name, descript
   })();
   if (!sessionId) return interaction.reply({ content: 'Another RP session is already active. End it before starting a new one.', ephemeral: true });
 
-  const liveDetails = `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? '\n\n💵 Use **Check in** for a one-time session reward.' : ''}`;
-  const embed = (title
-    ? makeEmbed(defaults.color, title, quickStart ? description || ' ' : liveDetails)
-    : new EmbedBuilder().setColor(defaults.color).setDescription(quickStart ? description || ' ' : liveDetails))
-    .setFooter({ text: sessionFooterText(defaults.footer, 0, null, now) })
-    .setTimestamp(new Date(now));
-  if (defaults.imageUrl) embed.setImage(defaults.imageUrl);
-  if (interaction.guild?.iconURL()) embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: interaction.guild.iconURL() });
-  const payload = applyPanelButtonPosition({
-    embeds: [embed],
-    components: makeSessionButtons(sessionId, defaults),
-  }, defaults.buttonPosition, {
-    headerImageUrl: defaults.imageUrl ?? '',
-    headerImageAltText: defaults.headerImageAltText,
-    headerImagePosition: defaults.headerImagePosition,
-    imageDividerEnabled: defaults.imageDividerEnabled,
-    buttonDividerEnabled: defaults.buttonDividerEnabled,
-    compactText: defaults.compactText,
-  });
+  const liveDetails = `${description ? `${description}\n\n` : ''}**SESSION LIVE**\n\n👤 **Host**\n<@${host.id}>\n\n🕒 **Started**\n${unixTime(now)}\n\n🆔 **Session**\n#${sessionId}${rewardAmount ? `\n\n💵 Use **${defaults.checkinButtonLabel || 'Check in'}** for a one-time session reward.` : ''}`;
+  let payload;
+  if (panelConfig) {
+    payload = quickStartSessionPayload(sessionId, panelConfig, 0, null, now);
+  } else {
+    const embed = (title
+      ? makeEmbed(defaults.color, title, liveDetails)
+      : new EmbedBuilder().setColor(defaults.color).setDescription(liveDetails))
+      .setFooter({ text: sessionFooterText(defaults.footer, 0, null, now) })
+      .setTimestamp(new Date(now));
+    if (defaults.imageUrl) embed.setImage(defaults.imageUrl);
+    if (interaction.guild?.iconURL()) embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: interaction.guild.iconURL() });
+    payload = applyPanelButtonPosition({
+      embeds: [embed],
+      components: makeSessionButtons(sessionId, defaults),
+    }, defaults.buttonPosition, {
+      headerImageUrl: defaults.imageUrl ?? '',
+      headerImageAltText: defaults.headerImageAltText,
+      headerImagePosition: defaults.headerImagePosition,
+      imageDividerEnabled: defaults.imageDividerEnabled,
+      titleDividerEnabled: defaults.titleDividerEnabled,
+      buttonDividerEnabled: defaults.buttonDividerEnabled,
+      compactText: defaults.compactText,
+    });
+  }
   const channelId = getConfigValue(ctx.db, 'SESSION_CHANNEL_ID');
   let message;
   if (channelId) {
@@ -515,14 +631,7 @@ async function recordSessionCheckin(interaction, ctx, session) {
     });
   }
   try {
-    if (isComponentsV2Message(interaction.message)) {
-      await updateComponentsV2CheckinFooter(interaction.message, result.count, result.lastCheckinAt, result.startedAt);
-    } else {
-      const embed = EmbedBuilder.from(interaction.message.embeds[0]);
-      await interaction.message.edit({
-        embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
-      });
-    }
+    await updateSessionCheckinPanel(interaction, session, result);
   } catch (error) {
     console.error(`Could not update check-in count for session #${session.id}:`, error.message);
     return interaction.editReply({
@@ -539,7 +648,7 @@ async function handleSessionPanelButton(interaction, ctx, routedCustomId = inter
   if (checkinRewardMatch) {
     const sessionId = Number(checkinRewardMatch[1]);
     const session = ctx.db.prepare(`
-      SELECT id, channel_id, message_id, name, reward_amount, started_at
+      SELECT id, channel_id, message_id, name, reward_amount, started_at, panel_config_json
       FROM sessions WHERE id = ? AND status = 'active'
     `).get(sessionId);
     if (!session) return interaction.reply({ content: 'This session has ended.', ephemeral: true });
@@ -562,14 +671,7 @@ async function handleSessionPanelButton(interaction, ctx, routedCustomId = inter
     }
 
     try {
-      if (isComponentsV2Message(interaction.message)) {
-        await updateComponentsV2CheckinFooter(interaction.message, result.count, result.lastCheckinAt, result.startedAt);
-      } else {
-        const embed = EmbedBuilder.from(interaction.message.embeds[0]);
-        await interaction.message.edit({
-          embeds: [updateSessionCheckinFooter(embed, result.count, result.lastCheckinAt, result.startedAt)],
-        });
-      }
+      await updateSessionCheckinPanel(interaction, session, result);
     } catch (error) {
       console.error(`Could not update check-in count for session #${session.id}:`, error.message);
       return interaction.editReply({

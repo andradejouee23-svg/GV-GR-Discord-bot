@@ -3,46 +3,56 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  PermissionFlagsBits,
 } = require('discord.js');
 const { ensureManagement } = require('./staff');
 const { getPanelEditorConfig, renderPanelEmbed } = require('./panelEditor');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
-function giveawayPayload(db, giveaway, entries = null) {
-  const entryCount = entries ?? db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries WHERE giveaway_id = ?')
-    .get(giveaway.giveaway_id).count;
-  const embed = renderPanelEmbed(db, 'giveaway', {
+function giveawayVariables(giveaway, entryCount) {
+  const rewardRole = giveaway.reward_role_id ? `<@&${giveaway.reward_role_id}>` : 'None';
+  return {
     prize: giveaway.prize,
     winner_count: String(giveaway.winner_count),
     entries: String(entryCount),
     ends_at: `<t:${Math.floor(Date.parse(giveaway.ends_at) / 1000)}:R>`,
     role_id: giveaway.role_id ? `<@&${giveaway.role_id}>` : 'None',
-  });
-  const footer = embed.data.footer?.text;
-  embed.setFooter({ text: `${footer ? `${footer} • ` : ''}Giveaway ID: ${giveaway.giveaway_id}`.slice(0, 2048) });
-  const buttonOverride = getPanelEditorConfig(db, 'giveaway').buttonLabels[0] ?? {};
+    reward_type: giveaway.reward_type ?? 'text',
+    reward_role: rewardRole,
+    reward_amount: giveaway.reward_amount ? `$${Number(giveaway.reward_amount).toLocaleString('en-US')}` : 'None',
+  };
+}
+
+function giveawayEntryButton(db, giveaway, disabled = false) {
+  const config = getPanelEditorConfig(db, 'giveaway');
+  const override = config.buttonLabels[0] ?? {};
   const button = new ButtonBuilder()
     .setCustomId(`gv:giveaway:enter:${giveaway.giveaway_id}`)
-    .setLabel(buttonOverride.label || 'Enter Giveaway')
+    .setLabel(override.label || 'Enter Giveaway')
     .setStyle(ButtonStyle.Primary)
-    .setEmoji(buttonOverride.emoji || '🎉');
+    .setDisabled(disabled);
+  button.setEmoji(override.emoji || '🎉');
+  return button;
+}
+
+function giveawayPayload(db, giveaway, entries = null) {
+  const entryCount = entries ?? db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries WHERE giveaway_id = ?')
+    .get(giveaway.giveaway_id).count;
+  const embed = renderPanelEmbed(db, 'giveaway', giveawayVariables(giveaway, entryCount));
+  const footer = embed.data.footer?.text;
+  embed.setFooter({ text: `${footer ? `${footer} • ` : ''}Giveaway ID: ${giveaway.giveaway_id}`.slice(0, 2048) });
+  const panelConfig = getPanelEditorConfig(db, 'giveaway');
   return applyPanelButtonPosition({
     embeds: [embed],
-    components: [new ActionRowBuilder().addComponents(button)],
+    components: [new ActionRowBuilder().addComponents(giveawayEntryButton(db, giveaway))],
     allowedMentions: { parse: [] },
-  }, getPanelEditorConfig(db, 'giveaway').buttonPosition, getPanelEditorConfig(db, 'giveaway'));
+  }, panelConfig.buttonPosition, panelConfig);
 }
 
 function giveawayEndedPayload(db, giveaway, winners) {
   const entryCount = db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries WHERE giveaway_id = ?')
     .get(giveaway.giveaway_id).count;
-  const embed = renderPanelEmbed(db, 'giveaway', {
-    prize: giveaway.prize,
-    winner_count: String(giveaway.winner_count),
-    entries: String(entryCount),
-    ends_at: `<t:${Math.floor(Date.parse(giveaway.ends_at) / 1000)}:R>`,
-    role_id: giveaway.role_id ? `<@&${giveaway.role_id}>` : 'None',
-  });
+  const embed = renderPanelEmbed(db, 'giveaway', giveawayVariables(giveaway, entryCount));
   embed.setTitle(`${embed.data.title || 'Giveaway'} • Ended`.slice(0, 256));
   const result = winners.length
     ? `**Winner${winners.length === 1 ? '' : 's'}:** ${winners.map((id) => `<@${id}>`).join(', ')}`
@@ -50,7 +60,12 @@ function giveawayEndedPayload(db, giveaway, winners) {
   embed.setDescription(`${embed.data.description || ''}\n\n${result}`.trim().slice(0, 4096));
   const footer = embed.data.footer?.text;
   embed.setFooter({ text: `${footer ? `${footer} • ` : ''}Giveaway ID: ${giveaway.giveaway_id}`.slice(0, 2048) });
-  return { embeds: [embed], components: [], allowedMentions: { users: winners } };
+  const panelConfig = getPanelEditorConfig(db, 'giveaway');
+  return applyPanelButtonPosition({
+    embeds: [embed],
+    components: [new ActionRowBuilder().addComponents(giveawayEntryButton(db, giveaway, true))],
+    allowedMentions: { users: winners, parse: [] },
+  }, panelConfig.buttonPosition, panelConfig);
 }
 
 async function updateGiveawayMessage(client, db, giveaway) {
@@ -94,6 +109,50 @@ async function refreshExistingGiveawayPanels(client, db) {
   return { refreshed, failed };
 }
 
+function rewardNeedsRole(rewardType) {
+  return ['role', 'both'].includes(rewardType);
+}
+
+function rewardNeedsMoney(rewardType) {
+  return ['money', 'both'].includes(rewardType);
+}
+
+async function validateRewardConfiguration(interaction, rewardType, rewardRoleId, rewardAmount, selectedRole = null) {
+  if (!['text', 'role', 'money', 'both'].includes(rewardType)) {
+    return 'Choose a valid giveaway reward type.';
+  }
+  if (rewardNeedsMoney(rewardType)
+    && (!Number.isSafeInteger(rewardAmount) || rewardAmount < 1 || rewardAmount > 1_000_000_000)) {
+    return 'Money rewards must be between $1 and $1,000,000,000 for each winner.';
+  }
+  if (!rewardNeedsMoney(rewardType) && rewardAmount !== 0) {
+    return 'Only money rewards can have a reward amount.';
+  }
+  if (!rewardNeedsRole(rewardType)) return rewardRoleId ? 'Only role rewards can have a prize role.' : null;
+  if (!rewardRoleId) return 'Choose the role that should be granted to each winner.';
+
+  const guild = interaction.guild;
+  let role = selectedRole ?? guild?.roles?.cache?.get(rewardRoleId);
+  if (!role && guild?.roles?.fetch) {
+    try {
+      role = await guild.roles.fetch(rewardRoleId);
+    } catch (error) {
+      console.error(`Could not fetch giveaway prize role ${rewardRoleId}:`, error.message);
+      return 'I could not access that prize role. Check the role and try again.';
+    }
+  }
+  if (!role || role.id === interaction.guildId || role.managed) {
+    return 'Choose a normal server role that the bot can grant.';
+  }
+  const botMember = guild?.members?.me;
+  if (!botMember?.permissions?.has(PermissionFlagsBits.ManageRoles)
+    || !botMember.roles?.highest
+    || botMember.roles.highest.comparePositionTo(role) <= 0) {
+    return 'The bot needs Manage Roles permission and its highest role must be above the giveaway prize role.';
+  }
+  return null;
+}
+
 async function handleGiveawayCommand(interaction, ctx) {
   if (interaction.commandName !== 'giveaway') return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
@@ -105,10 +164,16 @@ async function handleGiveawayCommand(interaction, ctx) {
     const winnerCount = interaction.options.getInteger('winners', true);
     const entryLimit = interaction.options.getInteger('entry-limit') ?? 0;
     const role = interaction.options.getRole('role');
+    const rewardType = interaction.options.getString('reward-type') ?? 'text';
+    const rewardRole = interaction.options.getRole('reward-role');
+    const rewardAmount = interaction.options.getInteger('reward-amount') ?? 0;
     if (!prize || prize.length > 256 || duration < 1 || duration > 10080 || winnerCount < 1 || winnerCount > 20
       || entryLimit < 0 || entryLimit > 100000) {
       return interaction.reply({ content: 'Prize, duration, and winner count are invalid.', ephemeral: true });
     }
+    const rewardError = await validateRewardConfiguration(interaction, rewardType, rewardRole?.id ?? null,
+      rewardAmount, rewardRole);
+    if (rewardError) return interaction.reply({ content: rewardError, ephemeral: true });
     if (!channel?.send || (channel.guildId && channel.guildId !== interaction.guildId)
       || (channel.isTextBased && !channel.isTextBased())) {
       return interaction.reply({ content: 'Choose a text channel in this server for the giveaway.', ephemeral: true });
@@ -118,10 +183,12 @@ async function handleGiveawayCommand(interaction, ctx) {
     const endsAt = new Date(now.getTime() + duration * 60_000).toISOString();
     ctx.db.prepare(`
       INSERT INTO giveaways
-        (giveaway_id, guild_id, channel_id, prize, winner_count, role_id, entry_limit, status, ends_at, winners_json, created_by, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, '[]', ?, ?, ?)
+        (giveaway_id, guild_id, channel_id, prize, winner_count, role_id, entry_limit, status, ends_at,
+         winners_json, created_by, created_at, updated_at, reward_type, reward_role_id, reward_amount)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, '[]', ?, ?, ?, ?, ?, ?)
     `).run(giveawayId, interaction.guildId, channel.id, prize, winnerCount, role?.id ?? null,
-      entryLimit, endsAt, interaction.user.id, now.toISOString(), now.toISOString());
+      entryLimit, endsAt, interaction.user.id, now.toISOString(), now.toISOString(),
+      rewardType, rewardRole?.id ?? null, rewardAmount);
     const giveaway = ctx.db.prepare('SELECT * FROM giveaways WHERE giveaway_id = ?').get(giveawayId);
     try {
       const message = await channel.send(giveawayPayload(ctx.db, giveaway));
@@ -135,11 +202,66 @@ async function handleGiveawayCommand(interaction, ctx) {
       return interaction.reply({ content: 'The giveaway could not be posted. Check channel permissions.', ephemeral: true });
     }
   }
+  if (action === 'edit') {
+    const giveawayId = interaction.options.getString('giveaway-id', true);
+    const current = ctx.db.prepare("SELECT * FROM giveaways WHERE giveaway_id = ? AND guild_id = ? AND status = 'active'")
+      .get(giveawayId, interaction.guildId);
+    if (!current) return interaction.reply({ content: 'That active giveaway could not be found.', ephemeral: true });
+    const prizeInput = interaction.options.getString('prize');
+    const rewardTypeInput = interaction.options.getString('reward-type');
+    const selectedRole = interaction.options.getRole('reward-role');
+    const rewardAmountInput = interaction.options.getInteger('reward-amount');
+    if (prizeInput === null && rewardTypeInput === null && !selectedRole && rewardAmountInput === null) {
+      return interaction.reply({ content: 'Change the prize text, reward type, prize role, or reward amount.', ephemeral: true });
+    }
+    const rewardType = rewardTypeInput ?? current.reward_type;
+    const rewardRoleId = rewardNeedsRole(rewardType)
+      ? selectedRole?.id ?? (rewardNeedsRole(current.reward_type) ? current.reward_role_id : null)
+      : null;
+    const rewardAmount = rewardNeedsMoney(rewardType)
+      ? rewardAmountInput ?? (rewardNeedsMoney(current.reward_type) ? current.reward_amount : 0)
+      : 0;
+    const rewardError = await validateRewardConfiguration(interaction, rewardType, rewardRoleId,
+      rewardAmount, selectedRole);
+    if (rewardError) return interaction.reply({ content: rewardError, ephemeral: true });
+    const prize = prizeInput === null ? current.prize : prizeInput.trim();
+    if (!prize || prize.length > 256) return interaction.reply({ content: 'Prize text must contain 1–256 characters.', ephemeral: true });
+    ctx.db.prepare(`
+      UPDATE giveaways
+      SET prize = ?, reward_type = ?, reward_role_id = ?, reward_amount = ?, updated_at = ?
+      WHERE giveaway_id = ? AND guild_id = ? AND status = 'active'
+    `).run(prize, rewardType, rewardRoleId, rewardAmount, new Date().toISOString(), giveawayId, interaction.guildId);
+    let panelUpdated = false;
+    try {
+      panelUpdated = await updateGiveawayMessage(interaction.client, ctx.db,
+        ctx.db.prepare('SELECT * FROM giveaways WHERE giveaway_id = ?').get(giveawayId));
+    } catch (error) {
+      console.error(`Could not refresh edited giveaway ${giveawayId}:`, error.message);
+    }
+    return interaction.reply({
+      content: `Giveaway ${giveawayId} reward settings saved.${panelUpdated ? ' The panel was refreshed.' : ' The settings were saved, but the live panel could not be refreshed.'}`,
+      ephemeral: true,
+    });
+  }
+  if (action === 'retry-rewards') {
+    const giveawayId = interaction.options.getString('giveaway-id', true);
+    const giveaway = ctx.db.prepare("SELECT * FROM giveaways WHERE giveaway_id = ? AND guild_id = ? AND status = 'ended'")
+      .get(giveawayId, interaction.guildId);
+    if (!giveaway) return interaction.reply({ content: 'That ended giveaway could not be found.', ephemeral: true });
+    const result = await grantGiveawayRewards(interaction.client, ctx.db, giveaway,
+      JSON.parse(giveaway.winners_json));
+    return interaction.reply({
+      content: result.failed
+        ? `${result.completed} reward${result.completed === 1 ? '' : 's'} completed; ${result.failed} still need attention.`
+        : `${result.completed} reward${result.completed === 1 ? '' : 's'} completed or were already granted.`,
+      ephemeral: true,
+    });
+  }
   if (action === 'list') {
     const rows = ctx.db.prepare("SELECT * FROM giveaways WHERE guild_id = ? AND status = 'active' ORDER BY ends_at").all(interaction.guildId);
     return interaction.reply({
       content: rows.length
-        ? rows.map((row) => `\`${row.giveaway_id.slice(0, 8)}\` • ${row.prize} • <t:${Math.floor(Date.parse(row.ends_at) / 1000)}:R>`).join('\n')
+        ? rows.map((row) => `\`${row.giveaway_id}\` • ${row.prize} • ${row.reward_type} • <t:${Math.floor(Date.parse(row.ends_at) / 1000)}:R>`).join('\n')
         : 'No active giveaways.',
       ephemeral: true,
     });
@@ -152,8 +274,13 @@ async function handleGiveawayCommand(interaction, ctx) {
     const previousWinners = JSON.parse(row.winners_json);
     const winners = selectWinners(ctx.db, row, previousWinners);
     if (!winners.length) return interaction.reply({ content: 'No new eligible entries were available to reroll.', ephemeral: true });
-    ctx.db.prepare('UPDATE giveaways SET winners_json = ?, ended_message_updated_at = NULL, updated_at = ? WHERE giveaway_id = ?')
-      .run(JSON.stringify(winners), new Date().toISOString(), giveawayId);
+    const now = new Date().toISOString();
+    ctx.db.transaction(() => {
+      ctx.db.prepare('UPDATE giveaways SET winners_json = ?, ended_message_updated_at = NULL, updated_at = ? WHERE giveaway_id = ?')
+        .run(JSON.stringify(winners), now, giveawayId);
+      recordWinnerHistory(ctx.db, giveawayId, winners, now);
+    })();
+    const rewardResult = await grantGiveawayRewards(interaction.client, ctx.db, row, winners);
     const updated = ctx.db.prepare('SELECT * FROM giveaways WHERE giveaway_id = ?').get(giveawayId);
     let panelUpdated = true;
     try {
@@ -167,7 +294,7 @@ async function handleGiveawayCommand(interaction, ctx) {
       console.error(`Could not update rerolled giveaway ${giveawayId}:`, error.message);
     }
     return interaction.reply({
-      content: `Reroll winner${winners.length === 1 ? '' : 's'}: ${winners.map((id) => `<@${id}>`).join(', ')}.${panelUpdated ? '' : ' The result was saved, but the public giveaway message could not be refreshed yet.'}`,
+      content: `Reroll winner${winners.length === 1 ? '' : 's'}: ${winners.map((id) => `<@${id}>`).join(', ')}.${rewardResult.failed ? ` ${rewardResult.failed} reward(s) need retrying with /giveaway retry-rewards.` : ''}${panelUpdated ? '' : ' The result was saved, but the public giveaway message could not be refreshed yet.'}`,
       ephemeral: true,
       allowedMentions: { users: winners },
     });
@@ -176,7 +303,11 @@ async function handleGiveawayCommand(interaction, ctx) {
 }
 
 function selectWinners(db, giveaway, excludedUsers = []) {
-  const excluded = new Set(excludedUsers);
+  const excluded = new Set([
+    ...excludedUsers,
+    ...db.prepare('SELECT user_id FROM giveaway_winner_history WHERE giveaway_id = ?')
+      .all(giveaway.giveaway_id).map((row) => row.user_id),
+  ]);
   const entries = db.prepare('SELECT user_id FROM giveaway_entries WHERE giveaway_id = ?').all(giveaway.giveaway_id)
     .map((row) => row.user_id)
     .filter((userId) => !excluded.has(userId));
@@ -186,6 +317,109 @@ function selectWinners(db, giveaway, excludedUsers = []) {
     winners.push(entries.splice(index, 1)[0]);
   }
   return winners;
+}
+
+function recordWinnerHistory(db, giveawayId, winners, selectedAt) {
+  const insert = db.prepare(`
+    INSERT OR IGNORE INTO giveaway_winner_history (giveaway_id, user_id, selected_at)
+    VALUES (?, ?, ?)
+  `);
+  for (const winnerId of winners) insert.run(giveawayId, winnerId, selectedAt);
+}
+
+function ensureGiveawayAward(db, giveawayId, userId, awardType, now) {
+  db.prepare(`
+    INSERT OR IGNORE INTO giveaway_awards (giveaway_id, user_id, award_type, status, updated_at)
+    VALUES (?, ?, ?, 'pending', ?)
+  `).run(giveawayId, userId, awardType, now);
+  return db.prepare('SELECT status FROM giveaway_awards WHERE giveaway_id = ? AND user_id = ? AND award_type = ?')
+    .get(giveawayId, userId, awardType);
+}
+
+function setGiveawayAwardStatus(db, giveawayId, userId, awardType, status, error = null) {
+  db.prepare(`
+    UPDATE giveaway_awards SET status = ?, error = ?, updated_at = ?
+    WHERE giveaway_id = ? AND user_id = ? AND award_type = ?
+  `).run(status, error?.slice(0, 500) ?? null, new Date().toISOString(), giveawayId, userId, awardType);
+}
+
+function grantGiveawayMoney(db, giveaway, userId) {
+  const now = new Date().toISOString();
+  const award = ensureGiveawayAward(db, giveaway.giveaway_id, userId, 'money', now);
+  if (award.status === 'completed') return true;
+  try {
+    db.transaction(() => {
+      const current = db.prepare('SELECT status FROM giveaway_awards WHERE giveaway_id = ? AND user_id = ? AND award_type = ?')
+        .get(giveaway.giveaway_id, userId, 'money');
+      if (current.status === 'completed') return;
+      const economy = require('./economy');
+      const account = economy.getWallet(db, userId, now);
+      const walletAfter = account.wallet_balance + giveaway.reward_amount;
+      const lifetimeAfter = account.lifetime_earnings + giveaway.reward_amount;
+      if (!Number.isSafeInteger(walletAfter) || !Number.isSafeInteger(lifetimeAfter)) {
+        throw new Error('The winner wallet would exceed the safe balance limit.');
+      }
+      db.prepare('UPDATE economy_accounts SET wallet_balance = ?, lifetime_earnings = ? WHERE user_id = ?')
+        .run(walletAfter, lifetimeAfter, userId);
+      economy.recordEconomyTransaction(db, {
+        userId,
+        type: 'giveaway_reward',
+        amount: giveaway.reward_amount,
+        walletAfter,
+        bankAfter: account.bank_balance,
+        description: `Giveaway reward: ${giveaway.prize}`,
+        metadata: { giveawayId: giveaway.giveaway_id },
+        idempotencyKey: `giveaway_reward:${giveaway.giveaway_id}:${userId}`,
+        now,
+      });
+      setGiveawayAwardStatus(db, giveaway.giveaway_id, userId, 'money', 'completed');
+    })();
+    return true;
+  } catch (error) {
+    setGiveawayAwardStatus(db, giveaway.giveaway_id, userId, 'money', 'failed', error.message);
+    console.error(`Could not grant giveaway money reward to ${userId} for ${giveaway.giveaway_id}:`, error.message);
+    return false;
+  }
+}
+
+async function grantGiveawayRole(client, db, giveaway, userId) {
+  const now = new Date().toISOString();
+  const award = ensureGiveawayAward(db, giveaway.giveaway_id, userId, 'role', now);
+  if (award.status === 'completed') return true;
+  try {
+    const guild = client.guilds.cache.get(giveaway.guild_id) ?? await client.guilds.fetch(giveaway.guild_id);
+    const role = guild.roles.cache.get(giveaway.reward_role_id) ?? await guild.roles.fetch(giveaway.reward_role_id);
+    const botMember = guild.members.me ?? await guild.members.fetchMe();
+    if (!role || role.managed || role.id === guild.id
+      || !botMember.permissions.has(PermissionFlagsBits.ManageRoles)
+      || botMember.roles.highest.comparePositionTo(role) <= 0) {
+      throw new Error('The prize role is unavailable or the bot cannot grant it.');
+    }
+    const member = await guild.members.fetch(userId);
+    await member.roles.add(role, `Giveaway reward for ${giveaway.giveaway_id}`);
+    setGiveawayAwardStatus(db, giveaway.giveaway_id, userId, 'role', 'completed');
+    return true;
+  } catch (error) {
+    setGiveawayAwardStatus(db, giveaway.giveaway_id, userId, 'role', 'failed', error.message);
+    console.error(`Could not grant giveaway role to ${userId} for ${giveaway.giveaway_id}:`, error.message);
+    return false;
+  }
+}
+
+async function grantGiveawayRewards(client, db, giveaway, winners) {
+  let completed = 0;
+  let failed = 0;
+  for (const userId of winners) {
+    if (rewardNeedsRole(giveaway.reward_type)) {
+      if (await grantGiveawayRole(client, db, giveaway, userId)) completed += 1;
+      else failed += 1;
+    }
+    if (rewardNeedsMoney(giveaway.reward_type)) {
+      if (grantGiveawayMoney(db, giveaway, userId)) completed += 1;
+      else failed += 1;
+    }
+  }
+  return { completed, failed };
 }
 
 async function handleGiveawayButton(interaction, ctx) {
@@ -256,15 +490,21 @@ async function processGiveaways(client, db, now = new Date()) {
   `).all(nowIso);
   for (const giveaway of rows) {
     if (giveaway.status === 'active') {
-      const winners = selectWinners(db, giveaway);
-      const ended = db.prepare(`
-        UPDATE giveaways SET status = 'ended', winners_json = ?, updated_at = ?
-        WHERE giveaway_id = ? AND status = 'active'
-      `).run(JSON.stringify(winners), nowIso, giveaway.giveaway_id).changes;
-      if (!ended) continue;
+      const ending = db.transaction(() => {
+        const winners = selectWinners(db, giveaway);
+        const ended = db.prepare(`
+          UPDATE giveaways SET status = 'ended', winners_json = ?, updated_at = ?
+          WHERE giveaway_id = ? AND status = 'active'
+        `).run(JSON.stringify(winners), nowIso, giveaway.giveaway_id).changes;
+        if (!ended) return null;
+        recordWinnerHistory(db, giveaway.giveaway_id, winners, nowIso);
+        return winners;
+      })();
+      if (!ending) continue;
       giveaway.status = 'ended';
-      giveaway.winners_json = JSON.stringify(winners);
+      giveaway.winners_json = JSON.stringify(ending);
     }
+    await grantGiveawayRewards(client, db, giveaway, JSON.parse(giveaway.winners_json));
     try {
       const updated = await updateGiveawayMessage(client, db, giveaway);
       if (!updated) throw new Error('The giveaway message could not be found.');

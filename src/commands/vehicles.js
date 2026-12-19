@@ -664,10 +664,103 @@ function listEmbed(title, rows) {
 }
 
 async function showMyVehicles(interaction, ctx, applicantId = interaction.user.id) {
-  processVehicleExpirations(ctx.db);
-  const rows = ctx.db.prepare('SELECT * FROM vehicle_applications WHERE applicant_id = ? ORDER BY created_at DESC, id DESC LIMIT 20')
+  const payload = myVehiclesPayload(ctx.db, applicantId);
+  return interaction.reply({ ...payload, ephemeral: true });
+}
+
+function myVehiclesPayload(db, applicantId) {
+  processVehicleExpirations(db);
+  const rows = db.prepare(`
+    SELECT * FROM vehicle_applications
+    WHERE applicant_id = ? AND owner_deleted_at IS NULL
+    ORDER BY created_at DESC, id DESC LIMIT 20
+  `)
     .all(applicantId);
-  return interaction.reply({ embeds: [listEmbed('🚘 My Vehicle Registration Status', rows)], ephemeral: true });
+  const buttons = rows.map((vehicle) => new ButtonBuilder()
+    .setCustomId(`gv:vehicle:delete:${vehicle.id}`)
+    .setLabel(`Delete ${applicationCode(vehicle.id)}`)
+    .setEmoji('🗑️')
+    .setStyle(ButtonStyle.Danger));
+  const components = [];
+  for (let index = 0; index < buttons.length; index += 5) {
+    components.push(new ActionRowBuilder().addComponents(buttons.slice(index, index + 5)));
+  }
+  return { embeds: [listEmbed('🚘 My Vehicle Registration Status', rows)], components };
+}
+
+function ownedVehicleDeleteConfirmation(vehicle) {
+  const embed = makeEmbed(config.EMBED_COLORS.warning, '🗑️ Delete Vehicle Registration?',
+    `**${applicationCode(vehicle.id)}**\n${vehicleDescription(vehicle)}\n\nThis removes it from your vehicle list and notifies the vehicle review team. Staff history is retained.`);
+  const components = [new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`gv:vehicle:delete_confirm:${vehicle.id}`)
+      .setLabel('Confirm Delete').setEmoji('🗑️').setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId('gv:vehicle:delete_cancel')
+      .setLabel('Keep Vehicle').setStyle(ButtonStyle.Secondary),
+  )];
+  return { embeds: [embed], components };
+}
+
+function deleteOwnedVehicle(db, vehicleId, applicantId, deletedAt = new Date().toISOString()) {
+  return db.transaction(() => {
+    const vehicle = db.prepare(`
+      SELECT * FROM vehicle_applications
+      WHERE id = ? AND applicant_id = ? AND owner_deleted_at IS NULL
+    `).get(vehicleId, applicantId);
+    if (!vehicle) return null;
+    const nextStatus = vehicle.status === 'approved'
+      ? 'revoked'
+      : vehicle.status === 'pending' ? 'denied' : vehicle.status;
+    const changed = db.prepare(`
+      UPDATE vehicle_applications
+      SET owner_deleted_at = ?, status = ?, reviewed_at = ?, decision_reason = 'Deleted by vehicle owner'
+      WHERE id = ? AND applicant_id = ? AND owner_deleted_at IS NULL
+    `).run(deletedAt, nextStatus, deletedAt, vehicleId, applicantId).changes;
+    if (!changed) return null;
+    db.prepare(`
+      INSERT INTO vehicle_registration_history (application_id, actor_id, action, details_json, created_at)
+      VALUES (?, ?, 'owner_deleted', ?, ?)
+    `).run(vehicleId, applicantId, JSON.stringify({ previousStatus: vehicle.status }), deletedAt);
+    return {
+      ...vehicle,
+      status: nextStatus,
+      previous_status: vehicle.status,
+      owner_deleted_at: deletedAt,
+      reviewed_at: deletedAt,
+      decision_reason: 'Deleted by vehicle owner',
+    };
+  })();
+}
+
+function ownerVehicleDeletionEmbed(vehicle) {
+  return makeEmbed(config.EMBED_COLORS.warning, '🗑️ Vehicle Registration Deleted by Owner',
+    `**${applicationCode(vehicle.id)}**\n${vehicleDescription(vehicle)}\n\n**Applicant:** <@${vehicle.applicant_id}>\n**Previous status:** ${(vehicle.previous_status ?? vehicle.status).toUpperCase()}\n**Deleted:** <t:${Math.floor(new Date(vehicle.owner_deleted_at).getTime() / 1000)}:F>`);
+}
+
+async function notifyOwnerVehicleDeletion(interaction, db, vehicle) {
+  const embed = ownerVehicleDeletionEmbed(vehicle);
+  let reviewLogged = false;
+  const reviewChannelId = vehicle.review_channel_id || getConfigValue(db, 'VEHICLE_REVIEW_CHANNEL_ID');
+  try {
+    const channel = await interaction.client.channels.fetch(reviewChannelId);
+    if (!channel || typeof channel.isTextBased !== 'function' || !channel.isTextBased()
+      || typeof channel.send !== 'function') {
+      throw new Error('Configured vehicle review log channel is unavailable.');
+    }
+    await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+    reviewLogged = true;
+  } catch (error) {
+    console.error(`Could not log owner deletion for vehicle ${applicationCode(vehicle.id)}:`, error.message);
+  }
+
+  let ownerNotified = false;
+  try {
+    const owner = await interaction.client.users.fetch(vehicle.applicant_id);
+    await owner.send({ embeds: [embed], allowedMentions: { parse: [] } });
+    ownerNotified = true;
+  } catch (error) {
+    console.error(`Could not DM vehicle owner ${vehicle.applicant_id} about deletion:`, error.message);
+  }
+  return { reviewLogged, ownerNotified };
 }
 
 async function searchByPlate(interaction, ctx) {
@@ -1095,6 +1188,34 @@ async function handleVehicleCommand(interaction, ctx) {
 async function handleVehicleButton(interaction, ctx, routedCustomId = interaction.customId) {
   if (routedCustomId === 'gv:vehicle:register') return startApplication(interaction, ctx);
   if (routedCustomId === 'gv:vehicle:mine') return showMyVehicles(interaction, ctx);
+  if (routedCustomId === 'gv:vehicle:delete_cancel') {
+    return interaction.update(myVehiclesPayload(ctx.db, interaction.user.id));
+  }
+  const ownerDeleteMatch = routedCustomId.match(/^gv:vehicle:delete(?:_confirm)?:([1-9]\d*)$/);
+  if (ownerDeleteMatch) {
+    const vehicleId = Number(ownerDeleteMatch[1]);
+    if (!Number.isSafeInteger(vehicleId)) {
+      return interaction.reply({ content: 'That vehicle deletion control is invalid.', ephemeral: true });
+    }
+    if (!routedCustomId.startsWith('gv:vehicle:delete_confirm:')) {
+      const vehicle = ctx.db.prepare(`
+        SELECT * FROM vehicle_applications
+        WHERE id = ? AND applicant_id = ? AND owner_deleted_at IS NULL
+      `).get(vehicleId, interaction.user.id);
+      if (!vehicle) return interaction.reply({ content: 'That vehicle is no longer available in your registrations.', ephemeral: true });
+      return interaction.update(ownedVehicleDeleteConfirmation(vehicle));
+    }
+    const vehicle = deleteOwnedVehicle(ctx.db, vehicleId, interaction.user.id);
+    if (!vehicle) return interaction.reply({ content: 'That vehicle is no longer available in your registrations.', ephemeral: true });
+    await updateReviewMessage(interaction.client, vehicle, ownerVehicleDeletionEmbed(vehicle));
+    const notification = await notifyOwnerVehicleDeletion(interaction, ctx.db, vehicle);
+    const message = [
+      `Registration ${applicationCode(vehicle.id)} was deleted.`,
+      notification.ownerNotified ? 'A confirmation was sent to your DMs.' : 'I could not send a DM; this confirms the deletion.',
+      notification.reviewLogged ? 'The vehicle review log was notified.' : 'The review log could not be notified; please contact staff.',
+    ].join(' ');
+    return interaction.update({ content: message, ...myVehiclesPayload(ctx.db, interaction.user.id) });
+  }
   if (routedCustomId.startsWith('gv:vehicle:continue:')) {
     return continueApplication(interaction, ctx, routedCustomId.split(':').at(-1));
   }

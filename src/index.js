@@ -231,6 +231,11 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
+        if (interaction.customId.startsWith('mgmt:uf:')) {
+          const result = await handleUniversalFormsButtonAction(interaction, context);
+          if (result !== null) return result;
+          return handleUniversalFormsButton(interaction, context);
+        }
         if (interaction.customId.startsWith('gv:testing_panel:')) {
           const testingAnswer = await handleTestingPanelAnswer(interaction, context);
           if (testingAnswer !== null && testingAnswer !== undefined) return testingAnswer;
@@ -262,11 +267,6 @@ if (requireSetup()) {
         if (interaction.customId.startsWith('gv:formreview:')) return handleFormReviewButton(interaction, context);
         if (interaction.customId.startsWith('gv:panel_editor:')) return handlePanelEditorButton(interaction, context);
         if (interaction.customId.startsWith('gv:clear-bots:')) return handleClearBotMessagesButton(interaction, context);
-        if (interaction.customId.startsWith('mgmt:uf:')) {
-          const result = await handleUniversalFormsButtonAction(interaction, context);
-          if (result !== null) return result;
-          return handleUniversalFormsButton(interaction, context);
-        }
         if (interaction.customId.startsWith('mgmt:testing:')) {
           const actionResult = await handleTestingPanelAction(interaction, context);
           if (actionResult !== null && actionResult !== undefined) return actionResult;

@@ -25,6 +25,7 @@ const {
   openUniversalFormById,
   handleTestingAnswer,
   knownFormButtonOptions,
+  handleUniversalFormsButtonAction,
   linkFormToButton,
   questionRows,
   reorderQuestion,
@@ -409,6 +410,190 @@ test('testing questions support right-side image thumbnails and explicitly clear
   }, { db });
   assert.equal(db.prepare('SELECT image_section_enabled FROM universal_form_questions WHERE question_id = ?')
     .get(questionId).image_section_enabled, 0);
+});
+
+test('testing question editor handles maximum fields, correct answers, image layout edits, and section removal', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const formId = createUniversalForm(db, guildId, managerId, {
+    name: 'Maximum Input Test',
+    destinationChannelId: channelId,
+    reviewRoleIds: [reviewerRoleId],
+    workflowType: 'testing',
+    passingScore: 1,
+  });
+  const guild = managerGuild();
+  const title = 'Q'.repeat(45);
+  const description = 'D'.repeat(1000);
+  const answers = 'A|🚸|primary\nB|⚠️|secondary\nC|🛑|success\nD|🚦|danger';
+  const questionModal = await handleUniversalFormsButton({
+    customId: `mgmt:uf:testing_add:${formId}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(questionModal.toJSON().components.length, 4);
+  const submitQuestion = async (customId, values, correct) => handleUniversalFormsModal({
+    customId,
+    guildId,
+    guild,
+    user: { id: managerId },
+    fields: {
+      getTextInputValue: (key) => values[key],
+      getRadioGroup: () => String(correct),
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  await submitQuestion(questionModal.data.custom_id, { title, description, answers }, 3);
+
+  let question = questionRows(db, formId)[0];
+  assert.equal(question.label, title);
+  assert.equal(question.description_text.length, 1000);
+  assert.equal(question.correct_option, 3);
+  assert.deepEqual(question.options.map((option) => option.label), ['A', 'B', 'C', 'D']);
+  assert.equal(question.options[0].emoji, '🚸');
+  assert.equal(setFormEnabled(db, formId, true).enabled, true);
+
+  const questionDetails = await handleUniversalFormsSelect({
+    customId: `mgmt:uf:question:${formId}`,
+    values: [question.question_id],
+    guildId,
+    guild,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db });
+  const layoutButton = questionDetails.components[0].components
+    .find((button) => button.data.label === 'Layout & Image');
+  const imageModal = await handleUniversalFormsButton({
+    customId: layoutButton.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(imageModal.toJSON().components.length, 4);
+
+  const imagePrefix = 'https://cdn.example.com/';
+  const maxImageUrl = `${imagePrefix}${'x'.repeat(500 - imagePrefix.length - 4)}.png`;
+  assert.equal(maxImageUrl.length, 500);
+  const maxSideText = 'L'.repeat(1000);
+  const submitImage = async (image, sideText, layout) => handleUniversalFormsModal({
+    customId: imageModal.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    fields: {
+      getTextInputValue: (key) => key === 'image' ? image : sideText,
+      getRadioGroup: () => 'right',
+      getCheckboxGroup: () => layout,
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  await submitImage(maxImageUrl, maxSideText, ['image_section', 'title', 'image', 'description']);
+  question = questionRows(db, formId)[0];
+  assert.equal(question.image_url.length, 500);
+  assert.equal(question.image_section_text.length, 1000);
+  assert.equal(question.image_position, 'right');
+  assert.equal(question.image_section_enabled, 1);
+  assert.equal(question.divider_after_title, 1);
+  assert.equal(question.divider_after_image, 1);
+  assert.equal(question.divider_after_description, 1);
+
+  let prompt;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { prompt = payload; return payload; },
+  }, { db }, formId);
+  const renderedQuestion = prompt.components[0].toJSON();
+  assert.ok(renderedQuestion.components.some((component) => component.type === 9
+    && component.accessory?.type === 11
+    && component.accessory.media.url === maxImageUrl));
+  assert.ok(JSON.stringify(renderedQuestion).includes(maxSideText));
+
+  const editModal = await handleUniversalFormsButtonAction({
+    customId: `mgmt:uf:editq:${formId}:${question.question_id}`,
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  assert.equal(editModal.toJSON().components.length, 4);
+  const editedTitle = 'Updated question';
+  await submitQuestion(editModal.data.custom_id, {
+    title: editedTitle,
+    description: 'Updated question description.',
+    answers: 'A|🚸|primary\nB|⚠️|secondary\nC|🛑|success\nD|🚦|danger',
+  }, 1);
+  question = questionRows(db, formId)[0];
+  assert.equal(question.label, editedTitle);
+  assert.equal(question.description_text, 'Updated question description.');
+  assert.equal(question.correct_option, 1);
+  assert.equal(question.image_url, maxImageUrl);
+  assert.equal(question.image_section_enabled, 1);
+
+  const updatedLayoutButton = (await handleUniversalFormsSelect({
+    customId: `mgmt:uf:question:${formId}`,
+    values: [question.question_id],
+    guildId,
+    guild,
+    user: { id: managerId },
+    update: async (payload) => payload,
+  }, { db })).components[0].components.find((button) => button.data.label === 'Layout & Image');
+  const updatedImageModal = await handleUniversalFormsButton({
+    customId: updatedLayoutButton.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    showModal: async (modal) => modal,
+  }, { db });
+  const replacementUrl = 'https://cdn.example.net/replacement-sign.png';
+  const replacementText = 'Replaced road-sign description.';
+  await handleUniversalFormsModal({
+    customId: updatedImageModal.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    fields: {
+      getTextInputValue: (key) => key === 'image' ? replacementUrl : replacementText,
+      getRadioGroup: () => 'right',
+      getCheckboxGroup: () => ['image_section', 'image'],
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  question = questionRows(db, formId)[0];
+  assert.equal(question.image_url, replacementUrl);
+  assert.equal(question.image_section_text, replacementText);
+  assert.equal(question.image_section_enabled, 1);
+  assert.equal(question.divider_after_title, 0);
+  assert.equal(question.divider_after_image, 1);
+  assert.equal(question.divider_after_description, 0);
+
+  await handleUniversalFormsModal({
+    customId: updatedImageModal.data.custom_id,
+    guildId,
+    guild,
+    user: { id: managerId },
+    fields: {
+      getTextInputValue: () => '',
+      getRadioGroup: () => 'right',
+      getCheckboxGroup: () => [],
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  question = questionRows(db, formId)[0];
+  assert.equal(question.image_url, '');
+  assert.equal(question.image_section_text, '');
+  assert.equal(question.image_section_enabled, 0);
+
+  let disabledPrompt;
+  await openUniversalFormById({
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => { disabledPrompt = payload; return payload; },
+  }, { db }, formId);
+  assert.equal(disabledPrompt.components[0].toJSON().components.some((component) => component.type === 9), false);
 });
 
 test('Testing workflow has guided setup, hides Easy A/B/C/D for Role Grant, and enables', async (t) => {

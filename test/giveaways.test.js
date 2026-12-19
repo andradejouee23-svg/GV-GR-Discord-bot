@@ -33,6 +33,7 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
     },
   };
   const sent = [];
+  let editedPayload;
   const channel = {
     id: channelId,
     send: async (payload) => { sent.push(payload); return { id: 'giveaway-message' }; },
@@ -45,8 +46,8 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
     options: {
       getSubcommand: () => 'create',
       getChannel: () => channel,
-      getString: () => 'Test Prize',
-      getInteger: (key) => key === 'duration' ? 1 : 1,
+      getString: (key) => key === 'prize' ? 'Test Prize' : key === 'reward-type' ? 'text' : null,
+      getInteger: (key) => ['duration', 'winners'].includes(key) ? 1 : null,
       getRole: () => null,
     },
     reply: async (payload) => payload,
@@ -55,36 +56,144 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   const giveaway = db.prepare('SELECT * FROM giveaways').get();
   assert.equal(giveaway.message_id, 'giveaway-message');
 
-  const giveawayMessage = { edit: async () => {} };
-  const entered = await handleGiveawayButton({
-    customId: `gv:giveaway:enter:${giveaway.giveaway_id}`,
-    guildId,
-    user: { id: memberId },
-    member: { roles: { cache: new Map() } },
-    client: {
-      channels: {
-        fetch: async () => ({
-          isTextBased: () => true,
-          messages: { fetch: async () => giveawayMessage },
-        }),
-      },
-    },
-    deferReply: async () => {},
-    editReply: async (payload) => payload,
-  }, { db });
-  assert.match(entered.content, /entered/i);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries').get().count, 1);
-
-  db.prepare('UPDATE giveaways SET ends_at = ? WHERE giveaway_id = ?')
-    .run('2000-01-01T00:00:00.000Z', giveaway.giveaway_id);
-  await processGiveaways({
+  const giveawayMessage = { edit: async (payload) => { editedPayload = payload; } };
+  const giveawayClient = {
+    guilds: { cache: new Map([[guildId, guild]]) },
     channels: {
       fetch: async () => ({
         isTextBased: () => true,
-        messages: { fetch: async () => ({ edit: async () => {} }) },
+        messages: { fetch: async () => giveawayMessage },
       }),
     },
-  }, db);
+  };
+  for (const userId of [memberId, '2666064708795306157']) {
+    const entered = await handleGiveawayButton({
+      customId: `gv:giveaway:enter:${giveaway.giveaway_id}`,
+      guildId,
+      user: { id: userId },
+      member: { roles: { cache: new Map() } },
+      client: giveawayClient,
+      deferReply: async () => {},
+      editReply: async (payload) => payload,
+    }, { db });
+    assert.match(entered.content, /entered/i);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM giveaway_entries').get().count, 2);
+
+  db.prepare('UPDATE giveaways SET ends_at = ? WHERE giveaway_id = ?')
+    .run('2000-01-01T00:00:00.000Z', giveaway.giveaway_id);
+  await processGiveaways(giveawayClient, db);
   assert.equal(db.prepare('SELECT status FROM giveaways WHERE giveaway_id = ?').get(giveaway.giveaway_id).status, 'ended');
-  assert.deepEqual(JSON.parse(db.prepare('SELECT winners_json FROM giveaways WHERE giveaway_id = ?').get(giveaway.giveaway_id).winners_json), [memberId]);
+  const firstWinners = JSON.parse(db.prepare('SELECT winners_json FROM giveaways WHERE giveaway_id = ?').get(giveaway.giveaway_id).winners_json);
+  assert.equal(firstWinners.length, 1);
+  const endedButton = editedPayload.components[0].toJSON().components
+    .find((component) => component.type === 1).components[0];
+  assert.equal(endedButton.disabled, true);
+
+  let rerollReply;
+  await handleGiveawayCommand({
+    commandName: 'giveaway',
+    guildId,
+    guild,
+    user: { id: managerId },
+    client: giveawayClient,
+    options: {
+      getSubcommand: () => 'reroll',
+      getString: () => giveaway.giveaway_id,
+    },
+    reply: async (payload) => { rerollReply = payload; return payload; },
+  }, { db });
+  assert.match(rerollReply.content, /Reroll winner/i);
+  const rerolledWinners = JSON.parse(db.prepare('SELECT winners_json FROM giveaways WHERE giveaway_id = ?').get(giveaway.giveaway_id).winners_json);
+  assert.equal(rerolledWinners.length, 1);
+  assert.notEqual(rerolledWinners[0], firstWinners[0]);
+  const rerolledButton = editedPayload.components[0].toJSON().components
+    .find((component) => component.type === 1).components[0];
+  assert.equal(rerolledButton.disabled, true);
+});
+
+test('giveaway role and money prizes are automatically granted once and can be safely retried', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [roleId]);
+  const prizeRoleId = '1666064708795306160';
+  const prizeRole = { id: prizeRoleId, managed: false };
+  const roleGrants = [];
+  const manager = { id: managerId, roles: { cache: new Map([[roleId, {}]]) } };
+  const winner = {
+    roles: {
+      add: async (role) => { roleGrants.push(role.id); },
+    },
+  };
+  const guild = {
+    id: guildId,
+    ownerId: 'owner',
+    roles: { cache: new Map([[prizeRoleId, prizeRole]]) },
+    members: {
+      me: {
+        permissions: { has: () => true },
+        roles: { highest: { comparePositionTo: () => 1 } },
+      },
+      fetch: async (userId) => userId === managerId ? manager : winner,
+    },
+  };
+  let editedPayload;
+  const message = { edit: async (payload) => { editedPayload = payload; } };
+  const channel = {
+    id: channelId,
+    send: async () => ({ id: 'reward-giveaway-message' }),
+    isTextBased: () => true,
+    messages: { fetch: async () => message },
+  };
+  const client = {
+    guilds: { cache: new Map([[guildId, guild]]) },
+    channels: { fetch: async () => channel },
+  };
+  const created = await handleGiveawayCommand({
+    commandName: 'giveaway',
+    guildId,
+    guild,
+    user: { id: managerId },
+    client,
+    options: {
+      getSubcommand: () => 'create',
+      getChannel: () => channel,
+      getString: (key) => ({ prize: 'Role and cash prize', 'reward-type': 'both' })[key] ?? null,
+      getInteger: (key) => ({ duration: 1, winners: 1, 'reward-amount': 250 })[key] ?? null,
+      getRole: (key) => key === 'reward-role' ? prizeRole : null,
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.match(created.content, /Giveaway created/i);
+  const giveaway = db.prepare('SELECT * FROM giveaways').get();
+  assert.equal(giveaway.reward_type, 'both');
+  assert.equal(giveaway.reward_role_id, prizeRoleId);
+  assert.equal(giveaway.reward_amount, 250);
+  db.prepare('INSERT INTO giveaway_entries (giveaway_id, user_id, entered_at) VALUES (?, ?, ?)')
+    .run(giveaway.giveaway_id, memberId, new Date().toISOString());
+  db.prepare('UPDATE giveaways SET ends_at = ? WHERE giveaway_id = ?')
+    .run('2000-01-01T00:00:00.000Z', giveaway.giveaway_id);
+
+  await processGiveaways(client, db);
+  const economy = require('../src/commands/economy');
+  assert.equal(economy.getWallet(db, memberId).wallet_balance, 250);
+  assert.deepEqual(roleGrants, [prizeRoleId]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type = 'giveaway_reward'").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_awards WHERE status = 'completed'").get().count, 2);
+
+  const retried = await handleGiveawayCommand({
+    commandName: 'giveaway',
+    guildId,
+    guild,
+    user: { id: managerId },
+    client,
+    options: {
+      getSubcommand: () => 'retry-rewards',
+      getString: () => giveaway.giveaway_id,
+    },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.match(retried.content, /already granted/i);
+  assert.equal(economy.getWallet(db, memberId).wallet_balance, 250);
+  assert.deepEqual(roleGrants, [prizeRoleId]);
+  assert.ok(editedPayload.components[0].toJSON().components.some((component) => component.type === 1));
 });

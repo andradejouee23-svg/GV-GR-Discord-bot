@@ -28,7 +28,15 @@ const panelDefinitions = {
   economy_games: { label: 'Games Arcade', title: '🎮 GV GR Games Arcade', description: 'Choose a game below. Wagers are limited to {{max_bet}}. Completed results are private unless you choose to share them.', color: '#1F7AE0' },
   economy_game_result: { label: 'Economy Game Results', title: '🎮 {{game_name}} Result', description: '<@{{player_id}}> {{result}}\n\n**Wager:** {{wager}}\n**Payout:** {{payout}}', color: '#1F7AE0' },
   session_quick_start: { label: 'Quick Start Session Defaults', title: '🎙️ Quick Start Session', description: 'Edit the defaults used by Quick Start and the Session Started announcement template.', color: '#4388D1', buttonPosition: 'inside', buttonDividerEnabled: true },
-  giveaway: { label: 'Giveaway', title: '🎁 {{prize}}', description: '**Winners:** {{winner_count}}\n**Entries:** {{entries}}\n**Ends:** {{ends_at}}', color: '#F1C40F' },
+  giveaway: {
+    label: 'Giveaway',
+    title: '🎁 {{prize}}',
+    description: '**Winners:** {{winner_count}}\n**Entries:** {{entries}}\n**Ends:** {{ends_at}}',
+    color: '#F1C40F',
+    titleDividerEnabled: true,
+    buttonDividerEnabled: true,
+    buttonPosition: 'inside',
+  },
   connect_four_challenge: { label: 'Connect Four Challenge', title: '🟡 CONNECT FOUR CHALLENGE', description: 'A player is looking for an opponent!', color: '#F1C40F' },
   connect_four_active: { label: 'Connect Four Active Match', title: '🔴 CONNECT FOUR', description: 'Match in progress.', color: '#E74C3C' },
   connect_four_completed: { label: 'Connect Four Completed Match', title: '🏆 CONNECT FOUR COMPLETE', description: 'The match has finished.', color: '#36A765' },
@@ -64,7 +72,16 @@ const panelTemplateVariableGuide = {
   shop: ['{{currency}} — economy currency name'],
   economy_games: ['{{max_bet}} — maximum arcade wager', '{{currency}} — economy currency name'],
   economy_game_result: ['{{game_name}} — game name', '{{player_id}} — player mention ID', '{{result}} — outcome text', '{{wager}} — wager amount', '{{payout}} — payout amount'],
-  giveaway: ['{{prize}} — prize', '{{winner_count}} — winner count', '{{entries}} — current entry count', '{{ends_at}} — relative end time', '{{role_id}} — required entry role or None'],
+  giveaway: [
+    '{{prize}} — displayed prize description',
+    '{{winner_count}} — winner count',
+    '{{entries}} — current entry count',
+    '{{ends_at}} — relative end time',
+    '{{role_id}} — required entry role or None',
+    '{{reward_type}} — text, role, money, or both',
+    '{{reward_role}} — prize role or None',
+    '{{reward_amount}} — money awarded to each winner',
+  ],
   connect_four_challenge: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention or Waiting', '{{entry_fee}} — entry cost', '{{prize_pool}} — current prize pool', '{{potential_prize_pool}} — potential prize pool', '{{turn_timer}} — configured timer', '{{current_turn}} — current player mention', '{{game_status}} — match status', '{{winner}} — winner mention or None', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
   connect_four_active: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention', '{{entry_fee}} — entry cost', '{{prize_pool}} — prize pool', '{{turn_timer}} — configured timer', '{{current_turn}} — current player mention', '{{game_status}} — Active', '{{winner}} — None while active', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
   connect_four_completed: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention', '{{winner}} — winner mention or Draw', '{{entry_fee}} — entry cost', '{{prize_pool}} — prize pool', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
@@ -150,6 +167,9 @@ function getPanelEditorConfig(db, panelKey) {
     headerImageAltText: row?.header_image_alt_text ?? '',
     headerImagePosition: row?.header_image_position === 'bottom' ? 'bottom' : 'top',
     imageDividerEnabled: Boolean(row?.image_divider_enabled),
+    titleDividerEnabled: row?.title_divider_enabled == null
+      ? Boolean(defaults.titleDividerEnabled)
+      : Boolean(row.title_divider_enabled),
     buttonDividerEnabled: row?.button_divider_enabled == null
       ? Boolean(defaults.buttonDividerEnabled)
       : Boolean(row.button_divider_enabled),
@@ -308,8 +328,10 @@ function panelLayoutMenu(draft) {
   const data = draft.data;
   return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
     .setCustomId(`gv:panel_editor:layout:${draft.draft_id}`)
-    .setPlaceholder(`Image divider ${data.imageDividerEnabled ? 'on' : 'off'} • Button divider ${data.buttonDividerEnabled ? 'on' : 'off'}`)
+    .setPlaceholder(`Image divider ${data.imageDividerEnabled ? 'on' : 'off'} • Button divider ${data.buttonDividerEnabled ? 'on' : 'off'} • Title divider ${data.titleDividerEnabled ? 'on' : 'off'}`)
     .addOptions([
+      { label: 'Show divider after title', value: 'title_divider_on' },
+      { label: 'Hide divider after title', value: 'title_divider_off' },
       { label: 'Show divider after image', value: 'image_divider_on' },
       { label: 'Hide divider after image', value: 'image_divider_off' },
       { label: 'Show divider before buttons', value: 'button_divider_on' },
@@ -328,8 +350,8 @@ function editorPreview(draft) {
     if (data.imageUrl && isHttpsUrl(data.imageUrl)) embed.setImage(data.imageUrl);
     embed.addFields(
       {
-        name: 'Check-in & reward button',
-        value: data.rewardAmount ? `Check in and claim $${data.rewardAmount.toLocaleString('en-US')}` : 'Check in (reward disabled)',
+      name: 'Check-in & reward button',
+      value: `${data.checkinButtonLabel || 'Check in'}${data.rewardAmount ? ` and claim $${data.rewardAmount.toLocaleString('en-US')}` : ' (reward disabled)'}`,
         inline: true,
       },
       { name: 'Game link', value: data.buttonUrl ? `${data.buttonUrlEmoji} ${data.buttonUrlLabel}\n${data.buttonUrl}` : 'Disabled', inline: true },
@@ -344,6 +366,7 @@ function editorPreview(draft) {
         name: 'Panel layout',
         value: [
           `Image: ${data.imageUrl ? `${data.headerImagePosition}${data.headerImageAltText ? ' (alt text set)' : ''}` : 'none'}`,
+          `Divider after title: ${data.titleDividerEnabled ? 'On' : 'Off'}`,
           `Divider after image: ${data.imageDividerEnabled ? 'On' : 'Off'}`,
           `Divider before buttons: ${data.buttonDividerEnabled ? 'On' : 'Off'}`,
           `Buttons: ${data.buttonPosition === 'inside' ? 'inside panel' : 'outside panel'}`,
@@ -352,7 +375,7 @@ function editorPreview(draft) {
       },
       {
         name: 'Template variables',
-        value: 'Use Custom Panel Action Guide syntax to configure Quick Start buttons. Announcement text remains literal.',
+        value: 'Move these anywhere in title, description, or footer: {{checkin_count}}, {{last_checkin}}, {{sent_at}}. A variable placed outside the footer is removed from its default footer line.',
       },
     );
     return {
@@ -399,6 +422,17 @@ function editorPreview(draft) {
     payout: '$100 Dollars',
     max_bet: '$500 Dollars',
     currency: 'Dollars',
+    prize: 'Example Prize',
+    winner_count: '1',
+    entries: '12',
+    ends_at: 'in 1 hour',
+    role_id: 'None',
+    reward_type: 'text',
+    reward_role: 'None',
+    reward_amount: 'None',
+    checkin_count: '12',
+    last_checkin: 'Not yet',
+    sent_at: 'When published',
   };
   let description = interpolatePanelText(data.description, previewVariables);
   if (draft.panel_key === 'ticket_citation') {
@@ -431,6 +465,7 @@ function editorPreview(draft) {
   embed.addFields({
     name: 'Image layout',
     value: [
+      `Divider after title: ${data.titleDividerEnabled ? 'On' : 'Off'}`,
       `Image: ${data.headerImageUrl ? `${data.headerImagePosition === 'bottom' ? 'bottom' : 'top'}${data.headerImageAltText ? ' (alt text set)' : ''}` : 'none'}`,
       `Divider after image: ${data.imageDividerEnabled ? 'On' : 'Off'}`,
       `Divider before buttons: ${data.buttonDividerEnabled ? 'On' : 'Off'}`,
@@ -499,6 +534,7 @@ function textModal(draft) {
   const templateHints = {
     economy_games: 'Tokens: {{max_bet}}, {{currency}}',
     economy_game_result: 'Tokens: {{game_name}}, {{player_id}}, {{result}}, {{wager}}, {{payout}}',
+    giveaway: 'Tokens: {{prize}}, {{winner_count}}, {{entries}}, {{ends_at}}, {{reward_type}}, {{reward_role}}, {{reward_amount}}',
   };
   return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle(`Edit ${panelDefinitions[draft.panel_key].label}`)
     .addComponents(
@@ -541,6 +577,8 @@ function sessionJoinModal(draft) {
     .addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('reward').setLabel('Join reward (0 disables)')
         .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(String(draft.data.rewardAmount))),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('button-label').setLabel('Check-in and money button label')
+        .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(80).setValue(draft.data.checkinButtonLabel || 'Check in')),
     );
 }
 
@@ -743,6 +781,7 @@ async function saveConfiguration(interaction, ctx, draft) {
     for (const [key, value] of [
       ['SESSION_QUICK_START_IMAGE_POSITION', data.headerImagePosition === 'bottom' ? 'bottom' : 'top'],
       ['SESSION_QUICK_START_IMAGE_DIVIDER_ENABLED', Number(Boolean(data.imageDividerEnabled))],
+      ['SESSION_QUICK_START_TITLE_DIVIDER_ENABLED', Number(Boolean(data.titleDividerEnabled))],
       ['SESSION_QUICK_START_BUTTON_DIVIDER_ENABLED', Number(Boolean(data.buttonDividerEnabled))],
       ['SESSION_QUICK_START_BUTTON_POSITION', data.buttonPosition === 'outside' ? 'outside' : 'inside'],
     ]) setConfigValue(ctx.db, key, value);
@@ -756,20 +795,21 @@ async function saveConfiguration(interaction, ctx, draft) {
   const now = new Date().toISOString();
   ctx.db.prepare(`
     INSERT INTO panel_editor_configs (panel_key, title, description, footer_text, author_text, color_hex,
-      header_image_url, header_image_alt_text, header_image_position, image_divider_enabled, button_divider_enabled, button_position,
+      header_image_url, header_image_alt_text, header_image_position, image_divider_enabled, title_divider_enabled, button_divider_enabled, button_position,
       fields_json, fields_replace, button_labels_json, updated_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(panel_key) DO UPDATE SET title = excluded.title, description = excluded.description,
       footer_text = excluded.footer_text, author_text = excluded.author_text, color_hex = excluded.color_hex,
       header_image_url = excluded.header_image_url, header_image_alt_text = excluded.header_image_alt_text,
       header_image_position = excluded.header_image_position, image_divider_enabled = excluded.image_divider_enabled,
+      title_divider_enabled = excluded.title_divider_enabled,
       button_divider_enabled = excluded.button_divider_enabled, button_position = excluded.button_position,
       fields_json = excluded.fields_json, fields_replace = excluded.fields_replace,
       button_labels_json = excluded.button_labels_json,
       updated_by = excluded.updated_by, updated_at = excluded.updated_at
   `).run(draft.panel_key, data.title, data.description, data.footerText, data.authorText, data.colorHex,
     data.headerImageUrl, data.headerImageAltText ?? '', data.headerImagePosition === 'bottom' ? 'bottom' : 'top',
-    Number(Boolean(data.imageDividerEnabled)), Number(Boolean(data.buttonDividerEnabled)),
+    Number(Boolean(data.imageDividerEnabled)), Number(Boolean(data.titleDividerEnabled)), Number(Boolean(data.buttonDividerEnabled)),
     data.buttonPosition ?? 'auto', JSON.stringify(data.fields ?? []), data.fieldsReplace ? 1 : 0,
     JSON.stringify(data.buttonLabels), interaction.user.id, now);
   ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
@@ -873,6 +913,8 @@ async function handlePanelEditorSelect(interaction, ctx) {
     if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
     const [option] = interaction.values;
     const options = {
+      title_divider_on: ['titleDividerEnabled', true],
+      title_divider_off: ['titleDividerEnabled', false],
       image_divider_on: ['imageDividerEnabled', true],
       image_divider_off: ['imageDividerEnabled', false],
       button_divider_on: ['buttonDividerEnabled', true],
@@ -973,8 +1015,13 @@ async function handlePanelEditorModal(interaction, ctx) {
       if (!Number.isSafeInteger(reward) || reward < 0 || reward > 1_000_000_000) {
         return interaction.reply({ content: 'Enter a whole-number join reward from 0 to 1,000,000,000.', ephemeral: true });
       }
+      const rawButtonLabel = interaction.fields.getTextInputValue('button-label').trim();
+      if (rawButtonLabel.length > 80) return interaction.reply({ content: 'The check-in button label must be 80 characters or fewer.', ephemeral: true });
+      const buttonLabel = rawButtonLabel || 'Check in';
       setConfigValue(ctx.db, 'SESSION_QUICK_START_REWARD_AMOUNT', reward);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_CHECKIN_LABEL', buttonLabel);
       data.rewardAmount = reward;
+      data.checkinButtonLabel = buttonLabel;
     } else if (match[1] === 'session_actions') {
       const parsed = require('./customPanels').parsePanelButtons(
         ctx.db,

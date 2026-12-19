@@ -402,9 +402,30 @@ const commandBuilders = [
       .addIntegerOption((option) => option.setName('duration').setDescription('Duration in minutes').setRequired(true).setMinValue(1).setMaxValue(10080))
       .addIntegerOption((option) => option.setName('winners').setDescription('Number of winners').setRequired(true).setMinValue(1).setMaxValue(20))
       .addIntegerOption((option) => option.setName('entry-limit').setDescription('Maximum entries, 0 for unlimited').setMinValue(0).setMaxValue(100000))
-      .addRoleOption((option) => option.setName('role').setDescription('Optional required role')))
+      .addRoleOption((option) => option.setName('role').setDescription('Optional required role'))
+      .addStringOption((option) => option.setName('reward-type').setDescription('How the prize is granted').addChoices(
+        { name: 'Custom text only', value: 'text' },
+        { name: 'Grant a role', value: 'role' },
+        { name: 'Give money', value: 'money' },
+        { name: 'Grant a role and money', value: 'both' },
+      ))
+      .addRoleOption((option) => option.setName('reward-role').setDescription('Role prize; required for role rewards'))
+      .addIntegerOption((option) => option.setName('reward-amount').setDescription('Money prize per winner').setMinValue(1).setMaxValue(1000000000)))
+    .addSubcommand((subcommand) => subcommand.setName('edit').setDescription('Edit an active giveaway prize and reward (management).')
+      .addStringOption((option) => option.setName('giveaway-id').setDescription('Full giveaway ID from /giveaway list').setRequired(true).setMaxLength(36))
+      .addStringOption((option) => option.setName('prize').setDescription('Displayed prize description').setMaxLength(256))
+      .addStringOption((option) => option.setName('reward-type').setDescription('How the prize is granted').addChoices(
+        { name: 'Custom text only', value: 'text' },
+        { name: 'Grant a role', value: 'role' },
+        { name: 'Give money', value: 'money' },
+        { name: 'Grant a role and money', value: 'both' },
+      ))
+      .addRoleOption((option) => option.setName('reward-role').setDescription('Role prize'))
+      .addIntegerOption((option) => option.setName('reward-amount').setDescription('Money prize per winner').setMinValue(1).setMaxValue(1000000000)))
     .addSubcommand((subcommand) => subcommand.setName('list').setDescription('List active giveaways.'))
     .addSubcommand((subcommand) => subcommand.setName('reroll').setDescription('Reroll an ended giveaway.')
+      .addStringOption((option) => option.setName('giveaway-id').setDescription('Giveaway ID').setRequired(true)))
+    .addSubcommand((subcommand) => subcommand.setName('retry-rewards').setDescription('Retry failed automatic role or money prizes.')
       .addStringOption((option) => option.setName('giveaway-id').setDescription('Giveaway ID').setRequired(true))),
   new SlashCommandBuilder()
     .setName('emergency')

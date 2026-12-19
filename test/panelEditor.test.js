@@ -244,13 +244,15 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
   }), { db: env.db });
   const rewardPreview = await handlePanelEditorModal(managerInteraction(env, {
     customId: rewardModal.data.custom_id,
-    fields: { getTextInputValue: () => '75' },
+    fields: { getTextInputValue: (key) => key === 'reward' ? '75' : 'Get Reward' },
     update: async (payload) => payload,
   }), { db: env.db });
   defaults = operations.getSessionQuickStartDefaults(env.db);
   assert.equal(defaults.rewardAmount, 75);
+  assert.equal(defaults.checkinButtonLabel, 'Get Reward');
   const sessionButtons = operations.makeSessionButtons(1, defaults).flatMap((row) => row.components);
   assert.equal(sessionButtons.filter((button) => button.data.custom_id === 'gv:session_checkin_reward:1').length, 1);
+  assert.equal(sessionButtons.find((button) => button.data.custom_id === 'gv:session_checkin_reward:1').data.label, 'Get Reward');
   assert.ok(!sessionButtons.some((button) => button.data.custom_id === 'gv:session_join:1'));
 
   const linkButton = rewardPreview.components.flatMap((row) => row.components)
@@ -977,8 +979,8 @@ test('giveaway panel editor updates render the saved image, alt text, and divide
   env.db.prepare(`
     INSERT INTO panel_editor_configs (
       panel_key, header_image_url, header_image_alt_text, header_image_position,
-      image_divider_enabled, button_divider_enabled, button_position, updated_by, updated_at
-    ) VALUES ('giveaway', 'https://example.com/giveaway.png', 'Giveaway prize image', 'bottom', 1, 1, 'inside', ?, ?)
+      image_divider_enabled, title_divider_enabled, button_divider_enabled, button_position, updated_by, updated_at
+    ) VALUES ('giveaway', 'https://example.com/giveaway.png', 'Giveaway prize image', 'bottom', 1, 1, 1, 'inside', ?, ?)
   `).run(managerId, now);
 
   const result = await refreshExistingPanel(env.client, env.db, 'giveaway', getPanelEditorConfig(env.db, 'giveaway'));
@@ -989,6 +991,8 @@ test('giveaway panel editor updates render the saved image, alt text, and divide
   const imageIndex = container.components.findIndex((component) => component.type === 12);
   assert.equal(container.components[imageIndex].items[0].description, 'Giveaway prize image');
   assert.equal(container.components[imageIndex + 1].type, 14);
+  const titleIndex = container.components.findIndex((component) => component.type === 10 && component.content.startsWith('## '));
+  assert.equal(container.components[titleIndex + 1].type, 14);
   const buttonIndex = container.components.findIndex((component) => component.type === 1);
   assert.equal(container.components[buttonIndex - 1].type, 14);
 });

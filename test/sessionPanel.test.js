@@ -181,8 +181,10 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   setConfigValue(db, 'role_management', [managerRoleId]);
   setConfigValue(db, 'SESSION_CHANNEL_ID', sessionChannelId);
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_URL', 'https://example.com/join');
-  setConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION', 'Meet at the main dealership at 7 PM.');
+  setConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION',
+    'Meet at the main dealership. Counter: {{checkin_count}}. Last: {{last_checkin}}. Sent: {{sent_at}}.');
   setConfigValue(db, 'SESSION_QUICK_START_BUTTON_LABEL', 'Join the convoy');
+  setConfigValue(db, 'SESSION_QUICK_START_CHECKIN_LABEL', 'Check in + money');
   setConfigValue(db, 'SESSION_QUICK_START_REWARD_AMOUNT', 50);
 
   const memberFor = (id, roleId) => ({
@@ -240,12 +242,13 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   assert.equal(sent.filter((payload) => payload.components).length, 1);
   const buttons = sessionButtons({ components: publishedMessage.components });
   assert.ok(!buttons.some((button) => button.custom_id === 'gv:session_join:1'));
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /Meet at the main dealership at 7 PM./);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Counter: 0\. Last: Not yet\. Sent: <t:\d+:f>/);
+  assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /Check-ins:|Last check-in:/);
   assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /SESSION LIVE|Host|Started|Session\s+#/);
   assert.equal(buttons[0].style, 5);
   assert.equal(buttons[0].url, 'https://example.com/join');
   assert.equal(buttons[1].custom_id, 'gv:session_checkin_reward:1');
-  assert.equal(buttons[1].label, 'Check in');
+  assert.equal(buttons[1].label, 'Check in + money');
   assert.equal(buttons[1].emoji.name, '💵');
   assert.equal(buttons[1].style, 3);
   assert.equal(db.prepare('SELECT reward_amount FROM sessions WHERE id = 1').get().reward_amount, 50);
@@ -261,9 +264,8 @@ test('Quick Start keeps its link and combines a one-time reward with check-in', 
   }, { db, client });
   assert.match(firstClaim.content, /You are checked in!/);
   assert.match(firstClaim.content, /received \*\*\$50 Dollars\*\*/);
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /Check-ins: 1/);
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /Last check-in:/);
-  assert.match(sessionPanelText({ components: publishedMessage.components }), /Sent: <t:\d+:f>/);
+  assert.match(sessionPanelText({ components: publishedMessage.components }), /Counter: 1\. Last: [^.]+\. Sent: <t:\d+:f>/);
+  assert.doesNotMatch(sessionPanelText({ components: publishedMessage.components }), /Check-ins:|Last check-in:/);
   assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get('player-id').wallet_balance, 50);
   assert.equal(db.prepare('SELECT lifetime_earnings FROM economy_accounts WHERE user_id = ?').get('player-id').lifetime_earnings, 50);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE user_id = ? AND type = 'session_join_reward'").get('player-id').count, 1);

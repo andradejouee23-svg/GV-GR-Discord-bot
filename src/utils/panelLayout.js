@@ -43,14 +43,21 @@ function addGallery(container, images, headerImageUrl, headerImageAltText) {
 }
 
 function embedText(embed, compactText = false) {
+  return embedTextParts(embed)
+    .map((part) => part.content)
+    .filter(Boolean)
+    .join(compactText ? '\n' : '\n\n');
+}
+
+function embedTextParts(embed) {
   const data = embed.data ?? {};
   return [
-    data.author?.name ? `-# ${data.author.name}` : '',
-    data.title ? `## ${data.title}` : '',
-    data.description ?? '',
-    ...(data.fields ?? []).map((field) => `**${field.name}**\n${field.value}`),
-    data.footer?.text ? `-# ${data.footer.text}` : '',
-  ].filter(Boolean).join(compactText ? '\n' : '\n\n');
+    { type: 'author', content: data.author?.name ? `-# ${data.author.name}` : '' },
+    { type: 'title', content: data.title ? `## ${data.title}` : '' },
+    { type: 'description', content: data.description ?? '' },
+    ...(data.fields ?? []).map((field) => ({ type: 'field', content: `**${field.name}**\n${field.value}` })),
+    { type: 'footer', content: data.footer?.text ? `-# ${data.footer.text}` : '' },
+  ].filter((part) => Boolean(part.content));
 }
 
 function convertEmbedPayload(payload, position, data) {
@@ -59,12 +66,23 @@ function convertEmbedPayload(payload, position, data) {
   const container = new ContainerBuilder().setAccentColor(color);
   const images = [];
   const texts = [];
+  const textSegments = [];
   for (const embed of embeds) {
     const embedData = embed.data ?? {};
     for (const url of [embedData.image?.url, embedData.thumbnail?.url]) {
       if (url && !images.includes(url)) images.push(url);
     }
-    texts.push(...displayParts(embedText(embed, data.compactText)));
+    if (data.titleDividerEnabled) {
+      for (const part of embedTextParts(embed)) {
+        const segments = displayParts(part.content);
+        segments.forEach((content, index) => textSegments.push({
+          content,
+          dividerAfter: part.type === 'title' && index === segments.length - 1,
+        }));
+      }
+    } else {
+      texts.push(...displayParts(embedText(embed, data.compactText)));
+    }
   }
   const headerImageUrl = data.headerImageUrl || '';
   if (headerImageUrl) {
@@ -88,6 +106,10 @@ function convertEmbedPayload(payload, position, data) {
     container.addSeparatorComponents(separator());
   }
   for (const text of texts) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+  for (const segment of textSegments) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(segment.content));
+    if (segment.dividerAfter) container.addSeparatorComponents(separator());
+  }
   addGallery(container, footerImages, headerImageUrl, data.headerImageAltText);
   if (footerImages.length && data.imageDividerEnabled) container.addSeparatorComponents(separator());
 
@@ -139,6 +161,19 @@ function applyPanelButtonPosition(payload, position, data = {}) {
   }
   const target = containers.at(-1);
   const allRows = [...rows, ...externalRows];
+  if (data.titleDividerEnabled) {
+    const titleIndex = target.components.findIndex((component) => component.data?.type === 10
+      && component.data.content.startsWith('## '));
+    if (titleIndex !== -1 && target.components[titleIndex + 1]?.data?.type !== 14) {
+      target.components.splice(titleIndex + 1, 0, separator());
+    }
+  } else {
+    const titleIndex = target.components.findIndex((component) => component.data?.type === 10
+      && component.data.content.startsWith('## '));
+    if (titleIndex !== -1 && target.components[titleIndex + 1]?.data?.type === 14) {
+      target.components.splice(titleIndex + 1, 1);
+    }
+  }
   if (position === 'inside') {
     for (const row of allRows) target.addActionRowComponents(row);
   } else if (position === 'outside') {

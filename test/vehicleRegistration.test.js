@@ -346,6 +346,88 @@ test('management can search, update, revoke, expire, and inspect registrations',
   assert.match(history.embeds[0].data.description, /UPDATED|REVOKED|EXPIRATION_CHANGED/i);
 });
 
+test('owners can delete a vehicle from My Vehicles and receive DM and review-log notifications', async (t) => {
+  const env = createEnvironment(t);
+  const { db } = env;
+  const vehicleId = savePendingApplication(db, applicantId, makeApplicationData(), reviewChannelId);
+  db.prepare(`
+    UPDATE vehicle_applications SET status = 'approved', reviewed_at = ?, reviewer_id = ?, registration_code = ?, review_message_id = ?
+    WHERE id = ?
+  `).run('2026-12-01T12:00:00.000Z', managerId, registrationCode(vehicleId), 'original-review-message', vehicleId);
+  let myVehicles;
+  await handleVehicleCommand({
+    commandName: 'vehicle',
+    options: { getSubcommand: () => 'mine' },
+    user: { id: applicantId },
+    reply: async (payload) => { myVehicles = payload; return payload; },
+  }, { db });
+  const deleteButton = myVehicles.components[0].components[0];
+  assert.equal(deleteButton.data.custom_id, `gv:vehicle:delete:${vehicleId}`);
+  assert.match(deleteButton.data.label, /Delete/);
+
+  let denied;
+  await handleVehicleButton({
+    customId: deleteButton.data.custom_id,
+    user: { id: 'another-player' },
+    reply: async (payload) => { denied = payload; return payload; },
+  }, { db });
+  assert.match(denied.content, /no longer available/i);
+  assert.equal(db.prepare('SELECT owner_deleted_at FROM vehicle_applications WHERE id = ?').get(vehicleId).owner_deleted_at, null);
+
+  let confirmation;
+  await handleVehicleButton({
+    customId: deleteButton.data.custom_id,
+    user: { id: applicantId },
+    update: async (payload) => { confirmation = payload; return payload; },
+  }, { db });
+  const confirmButton = confirmation.components[0].components[0];
+  assert.equal(confirmButton.data.custom_id, `gv:vehicle:delete_confirm:${vehicleId}`);
+  assert.equal(db.prepare('SELECT owner_deleted_at FROM vehicle_applications WHERE id = ?').get(vehicleId).owner_deleted_at, null);
+
+  let restored;
+  await handleVehicleButton({
+    customId: confirmation.components[0].components[1].data.custom_id,
+    user: { id: applicantId },
+    update: async (payload) => { restored = payload; return payload; },
+  }, { db });
+  assert.equal(restored.components[0].components[0].data.custom_id, deleteButton.data.custom_id);
+  assert.equal(db.prepare('SELECT owner_deleted_at FROM vehicle_applications WHERE id = ?').get(vehicleId).owner_deleted_at, null);
+
+  await handleVehicleButton({
+    customId: deleteButton.data.custom_id,
+    user: { id: applicantId },
+    update: async (payload) => { confirmation = payload; return payload; },
+  }, { db });
+
+  let result;
+  await handleVehicleButton({
+    customId: confirmation.components[0].components[0].data.custom_id,
+    guildId: env.guild.id,
+    guild: env.guild,
+    client: env.client,
+    user: { id: applicantId },
+    update: async (payload) => { result = payload; return payload; },
+  }, { db });
+  const deletedVehicle = db.prepare('SELECT * FROM vehicle_applications WHERE id = ?').get(vehicleId);
+  assert.ok(deletedVehicle.owner_deleted_at);
+  assert.equal(deletedVehicle.status, 'revoked');
+  assert.equal(db.prepare(`
+    SELECT action FROM vehicle_registration_history
+    WHERE application_id = ? ORDER BY id DESC LIMIT 1
+  `).get(vehicleId).action, 'owner_deleted');
+  assert.equal(env.dms.length, 1);
+  assert.equal(env.dms[0].id, applicantId);
+  assert.match(env.dms[0].payload.embeds[0].data.title, /Deleted by Owner/);
+  assert.equal(env.reviewPosts.length, 1);
+  assert.match(env.reviewPosts[0].embeds[0].data.title, /Deleted by Owner/);
+  assert.equal(env.reviewEdits.length, 1);
+  assert.match(env.reviewEdits[0].embeds[0].data.title, /Deleted by Owner/);
+  assert.match(result.content, /deleted/i);
+  assert.match(result.content, /review log was notified/i);
+  assert.match(result.embeds[0].data.description, /No vehicle registrations found/i);
+  assert.equal(result.components.length, 0);
+});
+
 test('Staff Panel vehicle management selects members and safely manages their registrations', async (t) => {
   const env = createEnvironment(t);
   const { db } = env;
