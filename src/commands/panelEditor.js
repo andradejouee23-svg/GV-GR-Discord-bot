@@ -1420,7 +1420,6 @@ async function handlePanelEditorModal(interaction, ctx) {
         ephemeral: true,
       });
     }
-    if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
     const now = new Date().toISOString();
     ctx.db.prepare(`
       INSERT INTO panel_review_settings
@@ -1502,7 +1501,9 @@ async function handlePanelEditorModal(interaction, ctx) {
       `).run(interaction.guildId, draft.panel_key, messageLink, requiredEmoji, destinationPanelId,
         buttonLabel, buttonEmoji, interaction.user.id, now);
     }
-    if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
+    await interaction.editReply({
+      content: `${draft.panel_key} reaction-gate action saved. Updating the published panel…`,
+    });
     let refreshed = { refreshed: false, reason: 'no-existing-panel' };
     try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, draft.data); }
     catch (error) { console.error(`Could not refresh ${draft.panel_key} reaction-gate action:`, error.message); }

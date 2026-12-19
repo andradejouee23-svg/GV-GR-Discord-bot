@@ -392,10 +392,6 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
   const title = renderSessionTemplate(panelConfig.titleTemplate, variables);
   const description = renderSessionTemplate(panelConfig.descriptionTemplate, variables);
   const footer = sessionFooterText(panelConfig.footerTemplate, checkinCount, lastCheckinAt, sentAt, placedVariables);
-  const embed = (title
-    ? makeEmbed(panelConfig.color, title, description || ' ')
-    : new EmbedBuilder().setColor(panelConfig.color).setDescription(description || ' '))
-    .setTimestamp(new Date(sentAt));
   const hasReviewAction = panelConfig.extraButtons?.some((button) => (
     button.action_type === 'feature' && button.action_value === 'review'
   ));
@@ -405,7 +401,12 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
   const review = hasReviewAction || reviewEnabled
     ? require('./panelReviews').reviewLine(db, config.SERVER_ID, 'session_quick_start', 'session', sessionId)
     : '';
-  if (footer || review) embed.setFooter({ text: [footer, review].filter(Boolean).join(' • ') });
+  const descriptionWithReview = [description, review].filter(Boolean).join('\n\n');
+  const embed = (title
+    ? makeEmbed(panelConfig.color, title, descriptionWithReview || ' ')
+    : new EmbedBuilder().setColor(panelConfig.color).setDescription(descriptionWithReview || ' '))
+    .setTimestamp(new Date(sentAt));
+  if (footer) embed.setFooter({ text: footer });
   if (panelConfig.imageUrl) embed.setImage(panelConfig.imageUrl);
   if (panelConfig.authorIconUrl) {
     embed.setAuthor({ name: 'GV GR • GREENVILLE ROLEPLAY', iconURL: panelConfig.authorIconUrl });

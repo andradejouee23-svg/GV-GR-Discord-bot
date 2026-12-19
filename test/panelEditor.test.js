@@ -245,14 +245,18 @@ test('Panel Editor saves a reaction-gate button and refreshes the published pane
     'button-label': 'Read Rules',
     'button-emoji': '🔒',
   };
+  const gateResponses = [];
   const saved = await handlePanelEditorModal(managerInteraction(env, {
     customId: modal.data.custom_id,
     guildId: config.SERVER_ID,
+    deferred: true,
     fields: { getTextInputValue: (key) => values[key] },
-    deferUpdate: async function deferUpdate() { this.deferred = true; },
-    editReply: async (payload) => payload,
+    deferUpdate: async () => { throw new Error('Modal submit was already acknowledged'); },
+    editReply: async (payload) => { gateResponses.push(payload.content); return payload; },
   }), { db: env.db });
 
+  assert.match(gateResponses[0], /Updating the published panel/);
+  assert.match(gateResponses[1], /published panel was updated/i);
   assert.match(saved.content, /saved.*published panel was updated/i);
   assert.equal(env.db.prepare('SELECT required_emoji FROM panel_reaction_gate_actions WHERE panel_key = ?')
     .get('economy_leaderboard').required_emoji, '✅');
@@ -283,17 +287,18 @@ test('Panel review ratings advance once per member and switch to a disabled succ
     'success-emoji': '🏆',
   };
   const acknowledgements = [];
-  const save = await handlePanelEditorModal(managerInteraction(env, {
+  const modalInteraction = managerInteraction(env, {
     customId: modal.data.custom_id,
     guildId: config.SERVER_ID,
+    deferred: true,
     fields: { getTextInputValue: (key) => values[key] },
-    deferUpdate: async () => { acknowledgements.push('deferred'); },
+    deferUpdate: async () => { throw new Error('Modal submit was already acknowledged'); },
     editReply: async (payload) => { acknowledgements.push(payload.content); return payload; },
-  }), { db: env.db });
+  });
+  const save = await handlePanelEditorModal(modalInteraction, { db: env.db });
   assert.match(save.content, /review rating settings saved/i);
-  assert.equal(acknowledgements[0], 'deferred');
-  assert.match(acknowledgements[1], /Updating the published panel/);
-  assert.match(acknowledgements[2], /published panel was updated/i);
+  assert.match(acknowledgements[0], /Updating the published panel/);
+  assert.match(acknowledgements[1], /published panel was updated/i);
   let latestPayload = env.edits[0];
   assert.match(JSON.stringify(latestPayload.components.map((component) => component.toJSON())),
     /Rating: ☆☆☆☆☆/);
@@ -753,13 +758,13 @@ test('Quick Start editor exposes its guide, reaction-gated reward, and enableabl
   await handlePanelEditorModal(managerInteraction(env, {
     customId: ratingModal.data.custom_id,
     guildId: config.SERVER_ID,
+    deferred: true,
     fields: ratingFields('yes'),
-    deferUpdate: async () => { quickStartAcknowledgements.push('deferred'); },
+    deferUpdate: async () => { throw new Error('Modal submit was already acknowledged'); },
     editReply: async (payload) => { quickStartAcknowledgements.push(payload.content); return payload; },
   }), { db: env.db });
-  assert.equal(quickStartAcknowledgements[0], 'deferred');
-  assert.match(quickStartAcknowledgements[1], /Updating the published panel/);
-  assert.match(quickStartAcknowledgements[2], /published panel was updated/i);
+  assert.match(quickStartAcknowledgements[0], /Updating the published panel/);
+  assert.match(quickStartAcknowledgements[1], /published panel was updated/i);
   const quickStartReviewButton = env.edits.at(-1).components.flatMap((row) => row.components ?? [])
     .find((button) => button.data.custom_id === 'gv:panel_review:vote:session:1');
   assert.ok(quickStartReviewButton);
@@ -775,17 +780,20 @@ test('Quick Start editor exposes its guide, reaction-gated reward, and enableabl
     editReply: async (response) => { quickStartReviewReply = response; return response; },
   }, { db: env.db });
   assert.match(quickStartReviewReply.content, /⭐☆☆☆☆/);
-  assert.match(env.edits.at(-1).embeds[0].data.footer.text, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.match(env.edits.at(-1).embeds[0].data.description, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.doesNotMatch(env.edits.at(-1).embeds[0].data.footer?.text ?? '', /Rating:/);
   const panelConfig = {
     titleTemplate: 'Quick Start',
     descriptionTemplate: 'Join us.',
-    footerTemplate: '',
+    footerTemplate: 'Session details',
     color: 0x4388D1,
     extraButtons: [],
     buttonPosition: 'outside',
   };
   let payload = operations.quickStartSessionPayload(env.db, 1, panelConfig, 0, null, new Date().toISOString());
-  assert.match(payload.embeds[0].data.footer.text, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.match(payload.embeds[0].data.description, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.match(payload.embeds[0].data.footer.text, /^Session details/);
+  assert.doesNotMatch(payload.embeds[0].data.footer.text, /Rating:/);
   assert.ok(payload.components.flatMap((row) => row.components ?? [])
     .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
 
@@ -808,9 +816,12 @@ test('Quick Start editor exposes its guide, reaction-gated reward, and enableabl
     editReply: async (updated) => updated,
   }), { db: env.db });
   payload = operations.quickStartSessionPayload(env.db, 1, panelConfig, 0, null, new Date().toISOString());
-  assert.doesNotMatch(payload.embeds[0].data.footer?.text ?? '', /Rating:/);
+  assert.doesNotMatch(payload.embeds[0].data.description ?? '', /Rating:/);
+  assert.match(payload.embeds[0].data.footer.text, /^Session details/);
+  assert.doesNotMatch(payload.embeds[0].data.footer.text, /Rating:/);
   assert.ok(!payload.components.flatMap((row) => row.components ?? [])
     .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
+  assert.doesNotMatch(env.edits.at(-1).embeds[0].data.description ?? '', /Rating:/);
   assert.doesNotMatch(env.edits.at(-1).embeds[0].data.footer?.text ?? '', /Rating:/);
   assert.ok(!env.edits.at(-1).components.flatMap((row) => row.components ?? [])
     .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
