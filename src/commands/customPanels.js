@@ -1881,13 +1881,16 @@ async function handleCustomPanelModal(interaction, ctx) {
 async function handleCustomPanelChannelSelect(interaction, ctx) {
   const match = interaction.customId.match(/^gv:custom_panel:channel:([a-f0-9]{32})$/);
   if (!match) return null;
-  await interaction.update({
-    content: 'Publishing custom panel…',
-    embeds: [],
-    components: [],
-  });
-  interaction.replied = true;
-  const finish = (payload) => interaction.editReply(payload);
+  await interaction.deferUpdate();
+  interaction.deferred = true;
+  const finish = async (payload) => {
+    try {
+      return await interaction.followUp({ ...payload, ephemeral: true });
+    } catch (error) {
+      console.error('Could not send the custom panel publishing response:', error);
+      return null;
+    }
+  };
   if (!await ensureManagement(interaction, ctx.db)) return;
   await finish({ content: 'Publishing custom panel…', embeds: [], components: [] });
   const panel = panelById(ctx.db, match[1], interaction.guildId);
@@ -1899,23 +1902,6 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   });
   if (!channel?.isTextBased() || !channel.send || channel.guildId !== interaction.guildId) {
     return finish({ content: 'I could not access that text channel in this server.', embeds: [], components: [] });
-  }
-  let guildMember = interaction.guild?.members?.me;
-  if (!guildMember && interaction.guild?.members?.fetchMe) {
-    try {
-      guildMember = await interaction.guild.members.fetchMe();
-    } catch (error) {
-      console.error('Could not fetch the bot member to check custom panel permissions:', error.message);
-    }
-  }
-  if (!guildMember) {
-    return finish({ content: 'I could not verify the bot permissions in that server.', embeds: [], components: [] });
-  }
-  const permissions = channel.permissionsFor(guildMember);
-  if (!permissions?.has(PermissionFlagsBits.ViewChannel)
-    || !permissions.has(PermissionFlagsBits.SendMessages)
-    || !permissions.has(PermissionFlagsBits.EmbedLinks)) {
-    return finish({ content: 'I need View Channel, Send Messages, and Embed Links permissions in that channel.', embeds: [], components: [] });
   }
   let oldMessage;
   let publicationNotice = '';
@@ -1929,31 +1915,53 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
         publicationNotice = ' The previous channel or message no longer exists, so a new one was posted.';
       } else {
         console.error(`Could not fetch previous custom panel message ${panel.message_id}:`, error.message);
-        return finish({
-          content: 'I could not access the existing panel message, so I did not publish a second copy. Check the bot’s access to the previous channel and try again.',
-          embeds: [],
-          components: [],
-        });
+        publicationNotice = ' The previous message could not be verified, so this is a new published copy.';
       }
     }
   }
-  const payload = panelPreviewPayload(ctx.db, panel);
+  let payload;
+  try {
+    payload = panelPreviewPayload(ctx.db, panel);
+  } catch (error) {
+    console.error(`Could not render custom panel ${panel.panel_id}:`, error);
+    return finish({
+      content: `I could not render that custom panel. Discord returned: ${error?.message ?? 'unknown render error'}`,
+      embeds: [],
+      components: [],
+    });
+  }
   delete payload.allowedMentions;
   let published;
-  if (oldMessage?.author?.id === interaction.client.user?.id && panel.channel_id === channelId) {
-    published = await oldMessage.edit(payload);
-  } else {
-    published = await channel.send({ ...payload, allowedMentions: { parse: [] } });
-    if (oldMessage?.author?.id === interaction.client.user?.id) {
-      try {
-        await oldMessage.delete();
-      } catch (error) {
-        console.error(`Could not remove previous custom panel message ${panel.message_id}:`, error.message);
-        publicationNotice = ' The new panel was posted, but the previous message could not be removed; delete that old copy manually.';
+  try {
+    if (oldMessage?.author?.id === interaction.client.user?.id && panel.channel_id === channelId) {
+      published = await oldMessage.edit(payload);
+    } else {
+      published = await channel.send({ ...payload, allowedMentions: { parse: [] } });
+      if (oldMessage?.author?.id === interaction.client.user?.id) {
+        try {
+          await oldMessage.delete();
+        } catch (error) {
+          console.error(`Could not remove previous custom panel message ${panel.message_id}:`, error.message);
+          publicationNotice = ' The new panel was posted, but the previous message could not be removed; delete that old copy manually.';
+        }
+      } else if (oldMessage) {
+        publicationNotice = ' The new panel was posted, but the previous message was not authored by this bot and was left unchanged.';
       }
-    } else if (oldMessage) {
-      publicationNotice = ' The new panel was posted, but the previous message was not authored by this bot and was left unchanged.';
     }
+  } catch (error) {
+    console.error(`Could not publish custom panel ${panel.panel_id}:`, error);
+    return finish({
+      content: `I could not publish that custom panel. Discord returned: ${error?.message ?? 'unknown publish error'}`,
+      embeds: [],
+      components: [],
+    });
+  }
+  if (!published?.id) {
+    return finish({
+      content: 'Discord did not return a published message ID. The panel was not recorded as published.',
+      embeds: [],
+      components: [],
+    });
   }
   ctx.db.prepare('UPDATE custom_panels SET channel_id = ?, message_id = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
     .run(channelId, published.id, new Date().toISOString(), panel.panel_id, interaction.guildId);

@@ -66,6 +66,7 @@ function managerInteraction(customId, db, client) {
     update: async (payload) => payload,
     deferUpdate: async () => {},
     editReply: async (payload) => payload,
+    followUp: async (payload) => payload,
     reply: async (payload) => payload,
   };
 }
@@ -1131,7 +1132,7 @@ test('custom panel preview renders without an optional footer and publishes one 
     ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
     values: [oldChannelId],
   };
-  sameChannel.update = async () => { selectionOrder.push('acknowledged'); };
+  sameChannel.deferUpdate = async () => { selectionOrder.push('acknowledged'); };
   const fetchManager = sameChannel.guild.members.fetch;
   sameChannel.guild.members.fetch = async (userId) => {
     selectionOrder.push('authorization');
@@ -1206,16 +1207,44 @@ test('panel publishing acknowledges channel selections before authorization and 
   const interaction = managerInteraction(`gv:custom_panel:channel:${panelId}`, db, {
     channels: { fetch: async () => { fetchedChannel = true; return null; } },
   });
+
   interaction.user = { id: 'unprivileged-user' };
   interaction.deferred = false;
-  interaction.update = async () => { deferred = true; interaction.replied = true; };
+  interaction.deferUpdate = async () => { deferred = true; interaction.deferred = true; };
   interaction.editReply = async (payload) => { reply = payload; return payload; };
-  interaction.followUp = async (payload) => { reply = payload; return payload; };
 
   await handleCustomPanelChannelSelect(interaction, { db });
   assert.equal(deferred, true);
   assert.match(reply.content, /configured management roles only/);
   assert.equal(fetchedChannel, false);
+});
+
+test('panel publishing reports Discord send failures instead of stopping silently', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'e'.repeat(32);
+  insertPanel(db, { panelId });
+  let reply;
+  const interaction = {
+    ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, {
+      user: { id: 'bot-id' },
+      channels: {
+        fetch: async () => ({
+          id: newChannelId,
+          guildId,
+          isTextBased: () => true,
+          send: async () => { throw new Error('Discord rejected the panel payload'); },
+        }),
+      },
+    }),
+    values: [newChannelId],
+    deferUpdate: async () => { interaction.deferred = true; },
+    followUp: async (payload) => { reply = payload; return payload; },
+  };
+  await handleCustomPanelChannelSelect(interaction, { db });
+  assert.match(reply.content, /Discord rejected the panel payload/);
+  assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?')
+    .get(panelId).channel_id, null);
 });
 
 test('custom panel archive is management-only and disables published controls', async (t) => {

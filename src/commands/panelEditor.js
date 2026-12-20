@@ -15,7 +15,6 @@ const {
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
-  PermissionFlagsBits,
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
@@ -1005,21 +1004,16 @@ async function refreshExistingPanel(client, db, panelKey, data) {
   const target = panelTarget(db, panelKey);
   if (!target || !validId(target.channelId)) return { refreshed: false, reason: 'no-existing-panel' };
   let channel;
-  try { channel = await client.channels.fetch(target.channelId); } catch { return { refreshed: false, reason: 'channel' }; }
+  try { channel = await client.channels.fetch(target.channelId); }
+  catch (error) { return { refreshed: false, reason: 'channel', error: error.message }; }
   if (!channel?.isTextBased() || !channel.send) return { refreshed: false, reason: 'channel' };
-  let guild = client.guilds.cache.get(config.SERVER_ID);
-  if (!guild) {
-    try { guild = await client.guilds.fetch(config.SERVER_ID); } catch { return { refreshed: false, reason: 'guild' }; }
+  let payload;
+  try { payload = await renderPanelPayload(db, panelKey, client); }
+  catch (error) {
+    console.error(`Could not render ${panelKey} panel:`, error);
+    return { refreshed: false, reason: 'renderer', error: error.message };
   }
-  const permissions = channel.permissionsFor(guild.members.me);
-  if (!permissions?.has(PermissionFlagsBits.ViewChannel) || !permissions.has(PermissionFlagsBits.SendMessages)) {
-    return { refreshed: false, reason: 'permissions' };
-  }
-  const payload = await renderPanelPayload(db, panelKey, client);
   if (!payload) return { refreshed: false, reason: 'renderer' };
-  if ((!payload.flags || data.headerImageUrl) && !permissions.has(PermissionFlagsBits.EmbedLinks)) {
-    return { refreshed: false, reason: 'permissions' };
-  }
   let oldMessage;
   let oldMessageChannel = channel;
   if (validId(target.messageId)) {
@@ -1030,19 +1024,24 @@ async function refreshExistingPanel(client, db, panelKey, data) {
       try { oldMessage = await oldMessageChannel.messages.fetch(target.messageId); } catch {}
     }
   }
-  if (oldMessage?.author?.id === client.user?.id) {
-    if (oldMessageChannel.id === channel.id) {
-      await oldMessage.edit(payload);
+  try {
+    if (oldMessage?.author?.id === client.user?.id) {
+      if (oldMessageChannel.id === channel.id) {
+        await oldMessage.edit(payload);
+      } else {
+        const newMessage = await channel.send(payload);
+        await oldMessage.delete().catch(() => {});
+        setConfigValue(db, target.messageKey, newMessage.id);
+      }
+      if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
     } else {
       const newMessage = await channel.send(payload);
-      await oldMessage.delete().catch(() => {});
       setConfigValue(db, target.messageKey, newMessage.id);
+      if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
     }
-    if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
-  } else {
-    const newMessage = await channel.send(payload);
-    setConfigValue(db, target.messageKey, newMessage.id);
-    if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, channel.id);
+  } catch (error) {
+    console.error(`Could not publish ${panelKey} panel:`, error);
+    return { refreshed: false, reason: 'publish', error: error.message };
   }
   const headerRemoved = await removeStoredPanelHeader(client, db, panelKey);
   return { refreshed: true, headerRemoved };
@@ -1090,10 +1089,15 @@ async function saveConfiguration(interaction, ctx, draft) {
   if (target && validId(data.publishChannelId)) setConfigValue(ctx.db, target.channelKey, data.publishChannelId);
   let refreshed = { refreshed: false, reason: 'no-existing-panel' };
   try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, data); }
-  catch (error) { console.error(`Could not refresh edited ${draft.panel_key} panel:`, error.message); }
+  catch (error) {
+    console.error(`Could not refresh edited ${draft.panel_key} panel:`, error.message);
+    refreshed = { refreshed: false, reason: 'publish', error: error.message };
+  }
   const note = refreshed.refreshed
     ? ` Existing panel message${refreshed.count === 1 ? '' : 's'} refreshed${Number.isInteger(refreshed.count) ? ` (${refreshed.count})` : ''}.${refreshed.failed ? ` ${refreshed.failed} message(s) could not be refreshed.` : ''}${refreshed.headerRemoved === false ? ' An older standalone image message could not be removed.' : ''}`
-    : refreshed.reason === 'no-existing-panel'
+    : ['publish', 'channel', 'renderer'].includes(refreshed.reason)
+      ? ` Discord rejected the panel publish: ${refreshed.error ?? 'unknown error'}`
+      : refreshed.reason === 'no-existing-panel'
       ? ' The customization will apply the next time this panel is generated.'
       : ' Settings were saved; refresh the panel after checking its channel and bot permissions.';
   return interaction.update({ content: `${panelDefinitions[draft.panel_key].label} customization saved.${note}`, embeds: [], components: [] });
@@ -1279,6 +1283,8 @@ async function handlePanelEditorSelect(interaction, ctx) {
 async function handlePanelEditorChannelSelect(interaction, ctx) {
   const match = interaction.customId.match(/^gv:panel_editor:channel:([a-f0-9]{32})$/);
   if (!match) return null;
+  await interaction.deferUpdate();
+  interaction.deferred = true;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[1], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
@@ -1290,7 +1296,7 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
   }
   draft.data.publishChannelId = channel.id;
   saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-  return interaction.update(editorPreview(draft));
+  return interaction.editReply(editorPreview(draft));
 }
 
 async function handlePanelEditorModal(interaction, ctx) {

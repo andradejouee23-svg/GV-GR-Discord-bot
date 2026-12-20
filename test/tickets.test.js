@@ -233,6 +233,17 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   const editedPanel = publicEdits.at(-1).components[0];
   assert.equal(editedPanel.data.accent_color, config.EMBED_COLORS.active);
   assert.equal(editedPanel.components.at(-1).components.some((button) => button.data.custom_id.startsWith('gv:ticket:public:pay:')), false);
+  const paidContactButton = editedPanel.components.at(-1).components
+    .find((button) => button.data.custom_id === `gv:ticket:contact:${ticketId}`);
+  assert.ok(paidContactButton);
+  assert.notEqual(paidContactButton.data.disabled, true);
+  let paidContactModal;
+  await handleButton({
+    customId: `gv:ticket:contact:${ticketId}`,
+    user: { id: playerId },
+    showModal: async (modal) => { paidContactModal = modal; return modal; },
+  }, { db });
+  assert.match(paidContactModal.data.custom_id, new RegExp(`contact_submit:${ticketId}$`));
 });
 
 test('Police Dashboard offers private citation notification and reason-required revocation', async (t) => {

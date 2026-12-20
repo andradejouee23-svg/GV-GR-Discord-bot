@@ -124,7 +124,8 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
     .setCustomId(`gv:ticket:contact:${ticket.ticket_id}`)
     .setLabel('Contact Officer')
     .setEmoji('✉️')
-    .setStyle(ButtonStyle.Secondary));
+    .setStyle(ButtonStyle.Secondary)
+    .setDisabled(false));
   const title = interpolatePanelText(panel.title, variables);
   const description = interpolatePanelText(panel.description, variables);
   const reviewSettings = getPanelReviewSettings(db, config.SERVER_ID, 'ticket_citation');

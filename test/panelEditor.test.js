@@ -19,6 +19,7 @@ const {
   getPanelEditorConfig,
   handlePanelEditorButton,
   handlePanelEditorCommand,
+  handlePanelEditorChannelSelect,
   handlePanelEditorModal,
   handlePanelEditorSelect,
   panelDefinitions,
@@ -1412,6 +1413,8 @@ test('permanent panel image, divider, and layout settings publish and update eve
     police_dashboard: ['POLICE_DASHBOARD_PANEL_CHANNEL_ID', 'POLICE_DASHBOARD_PANEL_MESSAGE_ID'],
     economy: ['ECONOMY_PANEL_MESSAGE_CHANNEL_ID', 'ECONOMY_PANEL_MESSAGE_ID'],
     economy_daily: ['ECONOMY_DAILY_PANEL_MESSAGE_CHANNEL_ID', 'ECONOMY_DAILY_PANEL_MESSAGE_ID'],
+    economy_leaderboard: ['ECONOMY_LEADERBOARD_PANEL_CHANNEL_ID', 'ECONOMY_LEADERBOARD_PANEL_MESSAGE_ID'],
+    forms: ['FORMS_PANEL_CHANNEL_ID', 'FORMS_PANEL_MESSAGE_ID'],
     townjobs: ['TOWN_JOBS_PANEL_CHANNEL_ID', 'TOWN_JOBS_PANEL_MESSAGE_ID'],
     vehicle: ['VEHICLE_REGISTRATION_CHANNEL_ID', 'vehicle_panel_message_id'],
     atsv: ['ATSV_PANEL_CHANNEL_ID', 'ATSV_PANEL_MESSAGE_ID'],
@@ -1456,6 +1459,58 @@ test('permanent panel image, divider, and layout settings publish and update eve
   const sendResult = await refreshExistingPanel(env.client, env.db, 'driver_license', getPanelEditorConfig(env.db, 'driver_license'));
   assert.equal(sendResult.refreshed, true);
   assert.equal(env.sends.length, 1, 'a missing saved message should publish a replacement');
+});
+
+test('Panel Editor channel selection acknowledges before authorization and updates the editor', async (t) => {
+  const env = setup(t);
+  const preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const draftId = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'))
+    .data.custom_id.split(':').at(-1);
+  let acknowledged = false;
+  let editedReply;
+  const interaction = managerInteraction(env, {
+    customId: `gv:panel_editor:channel:${draftId}`,
+    guildId: config.SERVER_ID,
+    values: [channelId],
+    deferUpdate: async () => { acknowledged = true; interaction.deferred = true; },
+    editReply: async (payload) => { editedReply = payload; return payload; },
+  });
+  await handlePanelEditorChannelSelect(interaction, { db: env.db });
+  assert.equal(acknowledged, true);
+  assert.ok(editedReply);
+  assert.ok(editedReply.components.some((row) => row.components
+    .some((component) => component.data?.custom_id?.startsWith('gv:panel_editor:save:'))));
+  const draft = env.db.prepare('SELECT data_json FROM panel_editor_drafts WHERE draft_id = ?')
+    .get(draftId);
+  assert.equal(JSON.parse(draft.data_json).publishChannelId, channelId);
+});
+
+test('premade panel publishing reports Discord send failures explicitly', async (t) => {
+  const env = setup(t);
+  const channel = {
+    id: channelId,
+    guildId: config.SERVER_ID,
+    isTextBased: () => true,
+    send: async () => { throw new Error('Discord rejected the premade panel payload'); },
+    messages: {
+      fetch: async () => ({
+        author: { id: botId },
+        edit: async () => { throw new Error('Discord rejected the premade panel payload'); },
+      }),
+    },
+  };
+  env.client.channels.fetch = async () => channel;
+  const result = await refreshExistingPanel(env.client, env.db, 'economy', {
+    headerImageUrl: '',
+  });
+  assert.equal(result.refreshed, false);
+  assert.equal(result.reason, 'publish');
+  assert.match(result.error, /Discord rejected the premade panel payload/);
 });
 
 test('giveaway panel editor updates render the saved image, alt text, and dividers', async (t) => {
