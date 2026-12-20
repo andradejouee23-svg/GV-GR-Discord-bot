@@ -1556,12 +1556,11 @@ async function handleCustomPanelButton(interaction, ctx) {
   }
   const isPreview = interaction.customId.match(/^gv:custom_panel:preview:([a-f0-9]{32})$/);
   const isLayout = interaction.customId.match(/^gv:custom_panel:layout:([a-f0-9]{32})$/);
-  if (isPreview || isLayout) {
-    if (typeof interaction.deferReply === 'function') {
-      await interaction.deferReply({ ephemeral: true });
-    } else if (typeof interaction.deferUpdate === 'function') {
-      await interaction.deferUpdate();
-    }
+  if (isPreview) {
+    await interaction.deferReply({ ephemeral: true });
+    interaction.deferred = true;
+  } else if (isLayout) {
+    await interaction.deferUpdate();
     interaction.deferred = true;
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
@@ -1612,7 +1611,10 @@ async function handleCustomPanelButton(interaction, ctx) {
   if (action === 'buttons') return interaction.showModal(buttonListModal(ctx.db, panel));
   if (action === 'dropdown') return interaction.showModal(dropdownModal(ctx.db, panel));
   if (action === 'image') return interaction.showModal(panelImageModal(panel));
-  if (action === 'layout') return interaction.update(panelLayoutPayload(panel));
+  if (action === 'layout') {
+    const payload = panelLayoutPayload(panel);
+    return interaction.deferred ? interaction.editReply(payload) : interaction.update(payload);
+  }
   if (action === 'layout_back') return interaction.update(customPanelDetailsPayload(ctx.db, panel));
   if (action === 'preview') {
     const payload = panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true });
@@ -1879,8 +1881,12 @@ async function handleCustomPanelModal(interaction, ctx) {
 async function handleCustomPanelChannelSelect(interaction, ctx) {
   const match = interaction.customId.match(/^gv:custom_panel:channel:([a-f0-9]{32})$/);
   if (!match) return null;
-  await interaction.deferUpdate();
-  interaction.deferred = true;
+  await interaction.update({
+    content: 'Publishing custom panel…',
+    embeds: [],
+    components: [],
+  });
+  interaction.replied = true;
   const finish = (payload) => interaction.editReply(payload);
   if (!await ensureManagement(interaction, ctx.db)) return;
   await finish({ content: 'Publishing custom panel…', embeds: [], components: [] });

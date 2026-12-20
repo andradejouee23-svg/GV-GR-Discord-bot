@@ -1131,7 +1131,7 @@ test('custom panel preview renders without an optional footer and publishes one 
     ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
     values: [oldChannelId],
   };
-  sameChannel.deferUpdate = async () => { selectionOrder.push('acknowledged'); };
+  sameChannel.update = async () => { selectionOrder.push('acknowledged'); };
   const fetchManager = sameChannel.guild.members.fetch;
   sameChannel.guild.members.fetch = async (userId) => {
     selectionOrder.push('authorization');
@@ -1151,6 +1151,51 @@ test('custom panel preview renders without an optional footer and publishes one 
   assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?').get(panelId).message_id, 'new-message');
 });
 
+test('custom panel preview and layout acknowledge with the matching interaction method', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'd'.repeat(32);
+  insertPanel(db, { panelId });
+
+  let previewDeferred = false;
+  let previewReply;
+  const previewInteraction = {
+    ...managerInteraction(`gv:custom_panel:preview:${panelId}`, db, {}),
+    deferReply: async ({ ephemeral }) => {
+      previewDeferred = true;
+      previewInteraction.deferred = true;
+      assert.equal(ephemeral, true);
+    },
+    editReply: async (payload) => {
+      previewReply = payload;
+      return payload;
+    },
+  };
+  await handleCustomPanelButton(previewInteraction, { db });
+  assert.equal(previewDeferred, true);
+  assert.ok(previewReply);
+  assert.match(JSON.stringify(previewReply.components[0].toJSON()), /## Panel title/);
+
+  let layoutDeferred = false;
+  let layoutReply;
+  const layoutInteraction = {
+    ...managerInteraction(`gv:custom_panel:layout:${panelId}`, db, {}),
+    deferUpdate: async () => {
+      layoutDeferred = true;
+      layoutInteraction.deferred = true;
+    },
+    editReply: async (payload) => {
+      layoutReply = payload;
+      return payload;
+    },
+  };
+  await handleCustomPanelButton(layoutInteraction, { db });
+  assert.equal(layoutDeferred, true);
+  assert.ok(layoutReply);
+  assert.equal(layoutReply.components[0].components[0].data.custom_id,
+    `gv:custom_panel:layout_position:${panelId}`);
+});
+
 test('panel publishing acknowledges channel selections before authorization and reports denials', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [managerRoleId]);
@@ -1163,8 +1208,9 @@ test('panel publishing acknowledges channel selections before authorization and 
   });
   interaction.user = { id: 'unprivileged-user' };
   interaction.deferred = false;
-  interaction.deferUpdate = async () => { deferred = true; interaction.deferred = true; };
+  interaction.update = async () => { deferred = true; interaction.replied = true; };
   interaction.editReply = async (payload) => { reply = payload; return payload; };
+  interaction.followUp = async (payload) => { reply = payload; return payload; };
 
   await handleCustomPanelChannelSelect(interaction, { db });
   assert.equal(deferred, true);
