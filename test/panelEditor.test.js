@@ -202,6 +202,35 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(env.deleted.length, 0);
 });
 
+test('Panel Editor acknowledges its command before checking management access', async (t) => {
+  const env = setup(t);
+  let acknowledged = false;
+  const fetchMember = env.guild.members.fetch;
+  env.guild.members.fetch = async (...args) => {
+    assert.equal(acknowledged, true, 'the command should be acknowledged before fetching the member');
+    return fetchMember(...args);
+  };
+  let opened;
+  const result = await handlePanelEditorCommand({
+    ...managerInteraction(env),
+    commandName: 'panel-editor',
+    deferReply: async function deferReply(options) {
+      assert.deepEqual(options, { ephemeral: true });
+      this.deferred = true;
+      acknowledged = true;
+    },
+    editReply: async (payload) => {
+      opened = payload;
+      return payload;
+    },
+  }, { db: env.db });
+
+  assert.equal(result, opened);
+  assert.equal(opened.components.length, 3);
+  assert.ok(opened.components.every((row) => row.components.length === 1));
+  assert.ok(opened.components.slice(0, 2).every((row) => row.components[0].options.length <= 25));
+});
+
 test('session and permanent panel text inputs preserve custom emoji markup and button emojis', async (t) => {
   const env = setup(t);
   const customEmoji = '<:gvfire:12345678901234567>';

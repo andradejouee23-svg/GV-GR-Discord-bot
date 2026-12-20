@@ -1309,24 +1309,38 @@ async function saveConfiguration(interaction, ctx, draft) {
 }
 
 async function openPanelEditor(interaction, ctx) {
+  if (!interaction.deferred && !interaction.replied && typeof interaction.deferReply === 'function') {
+    await interaction.deferReply({ ephemeral: true });
+  }
   if (!await ensureManagement(interaction, ctx.db)) return;
   const customPanels = require('./customPanels');
-  return interaction.reply({
+  const payload = {
     embeds: [makeEmbed(config.EMBED_COLORS.management, '🎨 GV GR • PANEL EDITOR',
       'Customize an existing panel or create a new custom panel. Custom panels support safe feature actions, Universal Form links, preview, and message updates.')],
     components: [...panelMenu(), ...customPanels.customPanelMenu(ctx.db, interaction.guildId)],
-    ephemeral: true,
-  });
+  };
+  return interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(payload)
+    : interaction.reply({ ...payload, ephemeral: true });
 }
 
 async function openPanelEditorForPanel(interaction, ctx, panelKey) {
+  if (!interaction.deferred && !interaction.replied && typeof interaction.deferReply === 'function') {
+    await interaction.deferReply({ ephemeral: true });
+  }
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (!panelDefinitions[panelKey]) {
-    return interaction.reply({ content: 'That Panel Editor panel is not available.', ephemeral: true });
+    const payload = { content: 'That Panel Editor panel is not available.' };
+    return interaction.deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.reply({ ...payload, ephemeral: true });
   }
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
   const draft = getDraft(ctx.db, draftId, interaction.user.id);
-  return interaction.reply({ ...editorPreview(draft), ephemeral: true });
+  const payload = editorPreview(draft);
+  return interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(payload)
+    : interaction.reply({ ...payload, ephemeral: true });
 }
 
 async function handlePanelEditorCommand(interaction, ctx) {
