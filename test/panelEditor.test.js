@@ -1717,11 +1717,12 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       const payload = await renderPanelPayload(env.db, 'social_update', env.client);
       assert.match(JSON.stringify(payload), /GV GR Creator/);
       assert.match(JSON.stringify(payload), /Example livestream/);
-      assert.match(JSON.stringify(payload), /gv:social:open:youtube:/);
-      assert.match(JSON.stringify(payload), /"style":4/);
+      assert.match(JSON.stringify(payload), /Like Video • \+\$150/);
+      assert.match(JSON.stringify(payload), /"style":5/);
+      assert.doesNotMatch(JSON.stringify(payload), /gv:social:open:youtube:/);
     });
 
-    test('TikTok Social Update editor saves the custom like reply', async (t) => {
+    test('YouTube and TikTok editors configure the shared like reward and separate replies', async (t) => {
       const env = setup(t);
       let opened;
       await openPanelEditorForPanel({
@@ -1738,13 +1739,52 @@ test('Panel Editor channel selection acknowledges before authorization and updat
         showModal: async (payload) => payload,
       }), { db: env.db });
       assert.match(modal.data.custom_id, /:social_like:/);
+      const inputs = modal.components.map((row) => row.components[0]);
+      assert.equal(inputs[0].data.custom_id, 'reward');
+      assert.equal(inputs[0].data.value, '150');
+      assert.equal(inputs[1].data.custom_id, 'reply');
       await handlePanelEditorModal(managerInteraction(env, {
         customId: modal.data.custom_id,
-        fields: { getTextInputValue: () => 'Thanks for liking! Your $150 reward is ready.' },
+        fields: {
+          getTextInputValue: (key) => ({
+            reward: '250',
+            reply: 'Thanks for liking! Your $250 reward is ready.',
+          }[key]),
+        },
         update: async (payload) => payload,
       }), { db: env.db });
+      assert.equal(getConfigValue(env.db, 'SOCIAL_LIKE_REWARD'), 250);
       assert.equal(getConfigValue(env.db, 'SOCIAL_TIKTOK_LIKE_REPLY'),
-        'Thanks for liking! Your $150 reward is ready.');
+        'Thanks for liking! Your $250 reward is ready.');
+
+      let youtubeOpened;
+      await openPanelEditorForPanel({
+        user: { id: managerId },
+        guild: env.guild,
+        guildId: config.SERVER_ID,
+        reply: async (payload) => { youtubeOpened = payload; return payload; },
+      }, { db: env.db }, 'social_update');
+      const youtubeLikeButton = youtubeOpened.components.flatMap((row) => row.components)
+        .find((button) => button.data.custom_id.includes(':social_like:'));
+      assert.ok(youtubeLikeButton);
+      const youtubeModal = await handlePanelEditorButton(managerInteraction(env, {
+        customId: youtubeLikeButton.data.custom_id,
+        showModal: async (payload) => payload,
+      }), { db: env.db });
+      assert.match(youtubeModal.data.title, /YouTube Like Reward/);
+      assert.equal(youtubeModal.components[0].components[0].data.value, '250');
+      await handlePanelEditorModal(managerInteraction(env, {
+        customId: youtubeModal.data.custom_id,
+        fields: {
+          getTextInputValue: (key) => ({
+            reward: '250',
+            reply: 'Thanks for supporting GV GR on YouTube!',
+          }[key]),
+        },
+        update: async (payload) => payload,
+      }), { db: env.db });
+      assert.equal(getConfigValue(env.db, 'SOCIAL_YOUTUBE_LIKE_REPLY'),
+        'Thanks for supporting GV GR on YouTube!');
     });
     await handlePanelEditorChannelSelect(channelInteraction, { db: env.db });
     const saveButton = preview.components.flatMap((row) => row.components)

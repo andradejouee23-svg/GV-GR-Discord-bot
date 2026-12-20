@@ -172,6 +172,7 @@ if (requireSetup()) {
   let giveawayTaskTimer;
   let connectFourTimerTask;
   let socialTaskTimer;
+  let socialTaskRunning = false;
 
   async function closeBot() {
     if (isClosing) return;
@@ -227,9 +228,18 @@ if (requireSetup()) {
       processConnectFourTimers(client, db).catch((error) => console.error('Connect Four timer processing failed:', error));
     }, 10_000);
     connectFourTimerTask.unref();
-    socialTaskTimer = setInterval(() => {
-      processSocialUpdates(client, db).catch((error) => console.error('Social update processing failed:', error));
-    }, 60 * 1000);
+    const runSocialTasks = async () => {
+      if (socialTaskRunning) return;
+      socialTaskRunning = true;
+      try {
+        await processSocialUpdates(client, db);
+      } catch (error) {
+        console.error('Social update processing failed:', error);
+      } finally {
+        socialTaskRunning = false;
+      }
+    };
+    socialTaskTimer = setInterval(runSocialTasks, 30_000);
     socialTaskTimer.unref();
     try {
       await rest.put(

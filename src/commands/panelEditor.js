@@ -20,6 +20,11 @@ const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, makeEmbed, setConfigValue, validId } = require('../utils/discord');
 const { parseDiscordEmoji } = require('../utils/emoji');
+const {
+  getSocialLikeReply,
+  getSocialLikeReward,
+  socialLikeReplyKey,
+} = require('../utils/socialLikes');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const {
   appendReviewButton,
@@ -125,8 +130,8 @@ const panelTemplateVariableGuide = {
   testing_fail_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — failed'],
   reaction_gate_denied: ['{{member}} — member mention', '{{required_reaction}} — exact required reaction', '{{reaction_message_url}} — clickable link to the required message', '{{destination_panel}} — destination custom panel name'],
   role_gate_denied: ['{{required_role}} — required role name', '{{required_role_id}} — required role ID', '{{action_name}} — protected action'],
-  social_update: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{viewer_count}} — viewer/play count', '{{like_count}} — like count', '{{follower_count}} — follower/subscriber count', '{{platform}} — YouTube or TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
-  social_update_tiktok: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{social_like_progress}} — ten-step like progress', '{{social_like_count}} — unique TikTok likes', '{{platform}} — TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
+  social_update: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{viewer_count}} — viewer/play count', '{{like_count}} — YouTube like count', '{{follower_count}} — follower/subscriber count', '{{social_like_progress}} — ten-step GV GR like-support meter', '{{social_like_count}} — unique in-bot likes', '{{platform}} — YouTube or TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
+  social_update_tiktok: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{social_like_progress}} — ten-step GV GR like-support meter', '{{social_like_count}} — unique in-bot likes', '{{platform}} — TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
 };
 const commonPanelVariables = [
   '{{member}} — member mention',
@@ -537,7 +542,7 @@ function editorButtons(draft) {
       .setEmoji('🔒')
       .setStyle(ButtonStyle.Secondary));
   }
-  if (draft.panel_key === 'social_update_tiktok') {
+  if (draft.panel_key === 'social_update' || draft.panel_key === 'social_update_tiktok') {
     extraButtons.push(new ButtonBuilder()
       .setCustomId(`gv:panel_editor:social_like:${draft.draft_id}`)
       .setLabel('Edit Like Reward & Reply')
@@ -649,20 +654,32 @@ function roleGateModal(db, draft) {
 }
 
 function socialLikeModal(db, draft) {
-  const reply = getConfigValue(db, 'SOCIAL_TIKTOK_LIKE_REPLY')
-    || 'Thanks for liking this TikTok video! Your $150 reward was added.';
+  const platform = draft.panel_key === 'social_update' ? 'youtube' : 'tiktok';
+  const reward = getSocialLikeReward(db);
+  const reply = getSocialLikeReply(db, platform, reward);
   return new ModalBuilder()
     .setCustomId(`gv:panel_editor:modal:social_like:${draft.draft_id}`)
-    .setTitle('TikTok Like Reward')
-    .addComponents(new ActionRowBuilder().addComponents(
-      new TextInputBuilder()
-        .setCustomId('reply')
-        .setLabel('Custom thank-you reply')
-        .setStyle(TextInputStyle.Paragraph)
-        .setRequired(true)
-        .setMaxLength(500)
-        .setValue(reply),
-    ));
+    .setTitle(`${platform === 'youtube' ? 'YouTube' : 'TikTok'} Like Reward`)
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('reward')
+          .setLabel('Reward per like ($)')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(10)
+          .setValue(String(reward)),
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('reply')
+          .setLabel('Custom thank-you reply')
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(true)
+          .setMaxLength(500)
+          .setValue(reply),
+      ),
+    );
 }
 
 function editorPreview(draft) {
@@ -1428,8 +1445,8 @@ async function handlePanelEditorButton(interaction, ctx) {
     return interaction.showModal(roleGateModal(ctx.db, draft));
   }
   if (match[1] === 'social_like') {
-    if (draft.panel_key !== 'social_update_tiktok') {
-      return interaction.reply({ content: 'This action is only available for the TikTok Social Update panel.', ephemeral: true });
+    if (!['social_update', 'social_update_tiktok'].includes(draft.panel_key)) {
+      return interaction.reply({ content: 'This action is only available for social update panels.', ephemeral: true });
     }
     return interaction.showModal(socialLikeModal(ctx.db, draft));
   }
@@ -1809,14 +1826,21 @@ async function handlePanelEditorModal(interaction, ctx) {
     });
   }
   if (match[1] === 'social_like') {
-    if (draft.panel_key !== 'social_update_tiktok') {
-      return interaction.reply({ content: 'This action is only available for the TikTok Social Update panel.', ephemeral: true });
+    if (!['social_update', 'social_update_tiktok'].includes(draft.panel_key)) {
+      return interaction.reply({ content: 'This action is only available for social update panels.', ephemeral: true });
+    }
+    const rawReward = interaction.fields.getTextInputValue('reward').trim();
+    const reward = Number(rawReward);
+    if (!/^[1-9]\d*$/.test(rawReward) || !Number.isSafeInteger(reward) || reward > 1_000_000_000) {
+      return interaction.reply({ content: 'Enter a whole-number reward from $1 to $1,000,000,000.', ephemeral: true });
     }
     const reply = interaction.fields.getTextInputValue('reply').trim();
     if (!reply || reply.length > 500) {
       return interaction.reply({ content: 'Enter a thank-you reply of 1 to 500 characters.', ephemeral: true });
     }
-    setConfigValue(ctx.db, 'SOCIAL_TIKTOK_LIKE_REPLY', reply);
+    const platform = draft.panel_key === 'social_update' ? 'youtube' : 'tiktok';
+    setConfigValue(ctx.db, 'SOCIAL_LIKE_REWARD', reward);
+    setConfigValue(ctx.db, socialLikeReplyKey(platform), reply);
     return interaction.update(editorPreview(draft));
   }
   if (match[1] === 'reaction_gate') {

@@ -9,18 +9,25 @@ const {
   MediaGalleryItemBuilder,
   MessageFlags,
   ModalBuilder,
+  SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
+  ThumbnailBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
-const { getConfigValue, validId } = require('../utils/discord');
+const { validId } = require('../utils/discord');
+const {
+  defaultSocialLikeReward,
+  getSocialLikeReply,
+  getSocialLikeReward,
+} = require('../utils/socialLikes');
 
 const fetchTimeoutMs = 12_000;
-const socialLikeReward = 150;
+const unchangedYouTubeLogState = new Map();
 
 function fetchWithTimeout(url, options = {}) {
   const controller = new AbortController();
@@ -59,6 +66,16 @@ function socialLikeProgress(count) {
   const safeCount = Number.isSafeInteger(count) && count >= 0 ? count : 0;
   const filled = Math.min(10, safeCount);
   return `${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)} ${safeCount.toLocaleString('en-US')} likes`;
+}
+
+function logUnchangedYouTubeUpdate(channel, update) {
+  const now = Date.now();
+  const previous = unchangedYouTubeLogState.get(channel.channel_key);
+  if (previous?.contentId === update.contentId && now - previous.loggedAt < 5 * 60 * 1000) return;
+  unchangedYouTubeLogState.set(channel.channel_key, { contentId: update.contentId, loggedAt: now });
+  console.info(
+    `No new YouTube panel for ${channel.channel_name}: public feed still shows ${update.contentUrl}, which is already recorded.`,
+  );
 }
 
 function socialLikeCount(db, guildId, contentKey) {
@@ -194,10 +211,17 @@ async function fetchYouTubeLatest(channelUrl, authorAvatarUrl = '') {
 
 function parseJsonScripts(html) {
   const values = [];
-  const expression = /<script[^>]*(?:type="application\/json"|id="__UNIVERSAL_DATA_FOR_REHYDRATION__")[^>]*>([\s\S]*?)<\/script>/gi;
+  const expression = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
   let match;
   while ((match = expression.exec(html))) {
-    try { values.push(JSON.parse(match[1].trim())); } catch {}
+    const attributes = match[1];
+    const type = attributes.match(/\btype\s*=\s*(["'])(.*?)\1/i)?.[2]?.toLowerCase();
+    const id = attributes.match(/\bid\s*=\s*(["'])(.*?)\1/i)?.[2];
+    if (type !== 'application/json'
+      && !['__UNIVERSAL_DATA_FOR_REHYDRATION__', 'SIGI_STATE', '__NEXT_DATA__', 'sigi-persisted-data'].includes(id)) {
+      continue;
+    }
+    try { values.push(JSON.parse(match[2].trim())); } catch {}
   }
   return values;
 }
@@ -229,6 +253,10 @@ function findTikTokItems(root) {
   }
   if (root.ItemModule && typeof root.ItemModule === 'object') {
     return Object.values(root.ItemModule);
+  }
+  if ((root.id || root.aweme_id) && (root.video || root.stats)
+    && (root.desc || root.title)) {
+    return [root];
   }
   return Object.values(root).flatMap(findTikTokItems);
 }
@@ -263,8 +291,13 @@ function extractTikTokUpdate(item, fallbackUrl) {
 
 function parseOg(html) {
   const tags = {};
-  for (const match of html.matchAll(/<meta[^>]+(?:property|name)="([^"]+)"[^>]+content="([^"]*)"[^>]*>/gi)) {
-    tags[match[1].toLowerCase()] = decodeXml(match[2]);
+  for (const match of html.matchAll(/<meta\b([^>]*)>/gi)) {
+    const attributes = {};
+    for (const attribute of match[1].matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      attributes[attribute[1].toLowerCase()] = decodeXml(attribute[2] ?? attribute[3] ?? attribute[4] ?? '');
+    }
+    const name = attributes.property ?? attributes.name;
+    if (name && attributes.content !== undefined) tags[name.toLowerCase()] = attributes.content;
   }
   return tags;
 }
@@ -309,7 +342,7 @@ async function fetchTikTokLatest(channelUrl, authorAvatarUrl = '') {
     };
   }
   const og = parseOg(html);
-  if (og['og:url'] && og['og:title']) {
+  if (og['og:url']?.includes('/video/') && og['og:title']) {
     return {
       platform: 'tiktok',
       contentId: og['og:url'],
@@ -331,7 +364,9 @@ async function fetchTikTokLatest(channelUrl, authorAvatarUrl = '') {
 function addSocialChannel(db, guildId, platform, channelUrl, channelName, destinationChannelId,
   channelId = '', authorAvatarUrl = '') {
   if (!['youtube', 'tiktok'].includes(platform)) throw new Error('Choose YouTube or TikTok.');
-  if (!/^https:\/\/(?:www\.)?(youtube\.com|tiktok\.com)\//i.test(channelUrl)) {
+  const isYouTubeUrl = /^https:\/\/(?:www\.|m\.)?youtube\.com\//i.test(channelUrl);
+  const isTikTokUrl = /^https:\/\/(?:www\.)?tiktok\.com\//i.test(channelUrl);
+  if (!isYouTubeUrl && !isTikTokUrl) {
     throw new Error('Enter a valid YouTube or TikTok HTTPS channel URL.');
   }
   if (!channelName?.trim() || channelName.length > 100) throw new Error('Channel name must contain 1–100 characters.');
@@ -368,7 +403,11 @@ function socialUpdatePayload(db, update) {
   const panelKey = isTikTok ? 'social_update_tiktok' : 'social_update';
   const panel = getPanelEditorConfig(db, panelKey);
   const contentKey = socialUpdateContentKey(update.eventId ?? update.contentId);
-  const likeCount = isTikTok ? socialLikeCount(db, update.guildId ?? config.SERVER_ID, contentKey) : 0;
+  const communityLikeCount = socialLikeCount(db, update.guildId ?? config.SERVER_ID, contentKey);
+  const likeReward = Number.isSafeInteger(update.likeReward)
+    && update.likeReward >= 1 && update.likeReward <= 1_000_000_000
+    ? update.likeReward
+    : update.contentId === 'preview' ? getSocialLikeReward(db) : defaultSocialLikeReward;
   const variables = {
     author_name: update.authorName || 'Unknown creator',
     author_avatar: update.authorAvatar || '',
@@ -381,21 +420,25 @@ function socialUpdatePayload(db, update) {
     content_url: update.contentUrl,
     content_type: update.contentType === 'live' ? 'LIVE' : 'NEW VIDEO',
     published_at: update.publishedAt || 'Just now',
-    social_like_count: likeCount.toLocaleString('en-US'),
-    social_like_progress: socialLikeProgress(likeCount),
+    social_like_count: communityLikeCount.toLocaleString('en-US'),
+    social_like_progress: socialLikeProgress(communityLikeCount),
   };
   const title = interpolatePanelText(panel.title, variables) || variables.content_title;
   const description = interpolatePanelText(panel.description, variables) || variables.author_name;
   const footer = interpolatePanelText(panel.footerText, variables);
   const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info);
   if (variables.author_avatar) {
-    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(variables.author_avatar),
+    const authorSection = new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+        `**${variables.platform} • ${variables.author_name}**`,
+      ))
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(variables.author_avatar));
+    container.addSectionComponents(authorSection);
+  } else {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `**${variables.platform} • ${variables.author_name}**`,
     ));
   }
-  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-    `**${variables.platform} • ${variables.author_name}**`,
-  ));
   container.addSeparatorComponents(new SeparatorBuilder()
     .setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
@@ -419,7 +462,8 @@ function socialUpdatePayload(db, update) {
       `**${variables.content_type}**\n`
       + `Viewer/Play count: ${variables.viewer_count}\n`
       + `Like count: ${variables.like_count}\n`
-      + `Follower count: ${variables.follower_count}`,
+      + `Follower count: ${variables.follower_count}\n`
+      + `GV GR like support: ${variables.social_like_progress}`,
     ));
   }
   if (footer) {
@@ -428,24 +472,18 @@ function socialUpdatePayload(db, update) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${footer}`));
   }
   const label = panel.buttonLabels[0]?.label || `Open on ${variables.platform}`;
-  const linkButton = isTikTok
-    ? new ButtonBuilder()
-      .setLabel(label)
-      .setStyle(ButtonStyle.Link)
-      .setURL(variables.content_url)
-    : new ButtonBuilder()
-      .setCustomId(`gv:social:open:youtube:${contentKey}`)
-      .setLabel(label)
-      .setEmoji('🔴')
-      .setStyle(ButtonStyle.Danger);
+  const linkButton = new ButtonBuilder()
+    .setLabel(label)
+    .setStyle(ButtonStyle.Link)
+    .setURL(variables.content_url);
   if (panel.buttonLabels[0]?.emoji) linkButton.setEmoji(panel.buttonLabels[0].emoji);
   container.addSeparatorComponents(new SeparatorBuilder()
     .setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   const actionButtons = [linkButton];
-  if (isTikTok && update.contentType !== 'live') {
+  if (update.contentType !== 'live') {
     actionButtons.push(new ButtonBuilder()
       .setCustomId(`gv:social:like:${contentKey}`)
-      .setLabel(`Like Video • +$${socialLikeReward}`)
+      .setLabel(`Like Video • +$${likeReward}`)
       .setEmoji('❤️')
       .setStyle(ButtonStyle.Primary));
   }
@@ -462,6 +500,7 @@ function socialUpdatePreviewPayload(db, variables = {}, platform = 'youtube') {
   return socialUpdatePayload(db, {
     platform,
     contentId: 'preview',
+    likeReward: getSocialLikeReward(db),
     contentUrl: 'https://www.youtube.com/watch?v=preview',
     contentTitle: variables.content_title || 'Example livestream',
     authorName: variables.author_name || 'GV GR Creator',
@@ -470,7 +509,7 @@ function socialUpdatePreviewPayload(db, variables = {}, platform = 'youtube') {
     viewerCount: 1234,
     likeCount: 456,
     followerCount: 7890,
-    contentType: variables.content_type === 'LIVE' ? 'live' : 'live',
+    contentType: variables.content_type === 'LIVE' ? 'live' : 'video',
     publishedAt: new Date().toISOString(),
   });
 }
@@ -481,9 +520,15 @@ async function postSocialUpdate(client, db, channel, update) {
     throw new Error(`Destination channel ${channel.destination_channel_id} is unavailable.`);
   }
 
-  const eventId = update.eventId ?? update.contentId;
-  const message = await destination.send(socialUpdatePayload(db, {
+  const likeReward = getSocialLikeReward(db);
+  const savedUpdate = update.contentType === 'live' ? update : {
     ...update,
+    likeReward,
+    likeReply: getSocialLikeReply(db, update.platform, likeReward),
+  };
+  const eventId = savedUpdate.eventId ?? savedUpdate.contentId;
+  const message = await destination.send(socialUpdatePayload(db, {
+    ...savedUpdate,
     guildId: channel.guild_id,
   }));
   const now = new Date().toISOString();
@@ -497,12 +542,15 @@ async function postSocialUpdate(client, db, channel, update) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
     ON CONFLICT(guild_id, channel_key, content_id) DO NOTHING
   `).run(channel.guild_id, channel.channel_key, eventId, update.contentUrl,
-    socialUpdateContentKey(eventId), JSON.stringify(update), destination.id,
+    socialUpdateContentKey(eventId), JSON.stringify(savedUpdate), destination.id,
     message.id, refreshAt, now);
   db.prepare(`
     UPDATE social_channels SET last_content_id = ?, last_content_url = ?, last_checked_at = ?, updated_at = ?
     WHERE channel_key = ? AND guild_id = ?
   `).run(update.contentId, update.contentUrl, now, now, channel.channel_key, channel.guild_id);
+  console.info(
+    `Posted ${update.platform} update ${eventId} to Discord channel ${destination.id} (message ${message.id}).`,
+  );
   return message;
 }
 
@@ -572,8 +620,20 @@ async function handleSocialLikeButton(interaction, ctx) {
     WHERE guild_id = ? AND content_key = ?
   `).get(interaction.guildId, contentKey);
   if (!history) {
-    return interaction.reply({ content: 'This TikTok update is no longer available.', ephemeral: true });
+    return interaction.reply({ content: 'This social update is no longer available.', ephemeral: true });
   }
+  let update;
+  try { update = JSON.parse(history.content_json); }
+  catch {
+    return interaction.reply({ content: 'This social update could not be opened.', ephemeral: true });
+  }
+  if (!['youtube', 'tiktok'].includes(update.platform)) {
+    return interaction.reply({ content: 'This social update does not support likes.', ephemeral: true });
+  }
+  const reward = Number.isSafeInteger(update.likeReward) && update.likeReward >= 1
+    && update.likeReward <= 1_000_000_000
+    ? update.likeReward
+    : defaultSocialLikeReward;
 
   await interaction.deferReply({ ephemeral: true });
   const now = new Date().toISOString();
@@ -587,8 +647,8 @@ async function handleSocialLikeButton(interaction, ctx) {
       if (existing) return { alreadyLiked: true };
       const economy = require('./economy');
       const account = economy.ensureEconomyAccount(ctx.db, interaction.user.id, now);
-      const walletAfter = account.wallet_balance + socialLikeReward;
-      const lifetimeAfter = account.lifetime_earnings + socialLikeReward;
+      const walletAfter = account.wallet_balance + reward;
+      const lifetimeAfter = account.lifetime_earnings + reward;
       if (!Number.isSafeInteger(walletAfter) || !Number.isSafeInteger(lifetimeAfter)) {
         throw new Error('This reward would exceed the safe account balance limit.');
       }
@@ -600,40 +660,38 @@ async function handleSocialLikeButton(interaction, ctx) {
         INSERT INTO social_likes
           (guild_id, content_key, user_id, amount, liked_at)
         VALUES (?, ?, ?, ?, ?)
-      `).run(interaction.guildId, contentKey, interaction.user.id, socialLikeReward, now);
+      `).run(interaction.guildId, contentKey, interaction.user.id, reward, now);
       economy.recordEconomyTransaction(ctx.db, {
         userId: interaction.user.id,
         type: 'social_like_reward',
-        amount: socialLikeReward,
+        amount: reward,
         walletAfter,
         bankAfter: account.bank_balance,
-        description: 'TikTok video like reward',
-        metadata: { contentKey },
+        description: `${update.platform} video like reward`,
+        metadata: { contentKey, platform: update.platform },
         idempotencyKey: `social_like:${interaction.guildId}:${contentKey}:${interaction.user.id}`,
         now,
       });
       return { alreadyLiked: false, walletAfter };
     })();
   } catch (error) {
-    console.error(`Could not record TikTok like ${contentKey}:`, error);
+    console.error(`Could not record ${update.platform} like ${contentKey}:`, error);
     return interaction.editReply({
       content: 'I could not record your like or reward. Please try again later.',
     });
   }
   if (result.alreadyLiked) {
-    return interaction.editReply({ content: 'You already liked this TikTok video.' });
+    return interaction.editReply({ content: 'You already liked this video.' });
   }
   try {
-    const update = JSON.parse(history.content_json);
     await interaction.message.edit(socialUpdatePayload(ctx.db, {
       ...update,
       guildId: interaction.guildId,
     }));
   } catch (error) {
-    console.error(`Could not refresh TikTok like progress ${contentKey}:`, error);
+    console.error(`Could not refresh ${update.platform} like progress ${contentKey}:`, error);
   }
-  const reply = getConfigValue(ctx.db, 'SOCIAL_TIKTOK_LIKE_REPLY')
-    || 'Thanks for liking this TikTok video! Your $150 reward was added.';
+  const reply = update.likeReply || getSocialLikeReply(ctx.db, update.platform, reward);
   return interaction.editReply({
     content: `${reply}\n**Wallet:** ${result.walletAfter.toLocaleString('en-US')} Dollars`,
   });
@@ -700,6 +758,9 @@ async function processSocialUpdates(client, db) {
             posted += 1;
             continue;
           }
+        }
+        if (channel.platform === 'youtube') {
+          logUnchangedYouTubeUpdate(channel, update);
         }
         db.prepare(`
           UPDATE social_channels SET last_content_id = ?, last_content_url = ?, last_checked_at = ?, updated_at = ?
@@ -858,7 +919,7 @@ async function handleSocialManagementModal(interaction, ctx) {
       addSocialChannel(ctx.db, interaction.guildId, platform, channelUrl, channelName,
         destinationChannelId, channelId, authorAvatarUrl);
       return interaction.reply({
-        content: `${platform === 'youtube' ? 'YouTube' : 'TikTok'} channel added. Automatic checks will begin shortly.`,
+        content: `${platform === 'youtube' ? 'YouTube' : 'TikTok'} channel added. Automatic checks run every 30 seconds; the platform may take longer to show a new upload publicly.`,
         ephemeral: true,
       });
     } catch (error) {

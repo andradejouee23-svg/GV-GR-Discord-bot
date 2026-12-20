@@ -75,7 +75,7 @@ test('social update payload renders author, title, thumbnail, counts, and link',
     viewerCount: 1234,
     likeCount: 456,
     followerCount: 7890,
-    contentType: 'live',
+    contentType: 'video',
     publishedAt: '2026-12-20T18:00:00.000Z',
   });
 
@@ -160,12 +160,21 @@ test('social update payload renders author, title, thumbnail, counts, and link',
   assert.match(serialized, /456/);
   assert.match(serialized, /7,890/);
   assert.match(serialized, /https:\/\/cdn\.example\.com\/thumbnail\.png/);
-  assert.match(serialized, /gv:social:open:youtube:/);
-  assert.match(serialized, /"style":4/);
-  assert.doesNotMatch(serialized, /https:\/\/www\.youtube\.com\/watch\?v=video-id/);
+  assert.match(serialized, /"style":5/);
+  assert.match(serialized, /"url":"https:\/\/www\.youtube\.com\/watch\?v=video-id"/);
+  assert.match(serialized, /Like Video • \+\$150/);
+  assert.match(serialized, /GV GR like support/);
+  const componentData = payload.components[0].toJSON().components;
+  const authorSection = componentData.find((component) => component.type === 9);
+  assert.equal(authorSection.accessory.type, 11);
+  assert.equal(authorSection.accessory.media.url, 'https://cdn.example.com/avatar.png');
+  const galleries = componentData.filter((component) => component.type === 12);
+  assert.equal(galleries.length, 1);
+  assert.doesNotMatch(JSON.stringify(galleries), /avatar\.png/);
+  assert.doesNotMatch(serialized, /gv:social:open:youtube:/);
 });
 
-test('YouTube red action opens a direct link reply', async (t) => {
+test('legacy YouTube open buttons still return a direct link reply', async (t) => {
   const db = createStore(t);
   const contentId = 'youtube-open';
   const contentKey = socialUpdateContentKey(contentId);
@@ -189,6 +198,47 @@ test('YouTube red action opens a direct link reply', async (t) => {
   assert.equal(reply.components[0].components[0].data.style, 5);
   assert.equal(reply.components[0].components[0].data.url,
     'https://www.youtube.com/watch?v=youtube-open');
+});
+
+test('YouTube likes use the configured one-time reward and update the panel counter', async (t) => {
+  const db = createStore(t);
+  setConfigValue(db, 'SOCIAL_LIKE_REWARD', 250);
+  const contentId = 'youtube-like-123';
+  const contentKey = socialUpdateContentKey(contentId);
+  const update = {
+    platform: 'youtube',
+    contentId,
+    contentUrl: `https://www.youtube.com/watch?v=${contentId}`,
+    contentTitle: 'YouTube Like Reward',
+    authorName: 'GV GR',
+    authorAvatar: 'https://cdn.example.com/avatar.png',
+    thumbnailUrl: 'https://cdn.example.com/thumb.png',
+    contentType: 'video',
+    likeReward: 250,
+    likeReply: 'Thanks for supporting GV GR on YouTube!',
+  };
+  db.prepare(`
+    INSERT INTO social_update_history
+      (guild_id, channel_key, content_id, content_url, content_key, content_json, posted_at)
+    VALUES (?, 'youtube', ?, ?, ?, ?, ?)
+  `).run(guildId, contentId, update.contentUrl, contentKey, JSON.stringify(update),
+    new Date().toISOString());
+  let reply;
+  let editedPanel;
+  const interaction = {
+    customId: `gv:social:like:${contentKey}`,
+    guildId,
+    user: { id: 'youtube-liker', username: 'YouTube Liker' },
+    deferReply: async () => { interaction.deferred = true; },
+    editReply: async (payload) => { reply = payload; return payload; },
+    message: { edit: async (payload) => { editedPanel = payload; return payload; } },
+  };
+  await handleSocialLikeButton(interaction, { db });
+  assert.match(reply.content, /Thanks for supporting GV GR on YouTube/);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
+    .get('youtube-liker').wallet_balance, 250);
+  assert.match(JSON.stringify(editedPanel), /GV GR like support/);
+  assert.match(JSON.stringify(editedPanel), /1 likes/);
 });
 
 test('YouTube channel polling detects a latest upload and posts it once', async (t) => {
@@ -262,6 +312,42 @@ test('YouTube latest parser accepts a channel feed and oEmbed metadata', async (
   assert.equal(update.contentId, 'abc123');
   assert.equal(update.authorName, 'Author');
   assert.equal(update.contentTitle, 'Title');
+});
+
+test('YouTube mobile channel links resolve handles and detect Shorts uploads', async (t) => {
+  const originalFetch = global.fetch;
+  const originalApiKey = process.env.YOUTUBE_API_KEY;
+  delete process.env.YOUTUBE_API_KEY;
+  const channelUrl = 'https://m.youtube.com/@GVGR-STUDIOS';
+  global.fetch = async (url) => {
+    const requestUrl = String(url);
+    if (requestUrl === channelUrl) {
+      return { ok: true, text: async () => '{"externalId":"UC123456789012345678901"}' };
+    }
+    if (requestUrl.includes('/feeds/videos.xml')) {
+      return {
+        ok: true,
+        text: async () => '<feed><entry><yt:videoId>short-123</yt:videoId><title>New Short</title><author><name>GV GR</name></author><published>2026-12-20T22:32:40Z</published></entry></feed>',
+      };
+    }
+    if (requestUrl.includes('oembed')) {
+      return { ok: true, json: async () => ({ title: 'New Short', author_name: 'GV GR' }) };
+    }
+    if (requestUrl.includes('watch?v=short-123')) {
+      return { ok: true, text: async () => '{"isLiveContent":false}' };
+    }
+    throw new Error(`Unexpected URL ${requestUrl}`);
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.YOUTUBE_API_KEY;
+    else process.env.YOUTUBE_API_KEY = originalApiKey;
+  });
+
+  const update = await fetchYouTubeLatest(channelUrl);
+  assert.equal(update.contentId, 'short-123');
+  assert.equal(update.contentTitle, 'New Short');
+  assert.equal(update.contentUrl, 'https://www.youtube.com/watch?v=short-123');
 });
 
 test('YouTube live status falls back to the public watch page', async (t) => {
@@ -540,6 +626,44 @@ test('TikTok latest parser reads public profile JSON and counts', async (t) => {
   assert.equal(update.thumbnailUrl, 'https://cdn.example.com/tiktok-cover.png');
 });
 
+test('TikTok parser accepts SIGI_STATE metadata without mistaking profile metadata for a video', async (t) => {
+  const originalFetch = global.fetch;
+  let profileHasVideo = true;
+  global.fetch = async (url) => {
+    const directVideo = String(url).includes('/@creator/video/321');
+    return {
+      ok: true,
+      text: async () => {
+        if (directVideo) {
+          return `<meta content="TikTok Video" property="og:title"><meta content="https://www.tiktok.com/@creator/video/321" property="og:url">`;
+        }
+        if (!profileHasVideo) return '<meta content="Creator Profile" property="og:title"><meta content="https://www.tiktok.com/@creator" property="og:url">';
+        return `
+        <script id='SIGI_STATE'>
+        {"ItemModule":{"321":{"id":"321","desc":"SIGI_STATE upload","author":{"uniqueId":"creator"},"stats":{"playCount":42},"video":{"cover":"https://cdn.example.com/sigi-cover.png"}}}}
+        </script>
+      `;
+      },
+    };
+  };
+  t.after(() => { global.fetch = originalFetch; });
+
+  const update = await fetchTikTokLatest('https://www.tiktok.com/@creator');
+  assert.equal(update.contentId, '321');
+  assert.equal(update.contentTitle, 'SIGI_STATE upload');
+  assert.equal(update.viewerCount, 42);
+  assert.equal(update.thumbnailUrl, 'https://cdn.example.com/sigi-cover.png');
+
+  const directVideo = await fetchTikTokLatest('https://www.tiktok.com/@creator/video/321');
+  assert.equal(directVideo.contentId, 'https://www.tiktok.com/@creator/video/321');
+  assert.equal(directVideo.contentTitle, 'TikTok Video');
+  profileHasVideo = false;
+  await assert.rejects(
+    fetchTikTokLatest('https://www.tiktok.com/@creator'),
+    /did not expose a latest video/,
+  );
+});
+
 test('TikTok LIVE posts a separate panel with the live thumbnail', async (t) => {
   const db = createStore(t);
   const channelUrl = 'https://www.tiktok.com/@creator';
@@ -609,6 +733,14 @@ test('TikTok polling posts a separate TikTok panel once', async (t) => {
   assert.match(serialized, /Like Video • \+\$150/);
   assert.doesNotMatch(serialized, /Viewer\/Play count|Follower count/);
   assert.match(serialized, /https:\/\/cdn\.example\.com\/profile\.png/);
+});
+
+test('social channel registration accepts mobile YouTube channel URLs', (t) => {
+  const db = createStore(t);
+  const channelUrl = 'https://m.youtube.com/@GVGR-STUDIOS';
+  addSocialChannel(db, guildId, 'youtube', channelUrl, 'GV GR', destinationChannelId);
+  assert.equal(db.prepare('SELECT channel_url FROM social_channels WHERE guild_id = ?')
+    .get(guildId).channel_url, channelUrl);
 });
 
 test('social channel management saves a channel and exposes editor controls', async (t) => {

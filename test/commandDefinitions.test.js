@@ -30,3 +30,11 @@ test('management-only top-level commands are registered after player-facing comm
     assert.ok(commands.findIndex((command) => command.name === name) > lastPlayerCommand, `${name} should be grouped at the end`);
   }
 });
+
+test('social add command places required options before optional options', () => {
+  const socialAdd = commands.find((command) => command.name === 'social')
+    .options.find((option) => option.name === 'add');
+  assert.deepEqual(socialAdd.options.map((option) => Boolean(option.required)), [
+    true, true, true, true, false,
+  ]);
+});
