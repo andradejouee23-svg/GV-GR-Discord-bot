@@ -215,7 +215,8 @@ test('Testing answer clicks advance and submit once', async (t) => {
   const publishedResult = await handleTestingResultPublishButton(publishInteraction, { db });
   assert.match(publishedResult.content, /published to/);
   assert.equal(mediaPosts.length, 1);
-  assert.match(mediaPosts[0].embeds[0].data.description, /1\/1/);
+  assert.equal(mediaPosts[0].flags, require('discord.js').MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(mediaPosts[0]), /1\/1/);
   const duplicateResult = await handleTestingResultPublishButton(publishInteraction, { db });
   assert.match(duplicateResult.content, /already published/);
   assert.equal(mediaPosts.length, 1);

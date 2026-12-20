@@ -55,6 +55,9 @@ const commandBuilders = [
         { name: 'All time', value: 'alltime' },
       )),
   new SlashCommandBuilder()
+    .setName('member-count')
+    .setDescription('Show the current server member count publicly.'),
+  new SlashCommandBuilder()
     .setName('session')
     .setDescription('Manage Greenville RP staff sessions.')
     .addSubcommand((subcommand) => subcommand.setName('configure').setDescription('Edit the saved Quick Start Session announcement defaults (management).')
@@ -439,6 +442,21 @@ const commandBuilders = [
     .addSubcommand((subcommand) => subcommand.setName('reload-settings').setDescription('Reload and verify saved settings.'))
     .addSubcommand((subcommand) => subcommand.setName('restart').setDescription('Exit the bot process for a Railway restart.')
       .addBooleanOption((option) => option.setName('confirm').setDescription('Confirm the restart').setRequired(true))),
+  new SlashCommandBuilder()
+    .setName('social')
+    .setDescription('Manage YouTube and TikTok social update channels.')
+    .addSubcommand((subcommand) => subcommand.setName('panel').setDescription('Open the social update channel management panel.'))
+    .addSubcommand((subcommand) => subcommand.setName('list').setDescription('List configured social update channels.'))
+    .addSubcommand((subcommand) => subcommand.setName('remove').setDescription('Remove a configured social channel.')
+      .addStringOption((option) => option.setName('channel-key').setDescription('Channel key shown by /social list').setRequired(true).setMaxLength(32)))
+    .addSubcommand((subcommand) => subcommand.setName('add').setDescription('Add a YouTube or TikTok channel.')
+      .addStringOption((option) => option.setName('platform').setDescription('Platform').setRequired(true).addChoices(
+        { name: 'YouTube', value: 'youtube' },
+        { name: 'TikTok', value: 'tiktok' },
+      ))
+      .addStringOption((option) => option.setName('url').setDescription('Channel or profile URL').setRequired(true).setMaxLength(512))
+      .addStringOption((option) => option.setName('name').setDescription('Display name').setRequired(true).setMaxLength(100))
+      .addChannelOption((option) => option.setName('channel').setDescription('Destination Discord channel').setRequired(true).addChannelTypes(ChannelType.GuildText))),
 ];
 
 const managementCommands = new Set([
@@ -459,6 +477,7 @@ const managementCommands = new Set([
   'salary',
   'giveaway',
   'emergency',
+  'social',
 ]);
 const commands = [
   ...commandBuilders.filter((command) => !managementCommands.has(command.name)),

@@ -1299,9 +1299,10 @@ function economyStatusPanel(title, description, color) {
   return economyPanelPayloadFromEmbed(makeEmbed(color, title, description), [], color);
 }
 
-function economyPanelPayload(settings, db) {
+function economyPanelPayload(settings, db, variables = {}) {
   const customized = applyPanelCustomization(db, 'economy', economyPanelEmbed(settings), economyPanelComponents(), {
     currency: settings.currencyName,
+    ...variables,
   });
   const panel = getPanelEditorConfig(db, 'economy');
   const payload = economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
@@ -1315,9 +1316,10 @@ function economyPanelPayload(settings, db) {
   return applyPanelButtonPosition(payload, panel.buttonPosition, panel);
 }
 
-function economyDailyPanelPayload(settings, db) {
+function economyDailyPanelPayload(settings, db, variables = {}) {
   const customized = applyPanelCustomization(db, 'economy_daily', economyDailyPanelEmbed(settings), economyDailyPanelComponents(), {
     currency: settings.currencyName,
+    ...variables,
   });
   const panel = getPanelEditorConfig(db, 'economy_daily');
   const payload = economyPanelPayloadFromEmbed(customized.embed, customized.components, settings.panelColor, {
@@ -3471,7 +3473,7 @@ async function publishEconomyLeaderboardPanel(interaction, ctx) {
   });
 }
 
-function economyPublicLeaderboardPayload(db, page = 0) {
+function economyPublicLeaderboardPayload(db, page = 0, variables = {}) {
   const pageSize = 10;
   const accountCount = db.prepare('SELECT COUNT(*) AS count FROM economy_accounts').get().count;
   const pageCount = Math.max(1, Math.ceil(accountCount / pageSize));
@@ -3487,6 +3489,7 @@ function economyPublicLeaderboardPayload(db, page = 0) {
   const panelSettings = getPanelEditorConfig(db, 'economy_leaderboard');
   const embed = renderPanelEmbed(db, 'economy_leaderboard', {
     currency: economySettings.currencyName,
+    ...variables,
   });
   if (getPanelReviewSettings(db, config.SERVER_ID, 'economy_leaderboard').enabled) {
     appendReviewFooter(embed, reviewLine(db, config.SERVER_ID, 'economy_leaderboard', 'permanent', 'economy_leaderboard'));

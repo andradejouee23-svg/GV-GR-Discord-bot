@@ -22,6 +22,8 @@ const {
   handlePanelEditorChannelSelect,
   handlePanelEditorModal,
   handlePanelEditorSelect,
+  openPanelEditorForPanel,
+  handlePermanentRoleGateButton,
   panelDefinitions,
   renderPanelEmbed,
   renderPanelPayload,
@@ -1294,7 +1296,7 @@ test('Town Jobs editor changes text, image placement, and button layout', async 
   }), { db: env.db });
   assert.match(getPanelEditorConfig(env.db, 'townjobs').headerImageUrl, /placehold\.co/);
   assert.deepEqual(preview.components.flatMap((row) => row.components).map((button) => button.data.custom_id.split(':')[2]), [
-    'text', 'image', 'position', 'save', 'cancel', 'reaction_gate', 'review', 'button_position', 'layout', 'channel',
+    'text', 'image', 'position', 'save', 'cancel', 'reaction_gate', 'role_gate', 'review', 'button_position', 'layout', 'channel',
   ]);
   const textModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: preview.components[0].components[0].data.custom_id, showModal: async (modal) => modal,
@@ -1479,6 +1481,161 @@ test('Panel Editor channel selection acknowledges before authorization and updat
     values: [channelId],
     deferUpdate: async () => { acknowledged = true; interaction.deferred = true; },
     editReply: async (payload) => { editedReply = payload; return payload; },
+  });
+
+  test('Vehicle panel channel selection and save publishes a new panel message', async (t) => {
+    const env = setup(t);
+    setConfigValue(env.db, 'VEHICLE_REGISTRATION_CHANNEL_ID', channelId);
+    setConfigValue(env.db, 'vehicle_panel_message_id', null);
+    const preview = await handlePanelEditorSelect(managerInteraction(env, {
+      customId: 'gv:panel_editor:select',
+      values: ['vehicle'],
+      update: async (payload) => payload,
+    }), { db: env.db });
+    const draftId = preview.components.flatMap((row) => row.components)
+      .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'))
+      .data.custom_id.split(':').at(-1);
+    const channelInteraction = managerInteraction(env, {
+      customId: `gv:panel_editor:channel:${draftId}`,
+      guildId: config.SERVER_ID,
+      values: [channelId],
+      deferUpdate: async () => { channelInteraction.deferred = true; },
+      editReply: async (payload) => payload,
+    });
+
+    test('permanent panel role gates protect links and use the editable denied panel', async (t) => {
+      const env = setup(t);
+      const roleId = '1666064708795306158';
+      const now = new Date().toISOString();
+      env.db.prepare(`
+        INSERT INTO panel_role_gate_actions
+          (guild_id, panel_key, role_id, action_token, button_label, button_emoji, updated_by, updated_at)
+        VALUES (?, 'economy', ?, 'link:https://example.com', 'Role Link', '🛡️', ?, ?)
+      `).run(config.SERVER_ID, roleId, managerId, now);
+      env.guild.memberCount = 1234;
+      env.db.prepare(`
+        INSERT INTO panel_editor_configs
+          (panel_key, title, description, footer_text, author_text, color_hex,
+           header_image_url, header_image_alt_text, header_image_position,
+           image_divider_enabled, title_divider_enabled, button_divider_enabled,
+           button_position, fields_json, fields_replace, button_labels_json,
+           updated_by, updated_at)
+        VALUES ('economy', '', 'Current members: {{member_count}}', '', '', '#1F7AE0',
+          '', '', 'top', 0, 0, 0, 'inside', '[]', 0, '[]', ?, ?)
+      `).run(managerId, now);
+
+      const guild = {
+        ...env.guild,
+        id: config.SERVER_ID,
+        name: 'GV GR',
+        memberCount: 123,
+        roles: { fetch: async () => ({ id: roleId, name: 'Central Role' }) },
+      };
+      let denied;
+      await handlePermanentRoleGateButton({
+        customId: 'gv:role_gate:permanent:economy',
+        guildId: config.SERVER_ID,
+        guild,
+        client: { guilds: { cache: new Map([[config.SERVER_ID, guild]]) } },
+        user: { id: 'member-id', username: 'Member' },
+        member: { roles: { cache: new Map() } },
+        reply: async (payload) => { denied = payload; return payload; },
+      }, { db: env.db });
+      assert.equal(denied.ephemeral, true);
+      assert.match(JSON.stringify(denied.components), /Role Required/);
+
+      let allowed;
+      await handlePermanentRoleGateButton({
+        customId: 'gv:role_gate:permanent:economy',
+        guildId: config.SERVER_ID,
+        guild,
+        client: { guilds: { cache: new Map([[config.SERVER_ID, guild]]) } },
+        user: { id: 'member-id', username: 'Member' },
+        member: { roles: { cache: new Map([[roleId, {}]]) } },
+        reply: async (payload) => { allowed = payload; return payload; },
+      }, { db: env.db });
+      assert.equal(allowed.components[0].components[0].data.style, 5);
+      assert.equal(allowed.components[0].components[0].data.url, 'https://example.com');
+
+      const economyPayload = await renderPanelPayload(env.db, 'economy', env.client);
+      assert.match(JSON.stringify(economyPayload), /gv:role_gate:permanent:economy/);
+      assert.match(JSON.stringify(economyPayload), /Current members: 1,234/);
+    });
+
+    test('Panel Editor saves a permanent role-gate action and exposes the denied panel', async (t) => {
+      const env = setup(t);
+      const preview = await handlePanelEditorSelect(managerInteraction(env, {
+        customId: 'gv:panel_editor:select',
+        values: ['economy'],
+        update: async (payload) => payload,
+      }), { db: env.db });
+      const roleGateButton = preview.components.flatMap((row) => row.components)
+        .find((button) => button.data.custom_id.includes(':role_gate:'));
+      assert.ok(roleGateButton);
+      const modal = await handlePanelEditorButton(managerInteraction(env, {
+        customId: roleGateButton.data.custom_id,
+        guildId: config.SERVER_ID,
+        showModal: async (payload) => payload,
+      }), { db: env.db });
+      assert.equal(modal.data.custom_id.includes(':role_gate:'), true);
+
+      const acknowledgements = [];
+      await handlePanelEditorModal(managerInteraction(env, {
+        customId: modal.data.custom_id,
+        guildId: config.SERVER_ID,
+        fields: { getTextInputValue: (key) => ({
+          'role-id': '1666064708795306158',
+          action: 'link:https://example.com',
+          'button-label': 'Central Link',
+          'button-emoji': '🛡️',
+        }[key]) },
+        editReply: async (payload) => { acknowledgements.push(payload.content); return payload; },
+      }), { db: env.db });
+      const saved = env.db.prepare(`
+        SELECT role_id, action_token, button_label FROM panel_role_gate_actions
+        WHERE guild_id = ? AND panel_key = 'economy'
+      `).get(config.SERVER_ID);
+      assert.equal(saved.role_id, '1666064708795306158');
+      assert.equal(saved.action_token, 'link:https://example.com');
+      assert.equal(saved.button_label, 'Central Link');
+      assert.match(acknowledgements.at(-1), /role-gated action saved/);
+
+      const deniedPreview = await handlePanelEditorSelect(managerInteraction(env, {
+        customId: 'gv:panel_editor:select',
+        values: ['role_gate_denied'],
+        update: async (payload) => payload,
+      }), { db: env.db });
+      assert.match(deniedPreview.embeds[0].data.description, /Required Role/);
+    });
+
+    test('Social Update panel opens from the management action and renders dynamic preview variables', async (t) => {
+      const env = setup(t);
+      let opened;
+      await openPanelEditorForPanel({
+        user: { id: managerId },
+        guild: env.guild,
+        guildId: config.SERVER_ID,
+        reply: async (payload) => { opened = payload; return payload; },
+      }, { db: env.db }, 'social_update');
+      assert.ok(opened);
+      assert.match(JSON.stringify(opened), /Example livestream/);
+      const payload = await renderPanelPayload(env.db, 'social_update', env.client);
+      assert.match(JSON.stringify(payload), /GV GR Creator/);
+      assert.match(JSON.stringify(payload), /Example livestream/);
+      assert.match(JSON.stringify(payload), /https:\/\/www\.youtube\.com\/watch\?v=preview/);
+    });
+    await handlePanelEditorChannelSelect(channelInteraction, { db: env.db });
+    const saveButton = preview.components.flatMap((row) => row.components)
+      .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'));
+    let saved;
+    await handlePanelEditorButton(managerInteraction(env, {
+      customId: saveButton.data.custom_id,
+      update: async (payload) => { saved = payload; return payload; },
+    }), { db: env.db });
+    assert.equal(env.sends.length, 1);
+    assert.match(saved.content, /Vehicle Registration Panel customization saved/);
+    assert.equal(env.db.prepare("SELECT value FROM settings WHERE key = 'vehicle_panel_message_id'")
+      .get().value, '"1666064708795306160"');
   });
   await handlePanelEditorChannelSelect(interaction, { db: env.db });
   assert.equal(acknowledged, true);

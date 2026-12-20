@@ -22,6 +22,7 @@ const {
   openTestingPanelById,
   setTestingPanelEnabled,
   testingPanelDetailsPayload,
+  testingResultPayload,
 } = require('../src/commands/testingPanels');
 
 const guildId = '1551269087492047058';
@@ -191,6 +192,16 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   assert.deepEqual(grantedRoles, [roleId]);
 
   setConfigValue(db, 'VEHICLE_MEDIA_CHANNEL_ID', channelId);
+  db.prepare(`
+    INSERT INTO panel_editor_configs
+      (panel_key, title, description, footer_text, author_text, color_hex,
+       header_image_url, header_image_alt_text, header_image_position,
+       image_divider_enabled, title_divider_enabled, button_divider_enabled,
+       button_position, fields_json, fields_replace, button_labels_json,
+       updated_by, updated_at)
+    VALUES ('testing_pass_result', 'Updated Pass Panel', 'The new pass template is visible.',
+      '', '', '#36A765', '', '', 'top', 0, 0, 0, 'inside', '[]', 0, '[]', ?, ?)
+  `).run(memberId, new Date().toISOString());
   const publicPosts = [];
   const publisher = {
     customId: publishCustomId,
@@ -209,7 +220,9 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   const publishReply = await handleTestingResultPublishButton(publisher, { db });
   assert.match(publishReply.content, /published to/);
   assert.equal(publicPosts.length, 1);
-  assert.match(publicPosts[0].embeds[0].data.title, /GV GR Knowledge Test • PASSED/);
+  assert.equal(publicPosts[0].flags, MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(publicPosts[0]), /Updated Pass Panel/);
+  assert.match(JSON.stringify(publicPosts[0]), /The new pass template is visible/);
   const duplicatePublish = await handleTestingResultPublishButton(publisher, { db });
   assert.match(duplicatePublish.content, /already published/);
   assert.equal(publicPosts.length, 1);
@@ -413,6 +426,37 @@ test('Testing Panel displays an editable failure result with a retry button', as
     title: 'Road Rules',
     description: 'Choose carefully.',
     passingScore: 1,
+  });
+
+  test('updated fail template renders in new failure results', (t) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-testing-fail-template-'));
+    const db = createDatabase(path.join(directory, 'testing.sqlite'));
+    t.after(() => {
+      db.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO panel_editor_configs
+        (panel_key, title, description, footer_text, author_text, color_hex,
+         header_image_url, header_image_alt_text, header_image_position,
+         image_divider_enabled, title_divider_enabled, button_divider_enabled,
+         button_position, fields_json, fields_replace, button_labels_json,
+         updated_by, updated_at)
+      VALUES ('testing_fail_result', 'Updated Fail Panel', 'The new fail template is visible.',
+        '', '', '#E04B4B', '', '', 'top', 0, 0, 0, 'inside', '[]', 0, '[]', 'manager', ?)
+    `).run(now);
+    const payload = testingResultPayload(db, {
+      panel_id: 'a'.repeat(32),
+      title: 'Knowledge Test',
+      passing_score: 1,
+      pass_message: '',
+      fail_message: 'Custom fail message.',
+      confirmation_message: '',
+    }, 'member-id', false, 0, 1, null, null);
+    assert.match(JSON.stringify(payload), /Updated Fail Panel/);
+    assert.match(JSON.stringify(payload), /The new fail template is visible/);
+    assert.match(JSON.stringify(payload), /Custom fail message/);
   });
   const question = addOrUpdateTestingQuestion(db, panelId, null, {
     title: 'What does this sign mean?',

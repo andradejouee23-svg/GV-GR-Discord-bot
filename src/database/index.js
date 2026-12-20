@@ -783,6 +783,45 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       PRIMARY KEY (guild_id, panel_key)
     );
 
+    CREATE TABLE IF NOT EXISTS panel_role_gate_actions (
+      guild_id TEXT NOT NULL,
+      panel_key TEXT NOT NULL,
+      role_id TEXT NOT NULL,
+      action_token TEXT NOT NULL,
+      button_label TEXT NOT NULL,
+      button_emoji TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, panel_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS social_channels (
+      channel_key TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      platform TEXT NOT NULL CHECK(platform IN ('youtube', 'tiktok')),
+      channel_url TEXT NOT NULL,
+      channel_name TEXT NOT NULL,
+      destination_channel_id TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+      last_content_id TEXT,
+      last_content_url TEXT,
+      last_checked_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS social_channels_guild_enabled
+      ON social_channels(guild_id, enabled, last_checked_at);
+
+    CREATE TABLE IF NOT EXISTS social_update_history (
+      guild_id TEXT NOT NULL,
+      channel_key TEXT NOT NULL,
+      content_id TEXT NOT NULL,
+      content_url TEXT NOT NULL,
+      posted_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, channel_key, content_id)
+    );
+
     CREATE TABLE IF NOT EXISTS panel_review_settings (
       guild_id TEXT NOT NULL,
       panel_key TEXT NOT NULL,

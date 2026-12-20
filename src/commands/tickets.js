@@ -667,10 +667,9 @@ async function handlePoliceDashboardCommand(interaction, ctx) {
   return interaction.reply({ content: `The public Police Dashboard is ready in <#${channel.id}>. Ticket results and lookups stay private.`, ephemeral: true });
 }
 
-function policeDashboardPayload(db) {
+function policeDashboardPayload(db, variables = {}) {
   const { getPanelEditorConfig, interpolatePanelText, applyPanelCustomization, applyPanelButtonPosition } = require('./panelEditor');
   const data = getPanelEditorConfig(db, 'police_dashboard');
-  const variables = {};
   const parsedColor = Number.parseInt(data.colorHex.replace(/^#/, ''), 16);
   const embed = makeEmbed(
     Number.isInteger(parsedColor) ? parsedColor : config.EMBED_COLORS.management,

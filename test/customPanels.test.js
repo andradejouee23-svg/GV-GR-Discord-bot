@@ -11,8 +11,10 @@ const {
   handleCustomPanelModal,
   handleCustomPanelSelect,
   executePanelAction,
+  executeRoleGateAction,
   panelPreviewPayload,
   parsePanelButtons,
+  parseRoleGateAction,
   parseReactionGateAction,
   parsePanelDropdown,
 } = require('../src/commands/customPanels');
@@ -366,11 +368,87 @@ test('all custom panels render Discord headings and custom emoji in titles, butt
   assert.equal(dropdown.toJSON().options[0].emoji.animated, true);
 });
 
+test('custom panels support the member-count variable', (t) => {
+  const db = openStore(t);
+  const panelId = '1'.repeat(32);
+  insertPanel(db, { panelId });
+  db.prepare('UPDATE custom_panels SET description = ? WHERE panel_id = ?')
+    .run('Current members: {{member_count}}', panelId);
+  const panel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
+  const payload = panelPreviewPayload(db, panel, {
+    variables: { member_count: 1234 },
+  });
+  assert.match(JSON.stringify(payload), /Current members: 1234/);
+});
+
 test('custom panel actions accept only supported features, enabled forms, and panel keys', (t) => {
   const db = openStore(t);
   const formId = createUniversalForm(db, guildId, managerId, {
     name: 'Test form',
     destinationChannelId: newChannelId,
+  });
+
+  test('custom panel role-gate actions support protected links, roles, rewards, and reply panels', (t) => {
+    const db = openStore(t);
+    const roleId = '1666064708795306158';
+    const replyPanelId = 'b'.repeat(32);
+    db.prepare(`
+      INSERT INTO custom_panels
+        (panel_id, guild_id, name, title, description, color_hex, footer_text, created_by, created_at, updated_at)
+      VALUES (?, ?, 'Reply panel', 'Reply', '', '#4388D1', '', 'manager', ?, ?)
+    `).run(replyPanelId, guildId, new Date().toISOString(), new Date().toISOString());
+
+    for (const action of [
+      `role_gate:${roleId};link:https://example.com`,
+      `role_gate:${roleId};role:${roleId}`,
+      `role_gate:${roleId};reward:500`,
+      `role_gate:${roleId};reply-panel:${replyPanelId}`,
+    ]) {
+      assert.ok(parseRoleGateAction(db, guildId, action));
+    }
+    assert.equal(parseRoleGateAction(db, guildId,
+      `role_gate:${roleId};form:missing`), null);
+  });
+
+  test('custom panel role-gate actions deny missing roles and run protected links for eligible members', async (t) => {
+    const db = openStore(t);
+    const roleId = '1666064708795306158';
+    const action = `role_gate:${roleId};link:https://example.com`;
+    const guild = {
+      id: guildId,
+      name: 'GV GR',
+      memberCount: 123,
+      roles: {
+        fetch: async () => ({ id: roleId, name: 'Central Role' }),
+      },
+      members: {
+        fetch: async () => ({ roles: { cache: new Map() } }),
+      },
+    };
+    let denied;
+    await executeRoleGateAction({
+      guildId,
+      guild,
+      client: { guilds: { cache: new Map([[guildId, guild]]) } },
+      user: { id: 'member-id', username: 'Member' },
+      member: { roles: { cache: new Map() } },
+      reply: async (payload) => { denied = payload; return payload; },
+    }, { db }, action);
+    assert.equal(denied.ephemeral, true);
+    assert.match(JSON.stringify(denied.components), /Role Required/);
+
+    let allowed;
+    await executeRoleGateAction({
+      guildId,
+      guild,
+      client: { guilds: { cache: new Map([[guildId, guild]]) } },
+      user: { id: 'member-id', username: 'Member' },
+      member: { roles: { cache: new Map([[roleId, {}]]) } },
+      reply: async (payload) => { allowed = payload; return payload; },
+    }, { db }, action);
+    assert.equal(allowed.ephemeral, true);
+    assert.equal(allowed.components[0].components[0].data.style, 5);
+    assert.equal(allowed.components[0].components[0].data.url, 'https://example.com');
   });
 
   const privatePanelId = 'd'.repeat(32);
@@ -1243,6 +1321,37 @@ test('panel publishing reports Discord send failures instead of stopping silentl
   };
   await handleCustomPanelChannelSelect(interaction, { db });
   assert.match(reply.content, /Discord rejected the panel payload/);
+  assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?')
+    .get(panelId).channel_id, null);
+});
+
+test('panel publishing rejects custom emoji unavailable to the bot', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'f'.repeat(32);
+  insertPanel(db, { panelId });
+  const parsed = parsePanelButtons(db, guildId,
+    `Open|<:missing:12345678901234567>|primary|wallet`);
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+    VALUES (?, ?, 0, ?, ?, 'primary', 'feature', 'wallet')
+  `).run('f'.repeat(32), panelId, parsed.buttons[0].label, parsed.buttons[0].emoji);
+  let reply;
+  const interaction = {
+    ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, {
+      channels: { fetch: async () => ({ id: newChannelId, guildId, isTextBased: () => true, send: async () => ({ id: 'sent' }) }) },
+    }),
+    values: [newChannelId],
+    guild: {
+      ...managerGuild(),
+      emojis: { fetch: async () => { throw new Error('Unknown Emoji'); } },
+    },
+    deferUpdate: async () => { interaction.deferred = true; },
+    followUp: async (payload) => { reply = payload; return payload; },
+  };
+  await handleCustomPanelChannelSelect(interaction, { db });
+  assert.match(reply.content, /custom emoji.*unavailable/i);
   assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?')
     .get(panelId).channel_id, null);
 });

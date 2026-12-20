@@ -588,7 +588,7 @@ function testingResultPayload(
       .setEmoji('📣')
       .setStyle(ButtonStyle.Success));
   }
-  if (!passed) {
+  if (!passed && retakeCustomId) {
     const retake = new ButtonBuilder()
       .setCustomId(retakeCustomId)
       .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')
@@ -614,8 +614,9 @@ function testingResultPayload(
 
 function testingResultSubmission(db, submissionId, userId, guildId) {
   const panel = db.prepare(`
-    SELECT s.submission_id, s.guild_id, s.user_id, s.result_score, s.result_status,
-      p.title AS test_name, p.passing_score,
+  SELECT s.submission_id, s.guild_id, s.user_id, s.result_score, s.result_status,
+    p.panel_id, p.title AS test_name, p.passing_score,
+    p.pass_message, p.fail_message, p.confirmation_message,
       (SELECT COUNT(*) FROM testing_panel_questions q WHERE q.panel_id = p.panel_id) AS total
     FROM testing_panel_submissions s
     JOIN testing_panels p ON p.panel_id = s.panel_id
@@ -624,7 +625,8 @@ function testingResultSubmission(db, submissionId, userId, guildId) {
   if (panel) return { ...panel, source_type: 'testing_panel' };
   const form = db.prepare(`
     SELECT s.submission_id, s.guild_id, s.user_id, s.result_score, s.result_status,
-      f.name AS test_name, f.passing_score,
+      f.form_id AS panel_id, f.name AS test_name, f.passing_score,
+      '' AS pass_message, '' AS fail_message, f.confirmation_message,
       (SELECT COUNT(*) FROM universal_form_questions q WHERE q.form_id = f.form_id) AS total
     FROM universal_form_submissions s
     JOIN universal_forms f ON f.form_id = s.form_id
@@ -702,12 +704,17 @@ async function handleTestingResultPublishButton(interaction, ctx) {
   const score = submission.result_score;
   const total = submission.total;
   try {
-    const embed = makeEmbed(
-      passed ? config.EMBED_COLORS.active : config.EMBED_COLORS.error,
-      `${passed ? '🏅' : '📝'} ${submission.test_name} • ${passed ? 'PASSED' : 'NOT PASSED'}`,
-      `**Participant:** <@${submission.user_id}>\n**Score:** ${score}/${total} (${total > 0 ? Math.round((score / total) * 100) : 0}%)\n**Passing score:** ${submission.passing_score}/${total}`,
-    ).setFooter({ text: 'GV GR • Shared test result' });
-    const message = await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+    const payload = testingResultPayload(
+      ctx.db,
+      submission,
+      interaction.user.id,
+      passed,
+      score,
+      total,
+      null,
+      null,
+    );
+    const message = await channel.send({ ...payload, allowedMentions: { parse: [] } });
     ctx.db.prepare(`
       UPDATE testing_result_publications
       SET status = 'published', published_at = ?, channel_id = ?, message_id = ?

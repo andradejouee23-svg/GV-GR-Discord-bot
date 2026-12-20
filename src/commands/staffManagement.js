@@ -87,6 +87,7 @@ function managementComponents() {
     ),
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('mgmt:police_dashboard').setLabel('Police Dashboard').setEmoji('🚓').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('mgmt:social').setLabel('Social Updates').setEmoji('📡').setStyle(ButtonStyle.Secondary),
     ),
   ];
 }
@@ -225,6 +226,7 @@ async function handleManagementButton(interaction, ctx) {
     case 'mgmt:panel_editor': return require('./panelEditor').openPanelEditor(interaction, ctx);
     case 'mgmt:applications': return require('./applications').openApplicationsManagementDashboard(interaction, ctx);
     case 'mgmt:police_dashboard': return require('./tickets').openPoliceDashboard(interaction, ctx);
+    case 'mgmt:social': return require('./socialUpdates').openSocialDashboard(interaction, ctx);
     default:
       if (interaction.customId.startsWith('mgmt:vehicle:')) {
         return require('./vehicles').handleVehicleManagementButton(interaction, ctx);

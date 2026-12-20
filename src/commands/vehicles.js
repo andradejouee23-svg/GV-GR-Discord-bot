@@ -155,8 +155,8 @@ function vehiclePanelComponents() {
   )];
 }
 
-function vehiclePanelPayload(db) {
-  const customized = applyPanelCustomization(db, 'vehicle', vehiclePanelEmbed(), vehiclePanelComponents());
+function vehiclePanelPayload(db, variables = {}) {
+  const customized = applyPanelCustomization(db, 'vehicle', vehiclePanelEmbed(), vehiclePanelComponents(), variables);
   const embed = customized.embed;
   const settings = require('./panelEditor').getPanelEditorConfig(db, 'vehicle');
   const imageUrl = settings.headerImageUrl || embed.data.image?.url;

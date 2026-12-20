@@ -29,7 +29,12 @@ const {
   setConfigValue,
   validId,
 } = require('../utils/discord');
-const { appendPanelReactionGateButton, getPanelEditorConfig, removeStoredPanelHeader } = require('./panelEditor');
+const {
+  appendPanelReactionGateButton,
+  appendPanelRoleGateButton,
+  getPanelEditorConfig,
+  removeStoredPanelHeader,
+} = require('./panelEditor');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
 const buttonStyles = {
@@ -119,8 +124,12 @@ function getTownJobsDisplaySettings(db) {
   };
 }
 
-function townJobsPanelText(settings) {
-  return [`# ${settings.title}`, settings.description].filter(Boolean).join('\n\n');
+function townJobsPanelText(settings, variables = {}) {
+  const { interpolatePanelText } = require('./panelEditor');
+  return [
+    `# ${interpolatePanelText(settings.title, variables)}`,
+    interpolatePanelText(settings.description, variables),
+  ].filter(Boolean).join('\n\n');
 }
 
 function splitTextDisplay(content) {
@@ -141,7 +150,7 @@ function splitTextDisplay(content) {
   return displays;
 }
 
-function townJobsPanelPayload(db) {
+function townJobsPanelPayload(db, variables = {}) {
   const settings = getTownJobsDisplaySettings(db);
   const settingsError = validatePanelSettings(settings);
   if (settingsError) throw new Error(settingsError);
@@ -151,7 +160,7 @@ function townJobsPanelPayload(db) {
     if (settings.headerImageAltText) image.setDescription(settings.headerImageAltText);
     container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(image));
   }
-  for (const text of splitTextDisplay(townJobsPanelText(settings))) {
+  for (const text of splitTextDisplay(townJobsPanelText(settings, variables))) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
   }
   if (getPanelReviewSettings(db, config.SERVER_ID, 'townjobs').enabled) {
@@ -159,7 +168,8 @@ function townJobsPanelPayload(db) {
       `-# ${reviewLine(db, config.SERVER_ID, 'townjobs', 'permanent', 'townjobs')}`,
     ));
   }
-  const actionRows = appendPanelReactionGateButton(db, 'townjobs', makeJobComponents(settings.options));
+  const actionRows = appendPanelRoleGateButton(db, 'townjobs',
+    appendPanelReactionGateButton(db, 'townjobs', makeJobComponents(settings.options)));
   appendReviewButton(db, config.SERVER_ID, 'townjobs', 'permanent', 'townjobs', actionRows);
   for (const row of actionRows) container.addActionRowComponents(row);
   return applyPanelButtonPosition({

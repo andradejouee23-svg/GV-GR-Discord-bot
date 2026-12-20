@@ -23,7 +23,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
-const { getConfigValue, getRoleIds, makeEmbed, validId } = require('../utils/discord');
+const { getConfigValue, getRoleIds, makeEmbed, memberRoleIds, validId } = require('../utils/discord');
 
 const buttonStyles = {
   primary: ButtonStyle.Primary,
@@ -409,6 +409,10 @@ function buttonGuidePayload() {
         '`reaction_gate:<message-link>;<emoji>;<panel-id>` — Require that exact reaction before privately opening the destination custom panel.',
       ].join('\n'),
     },
+    {
+      name: 'Role-gated actions',
+      value: '`role_gate:<role-id>;<action>` — Require that role before running a protected link, role grant, money reward, or reply-panel action.',
+    },
   );
   return { embeds: [embed], ephemeral: true };
 }
@@ -494,6 +498,7 @@ function customPanelVariables(db, panel, overrides = {}) {
     .get(panel.panel_id).count;
   return {
     checkin_count: checkinCount,
+    member_count: '',
     current_time: `<t:${Math.floor(Date.now() / 1000)}:F>`,
     server_id: panel.guild_id,
     ...require('./panelReviews').reviewTemplateVariables(
@@ -578,6 +583,22 @@ function dropdownModal(db, panel) {
     );
 }
 
+function parseRoleGateAction(db, guildId, action) {
+  const match = String(action ?? '').match(/^role_gate:(\d{17,20});(.+)$/);
+  if (!match) return null;
+  const nested = validateButtonAction(db, guildId, match[2]);
+  if (nested.error || nested.type !== 'panel'
+    || !/^(url:|role:|reward:|reply-panel:)/.test(nested.value)) {
+    return null;
+  }
+  return {
+    roleId: match[1],
+    actionType: nested.type,
+    actionValue: nested.value,
+    actionToken: match[2],
+  };
+}
+
 function validateButtonAction(db, guildId, rawAction) {
   const action = String(rawAction ?? '').trim();
   if (featureActions.has(action)) return { type: 'feature', value: action };
@@ -590,6 +611,11 @@ function validateButtonAction(db, guildId, rawAction) {
     return parseReactionGateAction(db, guildId, action)
       ? { type: 'panel', value: action }
       : { error: 'Use reaction_gate:<same-server-message-link>;<exact-emoji>;<active-custom-panel-id>.' };
+  }
+  if (action.startsWith('role_gate:')) {
+    return parseRoleGateAction(db, guildId, action)
+      ? { type: 'panel', value: action }
+      : { error: 'Use role_gate:<role-id>;link:<https-url>, role:<role-id>, reward:<amount>, or reply-panel:<panel-id>.' };
   }
   if (action.startsWith('link:')) {
     const url = action.slice(5).trim();
@@ -701,6 +727,24 @@ function parseReactionGateAction(db, guildId, actionValue) {
   };
 }
 
+async function validatePanelEmojiAvailability(db, guild, panel) {
+  if (!guild?.emojis?.fetch) return null;
+  const emojiValues = [
+    ...panelButtons(db, panel.panel_id).map((button) => button.emoji),
+    ...(panelDropdown(db, panel.panel_id)?.options ?? []).map((option) => option.emoji),
+  ];
+  for (const value of emojiValues) {
+    const custom = String(value ?? '').match(/^<(a?):[A-Za-z0-9_]{2,32}:(\d{17,20})>$/);
+    if (!custom) continue;
+    try {
+      await guild.emojis.fetch(custom[2]);
+    } catch {
+      return `The custom emoji ${value} is unavailable to this bot in the current server. Use an emoji from this server or a Unicode emoji.`;
+    }
+  }
+  return null;
+}
+
 function parsePanelButtons(db, guildId, text) {
   const lines = String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
   if (lines.length > 25) return { error: 'A panel can contain at most 25 buttons.' };
@@ -715,6 +759,7 @@ function parsePanelButtons(db, guildId, text) {
     if (!cleanLabel || cleanLabel.length > 80 || cleanEmoji.length > 100 || !Object.hasOwn(buttonStyles, cleanStyle)) {
       return { error: `Button ${position + 1} needs a 1–80 character label, supported style, and valid emoji.` };
     }
+
     try {
       const testButton = new ButtonBuilder().setCustomId('gv:custom_panel:validate').setLabel(cleanLabel).setStyle(buttonStyles[cleanStyle]);
       if (cleanEmoji) testButton.setEmoji(cleanEmoji);
@@ -1103,12 +1148,16 @@ async function claimReactionCheckinReward(interaction, ctx, actionValue, actionI
 }
 
 async function executePanelAction(interaction, ctx, actionType, actionValue, actionId = null, panelId = null) {
+  if (actionType === 'panel' && actionValue.startsWith('role_gate:')) {
+    return executeRoleGateAction(interaction, ctx, actionValue, actionId, panelId);
+  }
   if (actionType === 'feature' && actionValue === 'review') {
     if (panelId) return require('./panelReviews').recordPanelReview(interaction, ctx, 'custom', panelId);
     const sessionMatch = String(actionId ?? '').match(/^session:(\d+):\d+$/);
     if (sessionMatch) return require('./panelReviews').recordPanelReview(interaction, ctx, 'session', sessionMatch[1]);
     return interaction.reply({ content: 'This review button is not attached to a supported panel.', ephemeral: true });
   }
+
   if (actionType === 'form') {
     return require('./universalForms').openUniversalFormById(interaction, ctx, actionValue);
   }
@@ -1366,6 +1415,42 @@ async function executePanelAction(interaction, ctx, actionType, actionValue, act
   return require('./universalForms').openUniversalFormById(interaction, ctx, form.form_id);
 }
 
+async function executeRoleGateAction(interaction, ctx, actionValue, actionId = null, panelId = null) {
+  const gate = parseRoleGateAction(ctx.db, interaction.guildId, actionValue);
+  if (!gate) {
+    return interaction.reply({ content: 'This role-gated action is no longer configured.', ephemeral: true });
+  }
+  let member = interaction.member;
+  if (!member?.roles) {
+    member = await interaction.guild?.members?.fetch(interaction.user.id).catch(() => null);
+  }
+  if (!member || !memberRoleIds(member).includes(gate.roleId)) {
+    const role = await interaction.guild?.roles?.fetch(gate.roleId).catch(() => null);
+    const variables = {
+      member: `<@${interaction.user.id}>`,
+      member_id: interaction.user.id,
+      member_name: interaction.user.globalName ?? interaction.user.username ?? '',
+      member_count: interaction.guild?.memberCount ?? '',
+      server_name: interaction.guild?.name ?? '',
+      server_id: interaction.guildId,
+      required_role: role?.name ?? 'the required role',
+      required_role_id: gate.roleId,
+      action_name: gate.actionToken,
+    };
+    const payload = await require('./panelEditor').renderPanelPayload(
+      ctx.db, 'role_gate_denied', interaction.client, variables,
+    );
+    return interaction.reply({
+      ...(payload ?? {
+        embeds: [makeEmbed(config.EMBED_COLORS.warning, 'Role Required',
+          `You need the **${role?.name ?? 'required'}** role to use this button.`)],
+      }),
+      ephemeral: true,
+    });
+  }
+  return executePanelAction(interaction, ctx, gate.actionType, gate.actionValue, actionId, panelId);
+}
+
 function supportTicketPayload(ticket, staffRoleIds, disabled = false) {
   const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info);
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
@@ -1617,7 +1702,11 @@ async function handleCustomPanelButton(interaction, ctx) {
   }
   if (action === 'layout_back') return interaction.update(customPanelDetailsPayload(ctx.db, panel));
   if (action === 'preview') {
-    const payload = panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true });
+    const payload = panelPreviewPayload(ctx.db, panel, {
+      disabled: true,
+      includeActionDetails: true,
+      variables: { member_count: interaction.guild?.memberCount ?? '' },
+    });
     return interaction.deferred
       ? interaction.editReply(payload)
       : interaction.reply({ ...payload, ephemeral: true });
@@ -1743,7 +1832,14 @@ async function handleCustomPanelSelect(interaction, ctx) {
   if (interaction.customId === 'gv:custom_panel:select') {
     const panel = panelById(ctx.db, interaction.values[0], interaction.guildId);
     return panel
-      ? interaction.update({ ...panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true }), components: panelControls(ctx.db, panel) })
+      ? interaction.update({
+        ...panelPreviewPayload(ctx.db, panel, {
+          disabled: true,
+          includeActionDetails: true,
+          variables: { member_count: interaction.guild?.memberCount ?? '' },
+        }),
+        components: panelControls(ctx.db, panel),
+      })
       : interaction.reply({ content: 'This custom panel is no longer available.', ephemeral: true });
   }
   return null;
@@ -1895,6 +1991,8 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   await finish({ content: 'Publishing custom panel…', embeds: [], components: [] });
   const panel = panelById(ctx.db, match[1], interaction.guildId);
   if (!panel) return finish({ content: 'This custom panel is not available.', embeds: [], components: [] });
+  const emojiError = await validatePanelEmojiAvailability(ctx.db, interaction.guild, panel);
+  if (emojiError) return finish({ content: emojiError, embeds: [], components: [] });
   const channelId = interaction.values[0];
   const channel = await interaction.client.channels.fetch(channelId).catch((error) => {
     console.error(`Could not fetch custom panel destination ${channelId}:`, error.message);
@@ -1921,7 +2019,9 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   }
   let payload;
   try {
-    payload = panelPreviewPayload(ctx.db, panel);
+    payload = panelPreviewPayload(ctx.db, panel, {
+      variables: { member_count: interaction.guild?.memberCount ?? '' },
+    });
   } catch (error) {
     console.error(`Could not render custom panel ${panel.panel_id}:`, error);
     return finish({
@@ -1989,11 +2089,13 @@ module.exports = {
   handleCustomPanelSelect,
   customPanelMenu,
   executePanelAction,
+  executeRoleGateAction,
   openSupportTicket,
   openCustomPanels,
   panelLayoutPayload,
   panelPreviewPayload,
   parsePanelButtons,
+  parseRoleGateAction,
   parseReactionGateAction,
   parsePanelDropdown,
   parseReactionMessageTarget,

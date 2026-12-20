@@ -75,6 +75,8 @@ const panelDefinitions = {
   testing_pass_result: { label: 'Testing Pass Result', title: '🎉 {{test_name}} • PASSED', description: 'Congratulations, {{player}}! You passed.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)', color: '#36A765', buttonPosition: 'inside', buttonDividerEnabled: true },
   testing_fail_result: { label: 'Testing Fail Result', title: '📝 {{test_name}} • NOT PASSED', description: '{{player}}, you did not pass this attempt.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)\n\nReview the material and try again when you are ready.', color: '#E04B4B', buttonPosition: 'inside', buttonDividerEnabled: true },
   reaction_gate_denied: { label: 'Reaction Gate Not Reacted', title: '🔒 Reaction Required', description: '{{member}}, please react with {{required_reaction}} to [the required message]({{reaction_message_url}}) before viewing **{{destination_panel}}**. After reacting, press the panel button again.', color: '#E6B83F', buttonPosition: 'inside', buttonDividerEnabled: true },
+  role_gate_denied: { label: 'Role Gate Denied', title: '🔒 Role Required', description: '{{member}}, you need the **{{required_role}}** role to use this action.', color: '#E04B4B', buttonPosition: 'inside' },
+  social_update: { label: 'Social Update', title: '{{content_title}}', description: '{{author_name}} • {{content_type}}', color: '#4388D1', buttonPosition: 'inside', buttonDividerEnabled: true },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
 };
 const reactionGatePanelKeys = new Set([
@@ -120,6 +122,8 @@ const panelTemplateVariableGuide = {
   testing_pass_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — passed'],
   testing_fail_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — failed'],
   reaction_gate_denied: ['{{member}} — member mention', '{{required_reaction}} — exact required reaction', '{{reaction_message_url}} — clickable link to the required message', '{{destination_panel}} — destination custom panel name'],
+  role_gate_denied: ['{{required_role}} — required role name', '{{required_role_id}} — required role ID', '{{action_name}} — protected action'],
+  social_update: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{viewer_count}} — viewer/play count', '{{like_count}} — like count', '{{follower_count}} — follower/subscriber count', '{{platform}} — YouTube or TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
 };
 const commonPanelVariables = [
   '{{member}} — member mention',
@@ -158,6 +162,20 @@ function panelVariables(variables = {}) {
     member_id: '',
     member_name: '',
     member_count: '',
+    required_role: '',
+    required_role_id: '',
+    action_name: '',
+    content_title: '',
+    author_name: '',
+    author_avatar: '',
+    thumbnail_url: '',
+    viewer_count: '',
+    like_count: '',
+    follower_count: '',
+    platform: '',
+    content_url: '',
+    content_type: '',
+    published_at: '',
     server_name: '',
     server_id: config.SERVER_ID,
     current_time: `<t:${now}:F>`,
@@ -243,6 +261,7 @@ function appendPanelReactionGateButton(db, panelKey, components = []) {
   if (components.some((row) => row.components?.some((component) => component.data?.custom_id === customId))) {
     return components;
   }
+
   const availableRow = components.findLast((row) => row.components?.length < 5);
   if (availableRow) {
     availableRow.addComponents(button);
@@ -253,6 +272,34 @@ function appendPanelReactionGateButton(db, panelKey, components = []) {
   return components;
 }
 
+function getPanelRoleGateButton(db, panelKey) {
+  const gate = db.prepare(`
+    SELECT * FROM panel_role_gate_actions
+    WHERE guild_id = ? AND panel_key = ?
+  `).get(config.SERVER_ID, panelKey);
+  if (!gate) return null;
+  const button = new ButtonBuilder()
+    .setCustomId(`gv:role_gate:permanent:${panelKey}`)
+    .setLabel(gate.button_label)
+    .setStyle(ButtonStyle.Primary);
+  if (gate.button_emoji) button.setEmoji(gate.button_emoji);
+  return button;
+}
+
+function appendPanelRoleGateButton(db, panelKey, components = []) {
+  const button = getPanelRoleGateButton(db, panelKey);
+  if (!button) return components;
+  const customId = button.data.custom_id;
+  if (components.some((row) => row.components?.some((component) => component.data?.custom_id === customId))) {
+    return components;
+  }
+  const availableRow = components.findLast((row) => row.components?.length < 5);
+  if (availableRow) availableRow.addComponents(button);
+  else if (components.length < 5) components.push(new ActionRowBuilder().addComponents(button));
+  else throw new Error(`The ${panelKey} panel has no room for a role-gate button.`);
+  return components;
+}
+
 function applyPanelCustomization(db, panelKey, embed, components = [], variables = {}) {
   const row = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
   if (!row) {
@@ -260,7 +307,8 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
     return {
       embed: customizedEmbed,
       components: appendReviewButton(db, config.SERVER_ID, panelKey, 'permanent', panelKey,
-        appendPanelReactionGateButton(db, panelKey, components)),
+        appendPanelRoleGateButton(db, panelKey,
+          appendPanelReactionGateButton(db, panelKey, components))),
     };
   }
   variables = panelVariables({
@@ -312,7 +360,8 @@ function applyPanelCustomization(db, panelKey, embed, components = [], variables
   return {
     embed: customizedEmbed,
     components: appendReviewButton(db, config.SERVER_ID, panelKey, 'permanent', panelKey,
-      appendPanelReactionGateButton(db, panelKey, components)),
+      appendPanelRoleGateButton(db, panelKey,
+        appendPanelReactionGateButton(db, panelKey, components))),
   };
 }
 
@@ -455,6 +504,13 @@ function editorButtons(draft) {
       .setEmoji('🔒')
       .setStyle(ButtonStyle.Secondary));
   }
+  if (reactionGatePanelKeys.has(draft.panel_key)) {
+    extraButtons.push(new ButtonBuilder()
+      .setCustomId(`gv:panel_editor:role_gate:${draft.draft_id}`)
+      .setLabel('Role Gate')
+      .setEmoji('🛡️')
+      .setStyle(ButtonStyle.Secondary));
+  }
   if (reviewablePanelKeys.has(draft.panel_key)) {
     extraButtons.push(new ButtonBuilder()
       .setCustomId(`gv:panel_editor:review:${draft.draft_id}`)
@@ -519,6 +575,35 @@ function reactionGateModal(db, draft) {
           ? 'https://discord.com/channels/server/channel/message'
           : id === 'reaction' ? '✅ or <:rules:12345678901234567>' : '');
       if (value) input.setValue(String(value));
+      return new ActionRowBuilder().addComponents(input);
+    }));
+}
+
+function roleGateModal(db, draft) {
+  const existing = db.prepare(`
+    SELECT * FROM panel_role_gate_actions
+    WHERE guild_id = ? AND panel_key = ?
+  `).get(config.SERVER_ID, draft.panel_key);
+  const fields = [
+    ['role-id', 'Required role ID', 20, existing?.role_id ?? ''],
+    ['action', 'Protected action', 512, existing?.action_token ?? ''],
+    ['button-label', 'Role-gate button label', 80, existing?.button_label ?? 'Role-Only Action'],
+    ['button-emoji', 'Role-gate button emoji', 100, existing?.button_emoji ?? '🛡️'],
+  ];
+  return new ModalBuilder()
+    .setCustomId(`gv:panel_editor:modal:role_gate:${draft.draft_id}`)
+    .setTitle('Role-Gated Panel Action')
+    .addComponents(fields.map(([id, label, maxLength, value]) => {
+      const input = new TextInputBuilder()
+        .setCustomId(id)
+        .setLabel(label)
+        .setStyle(TextInputStyle.Short)
+        .setRequired(id !== 'button-emoji')
+        .setMaxLength(maxLength)
+        .setValue(String(value))
+        .setPlaceholder(id === 'action'
+          ? 'link:https://example.com, role:<role-id>, reward:500, or reply-panel:<panel-id>'
+          : id === 'role-id' ? 'Paste the required role ID' : '');
       return new ActionRowBuilder().addComponents(input);
     }));
 }
@@ -609,6 +694,21 @@ function editorPreview(draft) {
     status: 'OPEN',
     member: '@Example Driver',
     member_id: '123456789012345678',
+    member_count: '123',
+    required_role: 'Required Role',
+    required_role_id: '123456789012345678',
+    action_name: 'link:https://example.com',
+    content_title: 'Example livestream',
+    author_name: 'GV GR Creator',
+    author_avatar: 'https://cdn.discordapp.com/embed/avatars/0.png',
+    thumbnail_url: 'https://placehold.co/1200x675/1F1F1F/FFFFFF.png?text=Stream+Preview',
+    viewer_count: '1,234',
+    like_count: '456',
+    follower_count: '7,890',
+    platform: 'YouTube',
+    content_url: 'https://www.youtube.com/watch?v=preview',
+    content_type: 'LIVE',
+    published_at: 'Just now',
     officer: '@Example Officer',
     officer_id: '234567890123456789',
     fine: '$500 Dollars',
@@ -893,11 +993,25 @@ async function removeStoredPanelHeader(client, db, panelKey) {
   return true;
 }
 
-async function renderPanelPayload(db, key, client) {
+async function renderPanelPayload(db, key, client, variables = {}) {
   const settings = getPanelEditorConfig(db, key);
-  if (key === 'townjobs') return require('./townJobs').townJobsPanelPayload(db);
-  if (key === 'police_dashboard') return require('./tickets').policeDashboardPayload(db);
-  if (key === 'economy_leaderboard') return require('./economy').economyPublicLeaderboardPayload(db);
+  let guild = client.guilds?.cache?.get(config.SERVER_ID);
+  if (!guild && client.guilds?.fetch) {
+    try { guild = await client.guilds.fetch(config.SERVER_ID); } catch {}
+  }
+  const runtimeVariables = {
+    member_count: Number.isSafeInteger(guild?.memberCount)
+      ? guild.memberCount.toLocaleString('en-US')
+      : '',
+    server_name: guild?.name ?? '',
+    server_id: config.SERVER_ID,
+    ...variables,
+  };
+  if (key === 'townjobs') return require('./townJobs').townJobsPanelPayload(db, runtimeVariables);
+  if (key === 'police_dashboard') return require('./tickets').policeDashboardPayload(db, runtimeVariables);
+  if (key === 'economy_leaderboard') {
+    return require('./economy').economyPublicLeaderboardPayload(db, 0, runtimeVariables);
+  }
   let embed;
   let components;
   if (key === 'staff') {
@@ -908,14 +1022,14 @@ async function renderPanelPayload(db, key, client) {
   } else if (key === 'economy') {
     const economy = require('./economy');
     const settings = economy.getEconomySettings(db);
-    return economy.economyPanelPayload(settings, db);
+    return economy.economyPanelPayload(settings, db, runtimeVariables);
   } else if (key === 'economy_daily') {
     const economy = require('./economy');
     const settings = economy.getEconomySettings(db);
-    return economy.economyDailyPanelPayload(settings, db);
+    return economy.economyDailyPanelPayload(settings, db, runtimeVariables);
   } else if (key === 'vehicle') {
     const vehicles = require('./vehicles');
-    return vehicles.vehiclePanelPayload(db);
+    return vehicles.vehiclePanelPayload(db, runtimeVariables);
   } else if (key === 'atsv' || key === 'driver_license') {
     const applications = require('./applications');
     const payload = applications.applicationPanelPayload(key);
@@ -924,6 +1038,15 @@ async function renderPanelPayload(db, key, client) {
   } else if (key === 'forms') {
     embed = makeEmbed(config.EMBED_COLORS.info, '📝 GV GR • FORMS', 'Player reports, vehicle registration, and RP session forms. Customize this forms information panel through the editor.');
     components = [];
+  } else if (key === 'role_gate_denied') {
+    embed = makeEmbed(
+      config.EMBED_COLORS.warning,
+      panelDefinitions[key].title,
+      panelDefinitions[key].description,
+    );
+    components = [];
+  } else if (key === 'social_update') {
+    return require('./socialUpdates').socialUpdatePreviewPayload(db, runtimeVariables);
   } else if (key === 'giveaway') {
     return require('./giveaways').giveawayPayload(db, {
       giveaway_id: '00000000-0000-4000-8000-000000000000',
@@ -935,8 +1058,26 @@ async function renderPanelPayload(db, key, client) {
   } else {
     return null;
   }
-  const customized = applyPanelCustomization(db, key, embed, components);
+  const customized = applyPanelCustomization(db, key, embed, components, runtimeVariables);
   return applyPanelButtonPosition({ embeds: [customized.embed], components: customized.components }, settings.buttonPosition, settings);
+}
+
+async function handlePermanentRoleGateButton(interaction, ctx) {
+  const match = interaction.customId.match(/^gv:role_gate:permanent:([a-z0-9_-]+)$/);
+  if (!match) return null;
+  const gate = ctx.db.prepare(`
+    SELECT * FROM panel_role_gate_actions
+    WHERE guild_id = ? AND panel_key = ?
+  `).get(interaction.guildId, match[1]);
+  if (!gate) {
+    return interaction.reply({ content: 'This role-gated action is no longer configured.', ephemeral: true });
+  }
+  return require('./customPanels').executeRoleGateAction(
+    interaction,
+    ctx,
+    `role_gate:${gate.role_id};${gate.action_token}`,
+    `permanent:${match[1]}`,
+  );
 }
 
 async function refreshExistingPanel(client, db, panelKey, data) {
@@ -1114,6 +1255,16 @@ async function openPanelEditor(interaction, ctx) {
   });
 }
 
+async function openPanelEditorForPanel(interaction, ctx, panelKey) {
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  if (!panelDefinitions[panelKey]) {
+    return interaction.reply({ content: 'That Panel Editor panel is not available.', ephemeral: true });
+  }
+  const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
+  const draft = getDraft(ctx.db, draftId, interaction.user.id);
+  return interaction.reply({ ...editorPreview(draft), ephemeral: true });
+}
+
 async function handlePanelEditorCommand(interaction, ctx) {
   if (interaction.commandName !== 'panel-editor') return null;
   return openPanelEditor(interaction, ctx);
@@ -1151,7 +1302,7 @@ function sessionActionsModal(draft) {
 }
 
 async function handlePanelEditorButton(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|review):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|role_gate|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
@@ -1182,6 +1333,12 @@ async function handlePanelEditorButton(interaction, ctx) {
       return interaction.reply({ content: 'This panel does not support a reaction-gate button.', ephemeral: true });
     }
     return interaction.showModal(reactionGateModal(ctx.db, draft));
+  }
+  if (match[1] === 'role_gate') {
+    if (!reactionGatePanelKeys.has(draft.panel_key)) {
+      return interaction.reply({ content: 'This panel does not support role-gated actions.', ephemeral: true });
+    }
+    return interaction.showModal(roleGateModal(ctx.db, draft));
   }
   if (match[1] === 'color') return interaction.showModal(colorModal(draft));
   if (match[1] === 'image') return interaction.showModal(imageModal(draft));
@@ -1300,7 +1457,7 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_reward|session_link|session_actions|reaction_gate|review):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_reward|session_link|session_actions|reaction_gate|role_gate|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
@@ -1455,6 +1612,61 @@ async function handlePanelEditorModal(interaction, ctx) {
     catch (error) { console.error(`Could not refresh ${draft.panel_key} review rating settings:`, error); }
     return interaction.editReply({
       content: `${draft.panel_key} review rating settings saved.${refreshed.refreshed
+        ? ' The published panel was updated.'
+        : ' The change will appear the next time this panel is published.'}`,
+      embeds: [],
+      components: [],
+    });
+  }
+  if (match[1] === 'role_gate') {
+    if (!reactionGatePanelKeys.has(draft.panel_key)) {
+      return interaction.reply({ content: 'This panel does not support role-gated actions.', ephemeral: true });
+    }
+    const roleId = interaction.fields.getTextInputValue('role-id').trim();
+    const actionToken = interaction.fields.getTextInputValue('action').trim();
+    const buttonLabel = interaction.fields.getTextInputValue('button-label').trim();
+    const buttonEmoji = interaction.fields.getTextInputValue('button-emoji').trim();
+    const parsed = require('./customPanels').parseRoleGateAction(
+      ctx.db, interaction.guildId, `role_gate:${roleId};${actionToken}`,
+    );
+    if (!parsed || !buttonLabel || buttonLabel.length > 80 || buttonEmoji.length > 100) {
+      return interaction.reply({
+        content: 'Enter a valid required role ID, a supported protected action, and a button label up to 80 characters.',
+        ephemeral: true,
+      });
+    }
+    try {
+      const testButton = new ButtonBuilder()
+        .setCustomId('gv:panel_editor:role_gate_validate')
+        .setLabel(buttonLabel)
+        .setStyle(ButtonStyle.Primary);
+      if (buttonEmoji) testButton.setEmoji(buttonEmoji);
+      testButton.toJSON();
+    } catch {
+      return interaction.reply({ content: 'Enter a valid Unicode or custom Discord emoji.', ephemeral: true });
+    }
+    const now = new Date().toISOString();
+    ctx.db.prepare(`
+      INSERT INTO panel_role_gate_actions
+        (guild_id, panel_key, role_id, action_token, button_label, button_emoji, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(guild_id, panel_key) DO UPDATE SET
+        role_id = excluded.role_id,
+        action_token = excluded.action_token,
+        button_label = excluded.button_label,
+        button_emoji = excluded.button_emoji,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at
+    `).run(interaction.guildId, draft.panel_key, roleId, actionToken, buttonLabel, buttonEmoji,
+      interaction.user.id, now);
+    await interaction.editReply({
+      content: `${draft.panel_key} role-gated action saved. Updating the published panel…`,
+    });
+    let refreshed = { refreshed: false };
+    try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, draft.data); }
+    catch (error) { console.error(`Could not refresh ${draft.panel_key} role gate:`, error); }
+    return interaction.editReply({
+      content: `${draft.panel_key} role-gated action saved.${refreshed.refreshed
         ? ' The published panel was updated.'
         : ' The change will appear the next time this panel is published.'}`,
       embeds: [],
@@ -1632,6 +1844,7 @@ async function handlePanelEditorModal(interaction, ctx) {
 module.exports = {
   applyPanelCustomization,
   appendPanelReactionGateButton,
+  appendPanelRoleGateButton,
   applyPanelButtonPosition,
   getPanelEditorConfig,
   ensurePanelHeader,
@@ -1640,6 +1853,8 @@ module.exports = {
   openPanelEditor,
   handlePanelEditorButton,
   handlePanelEditorChannelSelect,
+  handlePermanentRoleGateButton,
+  openPanelEditorForPanel,
   handlePanelEditorCommand,
   handlePanelEditorModal,
   handlePanelEditorSelect,

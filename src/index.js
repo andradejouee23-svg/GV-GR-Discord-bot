@@ -42,6 +42,13 @@ const {
   openTestingPanelById,
 } = require('./commands/testingPanels');
 const { handleEmergencyCommand } = require('./commands/emergencyRecovery');
+const { handleMemberCountCommand } = require('./commands/memberCount');
+const {
+  handleSocialCommand,
+  handleSocialManagementButton,
+  handleSocialManagementModal,
+  processSocialUpdates,
+} = require('./commands/socialUpdates');
 const { handlePanelEditorButton, handlePanelEditorChannelSelect, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
 const { handlePanelReviewButton } = require('./commands/panelReviews');
 const {
@@ -164,6 +171,7 @@ if (requireSetup()) {
   let staffTaskTimer;
   let giveawayTaskTimer;
   let connectFourTimerTask;
+  let socialTaskTimer;
 
   async function closeBot() {
     if (isClosing) return;
@@ -173,6 +181,7 @@ if (requireSetup()) {
       if (staffTaskTimer) clearInterval(staffTaskTimer);
       if (giveawayTaskTimer) clearInterval(giveawayTaskTimer);
       if (connectFourTimerTask) clearInterval(connectFourTimerTask);
+      if (socialTaskTimer) clearInterval(socialTaskTimer);
       client.destroy();
       db.close();
     } catch (error) {
@@ -209,12 +218,19 @@ if (requireSetup()) {
     giveawayTaskTimer = setInterval(runGiveawayTasks, 5_000);
     giveawayTaskTimer.unref();
     await runStaffTasks();
+    await processSocialUpdates(client, db).catch((error) => {
+      console.error('Initial social update processing failed:', error);
+    });
     staffTaskTimer = setInterval(runStaffTasks, 15 * 60 * 1000);
     staffTaskTimer.unref();
     connectFourTimerTask = setInterval(() => {
       processConnectFourTimers(client, db).catch((error) => console.error('Connect Four timer processing failed:', error));
     }, 10_000);
     connectFourTimerTask.unref();
+    socialTaskTimer = setInterval(() => {
+      processSocialUpdates(client, db).catch((error) => console.error('Social update processing failed:', error));
+    }, 5 * 60 * 1000);
+    socialTaskTimer.unref();
     try {
       await rest.put(
         Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, config.SERVER_ID),
@@ -236,7 +252,7 @@ if (requireSetup()) {
       }
 
       if (interaction.isChatInputCommand()) {
-        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleGiveawayCommand, handleEmergencyCommand, handleSafetyCommand];
+        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleGiveawayCommand, handleEmergencyCommand, handleMemberCountCommand, handleSocialCommand, handleSafetyCommand];
         for (const handler of handlers) {
           const result = await handler(interaction, context);
           if (result !== null && result !== undefined) return;
@@ -249,6 +265,9 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
+        if (interaction.customId.startsWith('mgmt:social:')) {
+          return handleSocialManagementButton(interaction, context);
+        }
         if (interaction.customId.startsWith('gv:panel_review:vote:')) {
           return handlePanelReviewButton(interaction, context);
         }
@@ -387,6 +406,7 @@ if (requireSetup()) {
       }
       if (interaction.isModalSubmit()) {
         await acknowledgeModalSubmit(interaction);
+        if (interaction.customId.startsWith('mgmt:social:')) return handleSocialManagementModal(interaction, context);
         if (interaction.customId.startsWith('mgmt:testing:modal:')) return handleTestingPanelModal(interaction, context);
         if (interaction.customId.startsWith('gv:ticket:')) return handleTicketModal(interaction, context);
         if (interaction.customId.startsWith('gv:police:')) return handlePoliceModal(interaction, context);

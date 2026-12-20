@@ -7,8 +7,12 @@ const { handleEconomyButton } = require('../commands/economy');
 const { handlePoliceButton } = require('../commands/tickets');
 const { updateReport } = require('../commands/safety');
 const { handleStaffCenterButton, handleShiftReminder } = require('../commands/staffCenter');
+const { handlePermanentRoleGateButton } = require('../commands/panelEditor');
 
 async function handleButton(interaction, ctx) {
+  if (interaction.customId.startsWith('gv:role_gate:permanent:')) {
+    return handlePermanentRoleGateButton(interaction, ctx);
+  }
   const application = interaction.customId.match(/^gv:application:(atsv|driver_license)$/);
   if (application) {
     const form = ctx.db.prepare('SELECT form_id FROM universal_forms WHERE guild_id = ? AND workflow_type = ? AND enabled = 1 AND deleted_at IS NULL')
