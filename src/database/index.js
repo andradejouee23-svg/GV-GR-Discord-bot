@@ -829,9 +829,6 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       PRIMARY KEY (guild_id, channel_key, content_id)
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS social_update_history_content_key
-      ON social_update_history(guild_id, content_key) WHERE content_key IS NOT NULL;
-
     CREATE TABLE IF NOT EXISTS social_likes (
       guild_id TEXT NOT NULL,
       content_key TEXT NOT NULL,

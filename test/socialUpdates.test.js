@@ -31,6 +31,37 @@ function createStore(t) {
   return db;
 }
 
+test('social update history adds its content key before creating the index on legacy databases', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-social-migration-'));
+  const filename = path.join(directory, 'social.sqlite');
+  let db;
+  t.after(() => {
+    if (db?.open) db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  db = createDatabase(filename);
+  db.exec(`
+    DROP INDEX social_update_history_content_key;
+    ALTER TABLE social_update_history DROP COLUMN content_key;
+  `);
+  db.prepare(`
+    INSERT INTO social_update_history
+      (guild_id, channel_key, content_id, content_url, content_json, posted_at)
+    VALUES (?, ?, ?, ?, '{}', ?)
+  `).run(guildId, 'youtube', 'legacy-video', 'https://youtu.be/legacy-video',
+    '2026-12-20T00:00:00.000Z');
+  db.close();
+
+  db = createDatabase(filename);
+  const columns = new Set(db.pragma('table_info(social_update_history)').map((column) => column.name));
+  const indexes = db.pragma('index_list(social_update_history)').map((index) => index.name);
+  assert.ok(columns.has('content_key'));
+  assert.ok(indexes.includes('social_update_history_content_key'));
+  assert.equal(db.prepare('SELECT content_id FROM social_update_history WHERE guild_id = ?')
+    .get(guildId).content_id, 'legacy-video');
+});
+
 test('social update payload renders author, title, thumbnail, counts, and link', (t) => {
   const db = createStore(t);
   const payload = socialUpdatePayload(db, {
