@@ -1549,6 +1549,19 @@ async function handlePanelEditorModal(interaction, ctx) {
         return { label: label.trim().slice(0, 80), emoji: emoji.trim().slice(0, 100) };
       }) : [];
       if (buttonLabels.some((item) => !item.label)) return interaction.reply({ content: 'Each button override line must include a label before the optional |emoji.', ephemeral: true });
+      for (const item of buttonLabels) {
+        if (!item.emoji) continue;
+        try {
+          new ButtonBuilder()
+            .setCustomId('gv:panel_editor:emoji_validate')
+            .setLabel(item.label)
+            .setStyle(ButtonStyle.Primary)
+            .setEmoji(item.emoji)
+            .toJSON();
+        } catch {
+          return interaction.reply({ content: 'Each button emoji must be a valid Unicode or custom Discord emoji.', ephemeral: true });
+        }
+      }
       Object.assign(data, {
         title,
         description,

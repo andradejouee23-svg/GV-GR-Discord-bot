@@ -207,7 +207,7 @@ function sessionTemplateVariables(...templates) {
 }
 
 function sessionFooterText(baseFooter, checkinCount, lastCheckinAt, sentAt = null, placedVariables = new Set()) {
-  const base = String(baseFooter ?? '').split('\n\nCheck-ins:')[0] || 'GV GR • RP Session';
+  const base = String(baseFooter ?? '').split('\n\nCheck-ins:')[0].trim();
   const variables = sessionVariableValues(checkinCount, lastCheckinAt, sentAt);
   const footer = renderSessionTemplate(base, variables);
   const lines = [];
@@ -391,7 +391,6 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
   const placedVariables = sessionTemplateVariables(...templates);
   const title = renderSessionTemplate(panelConfig.titleTemplate, variables);
   const description = renderSessionTemplate(panelConfig.descriptionTemplate, variables);
-  const footer = sessionFooterText(panelConfig.footerTemplate, checkinCount, lastCheckinAt, sentAt, placedVariables);
   const hasReviewAction = panelConfig.extraButtons?.some((button) => (
     button.action_type === 'feature' && button.action_value === 'review'
   ));
@@ -401,10 +400,16 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
   const review = hasReviewAction || reviewEnabled
     ? require('./panelReviews').reviewLine(db, config.SERVER_ID, 'session_quick_start', 'session', sessionId)
     : '';
-  const descriptionWithReview = [description, review].filter(Boolean).join('\n\n');
+  const footer = sessionFooterText(
+    [panelConfig.footerTemplate, review].filter(Boolean).join('\n'),
+    checkinCount,
+    lastCheckinAt,
+    sentAt,
+    placedVariables,
+  );
   const embed = (title
-    ? makeEmbed(panelConfig.color, title, descriptionWithReview || ' ')
-    : new EmbedBuilder().setColor(panelConfig.color).setDescription(descriptionWithReview || ' '))
+    ? makeEmbed(panelConfig.color, title, description || ' ')
+    : new EmbedBuilder().setColor(panelConfig.color).setDescription(description || ' '))
     .setTimestamp(new Date(sentAt));
   if (footer) embed.setFooter({ text: footer });
   if (panelConfig.imageUrl) embed.setImage(panelConfig.imageUrl);

@@ -58,6 +58,29 @@ test('ticket payments update the wallet, ticket, history, and economy ledger ato
     fineAmount: 125,
     now: '2026-11-02T18:00:00.000Z',
   });
+
+  test('paid citation panels keep the Contact Officer button enabled', (t) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-paid-ticket-'));
+    const db = createDatabase(path.join(directory, 'tickets.sqlite'));
+    t.after(() => {
+      db.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const ticket = issueTicket(db, {
+      guildId: config.SERVER_ID,
+      userId: '1556064708795306160',
+      issuerId: officerId,
+      reason: 'Paid citation',
+      fineAmount: 100,
+      now: '2026-11-01T10:00:00.000Z',
+    });
+    db.prepare("UPDATE tickets SET status = 'paid', paid_at = ?, paid_by = ? WHERE ticket_id = ?")
+      .run('2026-11-01T10:01:00.000Z', ticket.user_id, ticket.ticket_id);
+    const payload = ticketPublicPayload(db, db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticket.ticket_id));
+    const serialized = JSON.stringify(payload.components[0].toJSON());
+    assert.match(serialized, /gv:ticket:contact:/);
+    assert.doesNotMatch(serialized, /"disabled":true/);
+  });
   const payment = payTicket(db, ticket.ticket_id, playerId, '2026-11-02T18:05:00.000Z');
   assert.equal(payment.paid, true);
   assert.equal(payment.walletAfter, 175);

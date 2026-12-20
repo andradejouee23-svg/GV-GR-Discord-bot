@@ -15,7 +15,6 @@ const {
   parsePanelButtons,
   parseReactionGateAction,
   parsePanelDropdown,
-  restorePanelVersion,
 } = require('../src/commands/customPanels');
 const { addOrUpdateQuestion, createUniversalForm, setFormEnabled } = require('../src/commands/universalForms');
 const { setConfigValue } = require('../src/utils/discord');
@@ -158,29 +157,14 @@ test('management can create and edit a custom panel and save validated buttons',
     { button_id: originalButtons[0].button_id, label: 'Wallet' },
   ]);
 
-  const versions = await handleCustomPanelButton(managerInteraction(`gv:custom_panel:versions:${panel.panel_id}`, db, client), { db });
-  assert.equal(versions.components[0].components[0].data.custom_id, `gv:custom_panel:version_select:${panel.panel_id}`);
-  const originalVersion = db.prepare('SELECT version_id, snapshot_json FROM custom_panel_versions WHERE panel_id = ?')
-    .all(panel.panel_id)
-    .find((version) => {
-      const snapshot = JSON.parse(version.snapshot_json);
-      return snapshot.panel.title === 'Player tools'
-        && snapshot.buttons.map((button) => button.label).join(',') === 'Wallet,Shop';
-    });
-  assert.ok(originalVersion);
-  const preview = await handleCustomPanelSelect({
-    ...managerInteraction(`gv:custom_panel:version_select:${panel.panel_id}`, db, client),
-    values: [originalVersion.version_id],
+  const panelControlPreview = await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:select`, db, client),
+    values: [panel.panel_id],
   }, { db });
-  assert.equal(preview.components[0].components[0].data.custom_id,
-    `gv:custom_panel:restore:${panel.panel_id}:${originalVersion.version_id}`);
-  await handleCustomPanelButton(managerInteraction(
-    `gv:custom_panel:restore:${panel.panel_id}:${originalVersion.version_id}`, db, client,
-  ), { db });
-  const restoredPanel = db.prepare('SELECT title FROM custom_panels WHERE panel_id = ?').get(panel.panel_id);
-  const restoredButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panel.panel_id);
-  assert.equal(restoredPanel.title, 'Player tools');
-  assert.deepEqual(restoredButtons, originalButtons);
+  assert.ok(!panelControlPreview.components.flatMap((row) => row.components)
+    .some((button) => button.data.custom_id.includes(':versions:')));
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM custom_panel_versions WHERE panel_id = ?')
+    .get(panel.panel_id).count, 0);
 
   await handleCustomPanelModal({
     ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
@@ -1098,14 +1082,8 @@ test('custom panel image mode supports standard display and editable alt text', 
   assert.equal(standardPanel.image_alt_text, 'Greenville community logo');
   assert.match(JSON.stringify(panelPreviewPayload(db, standardPanel).components[0].toJSON()), /https:\/\/example\.com\/panel\.png/);
 
-  const altTextVersion = db.prepare('SELECT * FROM custom_panel_versions WHERE panel_id = ?')
-    .all(panelId)
-    .find((version) => JSON.parse(version.snapshot_json).panel.image_mode === 'alt_text');
-  assert.ok(altTextVersion);
-  assert.deepEqual(restorePanelVersion(db, standardPanel, altTextVersion, managerId), { ok: true });
-  const restoredPanel = db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId);
-  assert.equal(restoredPanel.image_alt_text, 'Greenville community logo');
-  assert.equal(panelPreviewPayload(db, restoredPanel).flags, MessageFlags.IsComponentsV2);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM custom_panel_versions WHERE panel_id = ?')
+    .get(panelId).count, 0);
 });
 
 test('custom panel preview renders without an optional footer and publishes one reusable message', async (t) => {

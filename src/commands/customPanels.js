@@ -193,20 +193,6 @@ function customPanelButtonLimit(panel, hasDropdown = false, includeActionDetails
   return Math.min(25, Math.max(0, (10 - fixedComponents) * 5));
 }
 
-function snapshotCustomPanel(db, panelId, actorId, reason) {
-  const panel = db.prepare(`
-    SELECT name, title, description, color_hex, footer_text, image_url, image_mode, image_alt_text,
-      button_position, divider_enabled, image_divider_enabled, button_divider_enabled
-    FROM custom_panels WHERE panel_id = ?
-  `).get(panelId);
-  if (!panel) throw new Error('This custom panel is not available.');
-  db.prepare(`
-    INSERT INTO custom_panel_versions (version_id, panel_id, reason, snapshot_json, created_by, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(makeId(), panelId, reason, JSON.stringify({ panel, buttons: panelButtons(db, panelId), dropdown: panelDropdown(db, panelId) }),
-    actorId, new Date().toISOString());
-}
-
 function panelEmbed(panel, variables) {
   const color = /^#?[0-9a-f]{6}$/i.test(panel.color_hex ?? '')
     ? Number.parseInt(panel.color_hex.replace(/^#/, ''), 16)
@@ -378,7 +364,6 @@ function panelControls(db, panel) {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:custom_panel:publish:${panelId}`).setLabel('Publish / Update').setEmoji('📣').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`gv:custom_panel:dropdown:${panelId}`).setLabel('Edit Dropdown').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId(`gv:custom_panel:versions:${panelId}`).setLabel('Versions / Rollback').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:archive:${panelId}`).setLabel('Archive').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId(`gv:custom_panel:guide:${panelId}`).setLabel('Action Guide').setStyle(ButtonStyle.Primary),
     ),
@@ -442,7 +427,6 @@ function customPanelDetailsPayload(db, panel, notice = '') {
     `**Divider after image:** ${panel.image_divider_enabled ? 'On' : 'Off'}`,
     `**Divider before buttons:** ${(panel.button_divider_enabled ?? panel.divider_enabled) ? 'On' : 'Off'}`,
     `**Image display:** ${panel.image_mode === 'alt_text' ? 'Alt text' : 'Standard'}${panel.image_alt_text ? ' (description saved)' : ''}`,
-    `**Saved versions:** ${db.prepare('SELECT COUNT(*) AS count FROM custom_panel_versions WHERE panel_id = ?').get(panel.panel_id).count}`,
     '',
     panel.description || 'No description set.',
   ].filter(Boolean).join('\n');
@@ -781,7 +765,6 @@ function parsePanelDropdown(db, guildId, placeholder, text) {
 }
 
 function savePanelDropdown(db, panelId, dropdown, actorId) {
-  snapshotCustomPanel(db, panelId, actorId, 'Dropdown configuration changed');
   if (!dropdown.options.length) {
     db.prepare('DELETE FROM custom_panel_dropdowns WHERE panel_id = ?').run(panelId);
     return;
@@ -801,7 +784,6 @@ function savePanelDropdown(db, panelId, dropdown, actorId) {
 
 function savePanelButtons(db, panelId, buttons, actorId) {
   const save = db.transaction(() => {
-    snapshotCustomPanel(db, panelId, actorId, 'Button configuration changed');
     const previous = db.prepare('SELECT * FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panelId);
     const identity = (button) => JSON.stringify([
       button.label, button.emoji, button.style, button.action_type ?? button.type, button.action_value ?? button.value,
@@ -850,168 +832,6 @@ function savePanelButtons(db, panelId, buttons, actorId) {
       .run(new Date().toISOString(), panelId);
   });
   save();
-}
-
-function panelVersionsPayload(db, panel) {
-  const versions = db.prepare(`
-    SELECT version_id, reason, created_at FROM custom_panel_versions
-    WHERE panel_id = ? ORDER BY created_at DESC, version_id DESC LIMIT 25
-  `).all(panel.panel_id);
-  const components = [];
-  if (versions.length) {
-    components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-      .setCustomId(`gv:custom_panel:version_select:${panel.panel_id}`)
-      .setPlaceholder('Choose a saved version to review')
-      .addOptions(versions.map((version) => ({
-        label: `${new Date(version.created_at).toLocaleString()} • ${version.reason}`.slice(0, 100),
-        value: version.version_id,
-      })))));
-  }
-  components.push(new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`gv:custom_panel:edit:${panel.panel_id}`).setLabel('Back to Panel').setStyle(ButtonStyle.Secondary),
-  ));
-  return {
-    embeds: [makeEmbed(config.EMBED_COLORS.management, `🕘 ${panel.name} • Saved Versions`,
-      versions.length
-        ? 'Select a saved configuration to preview it. Restoring changes the draft only; publish it separately to update the live panel.'
-        : 'No prior configuration snapshots exist yet. A version is saved automatically before each edit.')],
-    components,
-  };
-}
-
-function panelVersionPreviewPayload(db, panel, version) {
-  let snapshot;
-  try {
-    snapshot = JSON.parse(version.snapshot_json);
-  } catch {
-    return { content: 'This saved version is damaged and cannot be restored.', embeds: [], components: [] };
-  }
-  const title = typeof snapshot?.panel?.title === 'string' ? snapshot.panel.title : 'Untitled panel';
-  const description = typeof snapshot?.panel?.description === 'string' ? snapshot.panel.description : '';
-  return {
-    embeds: [makeEmbed(config.EMBED_COLORS.warning, 'Rollback Preview',
-      `Restore **${title}** from <t:${Math.floor(Date.parse(version.created_at) / 1000)}:f>?\n\n${description.slice(0, 900) || 'No description'}\n\n${version.reason}\n\nThis restores the editable draft, including button order and actions. It will not change the live message until you publish.`)],
-    components: [new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`gv:custom_panel:restore:${panel.panel_id}:${version.version_id}`).setLabel('Restore Draft').setStyle(ButtonStyle.Danger),
-      new ButtonBuilder().setCustomId(`gv:custom_panel:versions:${panel.panel_id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
-    )],
-    allowedMentions: { parse: [] },
-  };
-}
-
-function validStoredAction(db, guildId, actionType, actionValue) {
-  if (typeof actionValue !== 'string') return false;
-  if (actionType === 'feature') return featureActions.has(actionValue);
-  if (actionType === 'form') {
-    return /^[a-f0-9]{32}$/.test(actionValue)
-      && Boolean(db.prepare('SELECT form_id FROM universal_forms WHERE form_id = ? AND guild_id = ?').get(actionValue, guildId));
-  }
-  if (actionType !== 'panel') return false;
-  if (actionValue.startsWith('reaction_checkin_reward:')) {
-    return Boolean(parseReactionCheckinRewardAction(guildId, actionValue));
-  }
-  if (actionValue.startsWith('reaction_gate:')) return Boolean(parseReactionGateAction(db, guildId, actionValue));
-  if (navigablePanels.has(actionValue)) return true;
-  if (actionValue.startsWith('url:')) return validImageUrl(actionValue.slice(4));
-  if (actionValue.startsWith('role:') || actionValue.startsWith('channel:')) {
-    return /^\d{17,20}$/.test(actionValue.slice(actionValue.indexOf(':') + 1));
-  }
-  if (/^reply-panel:[a-f0-9]{32}$/.test(actionValue)) {
-    const panelId = actionValue.slice(12);
-    return Boolean(db.prepare('SELECT panel_id FROM custom_panels WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL')
-      .get(panelId, guildId));
-  }
-  if (/^reward:\d+$/.test(actionValue)) {
-    const amount = Number(actionValue.slice(7));
-    return Number.isSafeInteger(amount) && amount >= 1 && amount <= 1_000_000_000;
-  }
-  if (actionValue === 'checkin' || actionValue === 'support_ticket') return true;
-  return (actionValue.startsWith('dm:') && actionValue.slice(3).trim().length > 0 && actionValue.length <= 2003)
-    || (actionValue.startsWith('reply:') && actionValue.slice(6).trim().length > 0 && actionValue.length <= 2006);
-}
-
-function restorePanelVersion(db, panel, version, actorId) {
-  let snapshot;
-  try {
-    snapshot = JSON.parse(version.snapshot_json);
-  } catch {
-    return { error: 'This saved version is damaged and cannot be restored.' };
-  }
-  const savedPanel = snapshot?.panel;
-  const buttons = snapshot?.buttons;
-  if (!savedPanel || !Array.isArray(buttons) || buttons.length > 25
-    || !['name', 'title', 'description', 'color_hex', 'footer_text'].every((key) => typeof savedPanel[key] === 'string')
-    || !(savedPanel.image_url === null || typeof savedPanel.image_url === 'string')
-    || (savedPanel.image_mode !== undefined && !['standard', 'alt_text'].includes(savedPanel.image_mode))
-    || (savedPanel.image_alt_text !== undefined
-      && (typeof savedPanel.image_alt_text !== 'string' || savedPanel.image_alt_text.length > 1000))
-    || (savedPanel.image_mode === 'alt_text' && savedPanel.image_url
-      && !savedPanel.image_alt_text?.trim())
-    || (savedPanel.button_position !== undefined && !['inside', 'outside'].includes(savedPanel.button_position))
-    || (savedPanel.divider_enabled !== undefined && ![0, 1, false, true].includes(savedPanel.divider_enabled))
-    || (savedPanel.image_divider_enabled !== undefined && ![0, 1, false, true].includes(savedPanel.image_divider_enabled))
-    || (savedPanel.button_divider_enabled !== undefined && ![0, 1, false, true].includes(savedPanel.button_divider_enabled))) {
-    return { error: 'This saved version has an invalid structure and cannot be restored.' };
-  }
-  for (const [position, button] of buttons.entries()) {
-    if (!button || !/^[a-f0-9]{32}$/.test(button.button_id) || typeof button.label !== 'string'
-      || typeof button.emoji !== 'string' || !Object.hasOwn(buttonStyles, button.style)
-      || !validStoredAction(db, panel.guild_id, button.action_type, button.action_value)) {
-      return { error: `Saved version button ${position + 1} is invalid and cannot be restored.` };
-    }
-    try {
-      const builder = new ButtonBuilder().setCustomId(`gv:custom_panel:button:${button.button_id}`)
-        .setLabel(button.label).setStyle(buttonStyles[button.style]);
-      if (button.emoji) builder.setEmoji(button.emoji);
-      builder.toJSON();
-    } catch {
-      return { error: `Saved version button ${position + 1} has invalid Discord button data.` };
-    }
-  }
-  const dropdown = snapshot.dropdown ?? null;
-  if (buttons.length > customPanelButtonLimit(savedPanel, Boolean(dropdown), true)
-    || (dropdown && (typeof dropdown.placeholder !== 'string' || dropdown.placeholder.length > 150
-    || !Array.isArray(dropdown.options) || dropdown.options.length > 25 || buttons.length > dropdownButtonLimit(savedPanel)
-    || dropdown.options.some((option) => !option || !/^[a-f0-9]{32}$/.test(option.option_id)
-      || typeof option.label !== 'string' || !option.label || option.label.length > 100
-      || typeof option.description !== 'string' || option.description.length > 100
-      || typeof option.emoji !== 'string' || option.emoji.length > 100
-      || !validStoredAction(db, panel.guild_id, option.action_type, option.action_value))))) {
-    return { error: 'This saved version has an invalid dropdown and cannot be restored.' };
-  }
-  const restore = db.transaction(() => {
-    snapshotCustomPanel(db, panel.panel_id, actorId, 'Before version restore');
-    db.prepare(`
-      UPDATE custom_panels SET name = ?, title = ?, description = ?, color_hex = ?, footer_text = ?,
-        image_url = ?, image_mode = ?, image_alt_text = ?, button_position = ?, divider_enabled = ?,
-        image_divider_enabled = ?, button_divider_enabled = ?,
-        updated_at = ? WHERE panel_id = ? AND guild_id = ?
-    `).run(savedPanel.name, savedPanel.title, savedPanel.description, savedPanel.color_hex,
-      savedPanel.footer_text, savedPanel.image_url, savedPanel.image_mode ?? 'standard', savedPanel.image_alt_text ?? '',
-      savedPanel.button_position ?? 'outside',
-      Number(Boolean(savedPanel.button_divider_enabled ?? savedPanel.divider_enabled)),
-      Number(Boolean(savedPanel.image_divider_enabled)),
-      Number(Boolean(savedPanel.button_divider_enabled ?? savedPanel.divider_enabled)),
-      new Date().toISOString(), panel.panel_id, panel.guild_id);
-    db.prepare('DELETE FROM custom_panel_buttons WHERE panel_id = ?').run(panel.panel_id);
-    const insert = db.prepare(`
-      INSERT INTO custom_panel_buttons
-        (button_id, panel_id, position, label, emoji, style, action_type, action_value)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    buttons.forEach((button, position) => insert.run(button.button_id, panel.panel_id, position,
-      button.label, button.emoji, button.style, button.action_type, button.action_value));
-    if (dropdown) {
-      db.prepare(`
-        INSERT INTO custom_panel_dropdowns (panel_id, placeholder, options_json) VALUES (?, ?, ?)
-        ON CONFLICT(panel_id) DO UPDATE SET placeholder = excluded.placeholder, options_json = excluded.options_json
-      `).run(panel.panel_id, dropdown.placeholder, JSON.stringify(dropdown.options));
-    } else {
-      db.prepare('DELETE FROM custom_panel_dropdowns WHERE panel_id = ?').run(panel.panel_id);
-    }
-  });
-  restore();
-  return { ok: true };
 }
 
 function customPanelMenu(db, guildId) {
@@ -1734,6 +1554,16 @@ async function handleCustomPanelButton(interaction, ctx) {
     if (!button || button.archived_at) return interaction.reply({ content: 'This panel action is no longer available.', ephemeral: true });
     return executePanelAction(interaction, ctx, button.action_type, button.action_value, button.button_id, button.panel_id);
   }
+  const isPreview = interaction.customId.match(/^gv:custom_panel:preview:([a-f0-9]{32})$/);
+  const isLayout = interaction.customId.match(/^gv:custom_panel:layout:([a-f0-9]{32})$/);
+  if (isPreview || isLayout) {
+    if (typeof interaction.deferReply === 'function') {
+      await interaction.deferReply({ ephemeral: true });
+    } else if (typeof interaction.deferUpdate === 'function') {
+      await interaction.deferUpdate();
+    }
+    interaction.deferred = true;
+  }
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (interaction.customId === 'gv:custom_panel:create') return interaction.showModal(createPanelModal());
   const archiveConfirm = interaction.customId.match(/^gv:custom_panel:archive_confirm:([a-f0-9]{32})$/);
@@ -1772,19 +1602,7 @@ async function handleCustomPanelButton(interaction, ctx) {
       ? interaction.update(customPanelDetailsPayload(ctx.db, panel, 'Archive cancelled.'))
       : interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
   }
-  const restore = interaction.customId.match(/^gv:custom_panel:restore:([a-f0-9]{32}):([a-f0-9]{32})$/);
-  if (restore) {
-    const panel = panelById(ctx.db, restore[1], interaction.guildId);
-    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
-    const version = ctx.db.prepare('SELECT * FROM custom_panel_versions WHERE version_id = ? AND panel_id = ?')
-      .get(restore[2], panel.panel_id);
-    if (!version) return interaction.reply({ content: 'That saved panel version no longer exists.', ephemeral: true });
-    const result = restorePanelVersion(ctx.db, panel, version, interaction.user.id);
-    if (result.error) return interaction.reply({ content: result.error, ephemeral: true });
-    return interaction.update(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId),
-      'Saved version restored to the draft. Publish / Update to apply it to the live panel.'));
-  }
-  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|versions|guide):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|guide):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This custom panel control is not recognized.', ephemeral: true });
   const [, action, panelId] = match;
   const panel = panelById(ctx.db, panelId, interaction.guildId);
@@ -1796,8 +1614,12 @@ async function handleCustomPanelButton(interaction, ctx) {
   if (action === 'image') return interaction.showModal(panelImageModal(panel));
   if (action === 'layout') return interaction.update(panelLayoutPayload(panel));
   if (action === 'layout_back') return interaction.update(customPanelDetailsPayload(ctx.db, panel));
-  if (action === 'preview') return interaction.reply({ ...panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true }), ephemeral: true });
-  if (action === 'versions') return interaction.update(panelVersionsPayload(ctx.db, panel));
+  if (action === 'preview') {
+    const payload = panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true });
+    return interaction.deferred
+      ? interaction.editReply(payload)
+      : interaction.reply({ ...payload, ephemeral: true });
+  }
   if (action === 'publish') {
     return interaction.reply({
       content: 'Choose the text channel where the panel should be posted or updated.',
@@ -1896,7 +1718,6 @@ async function handleCustomPanelSelect(interaction, ctx) {
       });
     }
     const save = ctx.db.transaction(() => {
-      snapshotCustomPanel(ctx.db, panel.panel_id, interaction.user.id, 'Panel layout changed');
       if (layoutType === 'position') {
         ctx.db.prepare('UPDATE custom_panels SET button_position = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
           .run(value, new Date().toISOString(), panel.panel_id, interaction.guildId);
@@ -1923,14 +1744,7 @@ async function handleCustomPanelSelect(interaction, ctx) {
       ? interaction.update({ ...panelPreviewPayload(ctx.db, panel, { disabled: true, includeActionDetails: true }), components: panelControls(ctx.db, panel) })
       : interaction.reply({ content: 'This custom panel is no longer available.', ephemeral: true });
   }
-  const match = interaction.customId.match(/^gv:custom_panel:version_select:([a-f0-9]{32})$/);
-  if (!match) return null;
-  const panel = panelById(ctx.db, match[1], interaction.guildId);
-  if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
-  const version = ctx.db.prepare('SELECT * FROM custom_panel_versions WHERE version_id = ? AND panel_id = ?')
-    .get(interaction.values[0], panel.panel_id);
-  if (!version) return interaction.reply({ content: 'That saved panel version no longer exists.', ephemeral: true });
-  return interaction.update(panelVersionPreviewPayload(ctx.db, panel, version));
+  return null;
 }
 
 async function handleCustomPanelModal(interaction, ctx) {
@@ -1970,7 +1784,6 @@ async function handleCustomPanelModal(interaction, ctx) {
       return interaction.reply({ content: 'Provide a panel name, an optional title, description, a six-digit HEX color, and a footer of at most 2,048 characters.', ephemeral: true });
     }
     const save = ctx.db.transaction(() => {
-      snapshotCustomPanel(ctx.db, panel.panel_id, interaction.user.id, 'Panel details changed');
       ctx.db.prepare(`
         UPDATE custom_panels SET name = ?, title = ?, description = ?, color_hex = ?, footer_text = ?, updated_at = ?
         WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL
@@ -1997,7 +1810,6 @@ async function handleCustomPanelModal(interaction, ctx) {
       return interaction.reply({ content: `This image layout supports at most ${buttonLimit} buttons. Remove buttons or choose outside placement.`, ephemeral: true });
     }
     const save = ctx.db.transaction(() => {
-      snapshotCustomPanel(ctx.db, panel.panel_id, interaction.user.id, 'Panel image changed');
       ctx.db.prepare('UPDATE custom_panels SET image_url = ?, image_alt_text = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
         .run(imageUrl || null, altText, new Date().toISOString(), panel.panel_id, interaction.guildId);
     });
@@ -2068,8 +1880,10 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   const match = interaction.customId.match(/^gv:custom_panel:channel:([a-f0-9]{32})$/);
   if (!match) return null;
   await interaction.deferUpdate();
+  interaction.deferred = true;
   const finish = (payload) => interaction.editReply(payload);
   if (!await ensureManagement(interaction, ctx.db)) return;
+  await finish({ content: 'Publishing custom panel…', embeds: [], components: [] });
   const panel = panelById(ctx.db, match[1], interaction.guildId);
   if (!panel) return finish({ content: 'This custom panel is not available.', embeds: [], components: [] });
   const channelId = interaction.values[0];
@@ -2168,9 +1982,7 @@ module.exports = {
   parsePanelButtons,
   parseReactionGateAction,
   parsePanelDropdown,
-  panelVersionsPayload,
   parseReactionMessageTarget,
-  restorePanelVersion,
   verifyRequiredReaction,
   reactionClaimPromptPayload,
   supportTicketPayload,

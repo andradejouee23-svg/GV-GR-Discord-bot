@@ -28,7 +28,7 @@ const formCatalog = {
     label: 'Vehicle Registration',
     questions: {
       roblox: { label: 'Roblox username', placeholder: 'Enter your exact Roblox username.' },
-      vehicle: { label: 'Vehicle make and model', placeholder: 'Example: 2023 Chevrolet Tahoe.' },
+      vehicle: { label: 'Vehicle make and model', placeholder: 'Example: Chevrolet Tahoe.' },
       plate: { label: 'License plate', placeholder: 'Example: GV 1234.' },
       state: { label: 'Registration state / province', placeholder: 'Example: Wisconsin.' },
       color: { label: 'Vehicle color', placeholder: 'Example: Midnight blue.' },

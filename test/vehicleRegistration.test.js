@@ -153,12 +153,16 @@ test('panel posts and refreshes; applicants submit a validated application with 
     showModal: async (modal) => { firstModal = modal; return modal; },
   }, { db });
   assert.equal(firstModal.toJSON().custom_id, 'gv:vehicle:apply:basic');
+  const basicModalJson = firstModal.toJSON();
+  assert.deepEqual(basicModalJson.components.map((row) => row.components[0].custom_id),
+    ['roblox', 'vehicle', 'year', 'plate', 'state']);
+  assert.doesNotMatch(basicModalJson.components[1].components[0].placeholder, /2022/);
   const basicFields = {
     roblox: 'GreenvilleDriver',
     vehicle: '2022 Falcon Cruiser',
+    year: '2022',
     plate: 'GV 1234',
     state: 'Wisconsin',
-    color: 'Blue',
   };
   const submitBasic = async (id = applicantId) => {
     let reply;
@@ -171,7 +175,7 @@ test('panel posts and refreshes; applicants submit a validated application with 
     return reply;
   };
   const continuation = await submitBasic();
-  assert.match(continuation.content, /Add the year/);
+  assert.match(continuation.content, /Add the color/);
   const continueId = continuation.components[0].components[0].data.custom_id;
   let detailModal;
   await handleVehicleButton({
@@ -181,6 +185,7 @@ test('panel posts and refreshes; applicants submit a validated application with 
     reply: async (payload) => payload,
   }, { db });
   const modalJson = detailModal.toJSON();
+  assert.equal(modalJson.components[0].components[0].custom_id, 'color');
   assert.equal(modalJson.components[1].type, 18);
   assert.equal(modalJson.components[1].component.type, 19);
 
@@ -197,7 +202,7 @@ test('panel posts and refreshes; applicants submit a validated application with 
       guild,
       client,
       fields: {
-        getTextInputValue: () => '2022',
+        getTextInputValue: (key) => key === 'color' ? 'Blue' : '',
         getUploadedFiles: () => file ? { first: () => file } : null,
       },
       reply: async (payload) => { reply = payload; return payload; },
@@ -583,6 +588,9 @@ test('only management can publish an approved vehicle with a photo to Media, onc
   assert.equal(published.media_message_id, 'media-post-1');
   assert.ok(published.media_published_at);
   assert.equal(env.db.prepare("SELECT action FROM vehicle_registration_history WHERE application_id = ? ORDER BY id DESC LIMIT 1").get(vehicleId).action, 'media_published');
+  assert.match(postedView.embeds[0].data.title, /Vehicle Registration Approved/);
+  assert.ok(!postedView.components.flatMap((row) => row.components)
+    .some((button) => button.data.custom_id.startsWith('mgmt:vehicle:back:')));
   assert.ok(postedView.components.flatMap((row) => row.components).some((button) => button.data.disabled && /Published in Media/.test(button.data.label)));
 
   let duplicateReply;

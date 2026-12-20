@@ -65,7 +65,7 @@ function isHttpsUrl(value) {
   }
 }
 
-function validateVehicleDetails(data, { requireYear = true } = {}) {
+function validateVehicleDetails(data, { requireYear = true, requireColor = true } = {}) {
   const errors = [];
   if (!/^(?!_)(?!.*__)[A-Za-z0-9_]{3,20}(?<!_)$/.test(data.robloxUsername ?? '')) {
     errors.push('Enter a Roblox username with 3–20 letters, numbers, or single underscores.');
@@ -79,7 +79,7 @@ function validateVehicleDetails(data, { requireYear = true } = {}) {
   if (!/^[A-Za-z0-9][A-Za-z0-9 .'-]{1,31}$/.test(data.registrationState?.trim() ?? '')) {
     errors.push('Enter a registration state or province between 2 and 32 characters.');
   }
-  if (!data.color?.trim() || data.color.trim().length > 40) {
+  if (requireColor && (!data.color?.trim() || data.color.trim().length > 40)) {
     errors.push('Vehicle color must contain 1–40 characters.');
   }
   if (requireYear && (!Number.isInteger(data.vehicleYear)
@@ -106,7 +106,13 @@ function applicationBasicModal(db) {
   const modal = new ModalBuilder()
     .setCustomId('gv:vehicle:apply:basic')
     .setTitle('Vehicle Registration • 1 of 2');
-  for (const [key, id, maxLength] of [['roblox', 'roblox', 20], ['vehicle', 'vehicle', 100], ['plate', 'plate', 16], ['state', 'state', 32], ['color', 'color', 40]]) {
+  for (const [key, id, maxLength] of [
+    ['roblox', 'roblox', 20],
+    ['vehicle', 'vehicle', 100],
+    ['year', 'year', 4],
+    ['plate', 'plate', 16],
+    ['state', 'state', 32],
+  ]) {
     const question = getFormQuestion(db, 'vehicle_registration', key);
     addTextInput(modal, id, question.label, TextInputStyle.Short, maxLength, true, '', question.placeholder);
   }
@@ -117,8 +123,8 @@ function applicationDetailsModal(draftId, db) {
   const modal = new ModalBuilder()
     .setCustomId(`gv:vehicle:apply:details:${draftId}`)
     .setTitle('Vehicle Registration • 2 of 2');
-  const year = getFormQuestion(db, 'vehicle_registration', 'year');
-  addTextInput(modal, 'year', year.label, TextInputStyle.Short, 4, true, '', year.placeholder);
+  const color = getFormQuestion(db, 'vehicle_registration', 'color');
+  addTextInput(modal, 'color', color.label, TextInputStyle.Short, 40, true, '', color.placeholder);
   modal.addLabelComponents(new LabelBuilder()
     .setLabel('Vehicle picture (optional)')
     .setDescription('Upload one image, up to 8 MB.')
@@ -332,18 +338,20 @@ async function submitBasicApplication(interaction, ctx) {
     makeModel: interaction.fields.getTextInputValue('vehicle').trim(),
     plate: interaction.fields.getTextInputValue('plate').trim(),
     registrationState: normalizeState(interaction.fields.getTextInputValue('state')),
-    color: interaction.fields.getTextInputValue('color').trim(),
-    vehicleYear: null,
+    color: '',
+    vehicleYear: /^\d{4}$/.test(interaction.fields.getTextInputValue('year').trim())
+      ? Number(interaction.fields.getTextInputValue('year').trim())
+      : NaN,
     imageUrl: null,
   };
-  const errors = validateVehicleDetails(data, { requireYear: false });
+  const errors = validateVehicleDetails(data, { requireYear: true, requireColor: false });
   if (errors.length) return interaction.reply({ content: errors.join('\n'), ephemeral: true });
   if (isDuplicatePlate(ctx.db, plateKey(data.plate, data.registrationState))) {
     return interaction.reply({ content: 'That plate is already pending review or actively registered in that state.', ephemeral: true });
   }
   const draftId = createApplicationDraft(ctx.db, interaction.user.id, data);
   return interaction.reply({
-    content: 'Your vehicle details are ready. Add the year and an optional picture to submit the application.',
+    content: 'Your vehicle details are ready. Add the color and an optional picture to submit the application.',
     components: [new ActionRowBuilder().addComponents(new ButtonBuilder()
       .setCustomId(`gv:vehicle:continue:${draftId}`)
       .setLabel('Continue Application')
@@ -433,8 +441,7 @@ async function submitVehicleApplication(interaction, ctx, draftId) {
   const draft = getApplicationDraft(ctx.db, draftId, interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This application form expired. Start a new registration from the panel.', ephemeral: true });
 
-  const rawYear = interaction.fields.getTextInputValue('year').trim();
-  const data = { ...draft.data, vehicleYear: /^\d{4}$/.test(rawYear) ? Number(rawYear) : NaN };
+  const data = { ...draft.data, color: interaction.fields.getTextInputValue('color').trim() };
   const uploads = interaction.fields.getUploadedFiles('image');
   const image = uploads?.first() ?? null;
   if (image && (!image.contentType?.startsWith('image/') || image.size > maxVehicleImageBytes)) {
@@ -629,7 +636,11 @@ async function publishApprovedVehicleToMedia(interaction, ctx, applicantId, vehi
       `).run(vehicleId, interaction.user.id, JSON.stringify({ channelId: channel.id, messageId: message.id }), publishedAt);
     })();
     const updated = ctx.db.prepare('SELECT * FROM vehicle_applications WHERE id = ?').get(vehicleId);
-    return interaction.update({ content: `Approved vehicle published to <#${channel.id}>.`, ...vehicleManagementDetailsPayload(updated, applicantId, 0) });
+    return interaction.update({
+      content: `Approved vehicle published to <#${channel.id}>.`,
+      embeds: [decisionEmbed(updated, true)],
+      components: publishVehicleMediaButton(updated, applicantId),
+    });
   } catch (error) {
     ctx.db.prepare("UPDATE vehicle_applications SET media_published_at = NULL WHERE id = ? AND media_message_id IS NULL AND media_published_at = 'publishing'")
       .run(vehicleId);

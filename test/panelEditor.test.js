@@ -199,6 +199,71 @@ test('panel editor previews and saves separate HEX/image/text settings while ref
   assert.equal(env.deleted.length, 0);
 });
 
+test('session and permanent panel text inputs preserve custom emoji markup and button emojis', async (t) => {
+  const env = setup(t);
+  const customEmoji = '<:gvfire:12345678901234567>';
+  let preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['session_quick_start'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const contentButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':session_content:'));
+  const contentModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: contentButton.data.custom_id,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  preview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: contentModal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      name: `Community ${customEmoji}`,
+      description: `Join ${customEmoji}`,
+      image: '',
+      color: '#4388D1',
+      footer: `Session ${customEmoji}`,
+    }[key]) },
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(preview.embeds[0].data.title, /<:gvfire:12345678901234567>/);
+  assert.match(preview.embeds[0].data.description, /<:gvfire:12345678901234567>/);
+  assert.match(preview.embeds[0].data.footer.text, /<:gvfire:12345678901234567>/);
+
+  preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const textButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':text:'));
+  const textModal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: textButton.data.custom_id,
+    showModal: async (modal) => modal,
+  }), { db: env.db });
+  preview = await handlePanelEditorModal(managerInteraction(env, {
+    customId: textModal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      title: `Economy ${customEmoji}`,
+      description: `Wallet ${customEmoji}`,
+      footer: `Footer ${customEmoji}`,
+      author: `GV ${customEmoji}`,
+      buttons: `Wallet|${customEmoji}`,
+    }[key]) },
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(preview.embeds[0].data.title, /<:gvfire:12345678901234567>/);
+  assert.match(preview.embeds[0].data.description, /<:gvfire:12345678901234567>/);
+  assert.match(preview.embeds[0].data.footer.text, /<:gvfire:12345678901234567>/);
+  assert.match(preview.embeds[0].data.author.name, /<:gvfire:12345678901234567>/);
+  const saveButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':save:'));
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: saveButton.data.custom_id,
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const saved = getPanelEditorConfig(env.db, 'economy');
+  assert.equal(saved.buttonLabels[0].emoji, customEmoji);
+});
+
 test('Panel Editor publishes and updates a persistent public Economy Leaderboard panel', async (t) => {
   const env = setup(t);
   setConfigValue(env.db, 'ECONOMY_LEADERBOARD_PANEL_CHANNEL_ID', channelId);
@@ -438,7 +503,11 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
   }), { db: env.db });
   await handlePanelEditorModal(managerInteraction(env, {
     customId: linkModal.data.custom_id,
-    fields: { getTextInputValue: (key) => ({ url: 'https://example.com/game', label: 'Open Game', emoji: '🎮' }[key]) },
+    fields: { getTextInputValue: (key) => ({
+      url: 'https://example.com/game',
+      label: 'Open Game',
+      emoji: '<:gvfire:12345678901234567>',
+    }[key]) },
     update: async (payload) => payload,
   }), { db: env.db });
 
@@ -447,6 +516,10 @@ test('Panel Editor manages all Quick Start Session defaults and clears replaced 
     values: ['session_quick_start'],
     update: async (payload) => payload,
   }), { db: env.db });
+  defaults = operations.getSessionQuickStartDefaults(env.db);
+  const customEmojiLink = operations.makeSessionButtons(1, defaults)[0].components[0].toJSON();
+  assert.equal(customEmojiLink.emoji.id, '12345678901234567');
+  assert.equal(customEmojiLink.emoji.name, 'gvfire');
   const removeLinkModal = await handlePanelEditorButton(managerInteraction(env, {
     customId: updated.components.flatMap((row) => row.components)
       .find((button) => button.data.custom_id.includes(':session_link:')).data.custom_id,
@@ -569,6 +642,8 @@ test('Quick Start Panel Editor clears its optional title when the title field is
 
   assert.equal(require('../src/commands/operations').getSessionQuickStartDefaults(env.db).name, '');
   assert.match(updated.embeds[0].data.title, /Preview • No title/);
+  assert.match(updated.embeds[0].data.footer.text, /Check-ins: 12/);
+  assert.doesNotMatch(updated.embeds[0].data.footer.text, /GV GR • RP Session/);
 });
 
 test('Quick Start editor saves image, dividers, and in-panel button placement', async (t) => {
@@ -780,8 +855,9 @@ test('Quick Start editor exposes its guide, reaction-gated reward, and enableabl
     editReply: async (response) => { quickStartReviewReply = response; return response; },
   }, { db: env.db });
   assert.match(quickStartReviewReply.content, /⭐☆☆☆☆/);
-  assert.match(env.edits.at(-1).embeds[0].data.description, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
-  assert.doesNotMatch(env.edits.at(-1).embeds[0].data.footer?.text ?? '', /Rating:/);
+  assert.match(env.edits.at(-1).embeds[0].data.footer.text, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.doesNotMatch(env.edits.at(-1).embeds[0].data.description, /Rating:/);
+  assert.equal(quickStartReviewButton.data.style, 1);
   const panelConfig = {
     titleTemplate: 'Quick Start',
     descriptionTemplate: 'Join us.',
@@ -791,9 +867,9 @@ test('Quick Start editor exposes its guide, reaction-gated reward, and enableabl
     buttonPosition: 'outside',
   };
   let payload = operations.quickStartSessionPayload(env.db, 1, panelConfig, 0, null, new Date().toISOString());
-  assert.match(payload.embeds[0].data.description, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.doesNotMatch(payload.embeds[0].data.description, /Rating:/);
   assert.match(payload.embeds[0].data.footer.text, /^Session details/);
-  assert.doesNotMatch(payload.embeds[0].data.footer.text, /Rating:/);
+  assert.match(payload.embeds[0].data.footer.text, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
   assert.ok(payload.components.flatMap((row) => row.components ?? [])
     .some((button) => button.data.custom_id === 'gv:panel_review:vote:session:1'));
 

@@ -86,7 +86,7 @@ function reviewButton(db, guildId, panelKey, targetType, targetId, disabled = fa
   const complete = count >= reviewLimit;
   const button = new ButtonBuilder()
     .setCustomId(`gv:panel_review:vote:${targetType}:${targetId}`)
-    .setStyle(complete ? ButtonStyle.Success : ButtonStyle.Secondary)
+    .setStyle(complete ? ButtonStyle.Success : ButtonStyle.Primary)
     .setDisabled(disabled || complete);
   const label = complete ? 'Rating Complete' : settings.buttonLabel;
   if (label) button.setLabel(label);
