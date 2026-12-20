@@ -159,6 +159,7 @@ test('social update payload renders author, title, thumbnail, counts, and link',
   assert.match(serialized, /1,234/);
   assert.match(serialized, /456/);
   assert.match(serialized, /7,890/);
+  assert.match(serialized, /https:\/\/cdn\.example\.com\/thumbnail\.png/);
   assert.match(serialized, /gv:social:open:youtube:/);
   assert.match(serialized, /"style":4/);
   assert.doesNotMatch(serialized, /https:\/\/www\.youtube\.com\/watch\?v=video-id/);
@@ -291,6 +292,51 @@ test('YouTube live status falls back to the public watch page', async (t) => {
   assert.equal(update.contentType, 'live');
 });
 
+test('YouTube livestream transition posts one LIVE panel for the existing video', async (t) => {
+  const db = createStore(t);
+  const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
+  addSocialChannel(db, guildId, 'youtube', channelUrl, 'GV GR Creator', destinationChannelId);
+  const sent = [];
+  let live = false;
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    if (String(url).includes('/feeds/videos.xml')) {
+      return {
+        ok: true,
+        text: async () => '<feed><entry><yt:videoId>transition-123</yt:videoId><title>Stream</title><author><name>Creator</name></author><published>2026-12-20T18:00:00Z</published></entry></feed>',
+      };
+    }
+    if (String(url).includes('oembed')) {
+      return { ok: true, json: async () => ({ title: 'Stream', author_name: 'Creator' }) };
+    }
+    if (String(url).includes('watch?v=transition-123')) {
+      return { ok: true, text: async () => `{"isLiveContent":${live}}` };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  t.after(() => { global.fetch = originalFetch; });
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: destinationChannelId,
+        isTextBased: () => true,
+        send: async (payload) => { sent.push(payload); return { id: `stream-message-${sent.length}` }; },
+      }),
+    },
+  };
+
+  await processSocialUpdates(client, db);
+  assert.match(JSON.stringify(sent[0]), /NEW VIDEO/);
+  live = true;
+  await processSocialUpdates(client, db);
+  assert.equal(sent.length, 2);
+  assert.match(JSON.stringify(sent[1]), /LIVE/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM social_update_history').get().count, 2);
+
+  await processSocialUpdates(client, db);
+  assert.equal(sent.length, 2);
+});
+
 test('YouTube counters refresh once exactly one hour after posting', async (t) => {
   const db = createStore(t);
   const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
@@ -364,6 +410,114 @@ test('YouTube counters refresh once exactly one hour after posting', async (t) =
     .get(contentKey).refreshed_at);
 });
 
+test('YouTube refreshes due older panels even after a newer upload is posted', async (t) => {
+  const db = createStore(t);
+  const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
+  addSocialChannel(db, guildId, 'youtube', channelUrl, 'GV GR Creator', destinationChannelId);
+  const channel = db.prepare('SELECT * FROM social_channels WHERE guild_id = ?').get(guildId);
+  const now = new Date();
+  db.prepare(`
+    UPDATE social_channels SET last_content_id = ?, last_content_url = ?, last_checked_at = ?
+    WHERE channel_key = ?
+  `).run('older-video', 'https://www.youtube.com/watch?v=older-video', now.toISOString(), channel.channel_key);
+  db.prepare(`
+    INSERT INTO social_update_history
+      (guild_id, channel_key, content_id, content_url, content_key, content_json,
+       channel_id, message_id, refresh_at, posted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(guildId, channel.channel_key, 'older-video', 'https://www.youtube.com/watch?v=older-video',
+    socialUpdateContentKey('older-video'), JSON.stringify({
+      platform: 'youtube',
+      contentId: 'older-video',
+      contentUrl: 'https://www.youtube.com/watch?v=older-video',
+      contentTitle: 'Older Upload',
+      authorName: 'GV GR Creator',
+      viewerCount: 10,
+      likeCount: 2,
+      followerCount: 50,
+      contentType: 'video',
+    }), destinationChannelId, 'older-message',
+    new Date(now.getTime() - 1000).toISOString(), now.toISOString());
+
+  const originalApiKey = process.env.YOUTUBE_API_KEY;
+  process.env.YOUTUBE_API_KEY = 'test-key';
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    const requestUrl = String(url);
+    if (requestUrl.includes('/youtube/v3/videos?')) {
+      const videoId = new URL(requestUrl).searchParams.get('id');
+      return {
+        ok: true,
+        json: async () => ({
+          items: [{
+            snippet: { liveBroadcastContent: 'none' },
+            statistics: { viewCount: videoId === 'older-video' ? '88' : '900', likeCount: '7' },
+          }],
+        }),
+      };
+    }
+    if (requestUrl.includes('/youtube/v3/channels?')) {
+      return {
+        ok: true,
+        json: async () => ({
+          items: [{
+            snippet: { thumbnails: { high: { url: 'https://cdn.example.com/avatar.png' } } },
+            statistics: { subscriberCount: '900' },
+          }],
+        }),
+      };
+    }
+    if (requestUrl.includes('/feeds/videos.xml')) {
+      return {
+        ok: true,
+        text: async () => '<feed><entry><yt:videoId>newer-video</yt:videoId><title>New Upload</title><author><name>Creator</name></author><published>2026-12-20T19:00:00Z</published></entry></feed>',
+      };
+    }
+    if (requestUrl.includes('oembed')) {
+      return { ok: true, json: async () => ({ title: 'New Upload', author_name: 'Creator' }) };
+    }
+    if (requestUrl.includes('watch?v=newer-video')) {
+      return { ok: true, text: async () => '{"isLiveContent":false}' };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.YOUTUBE_API_KEY;
+    else process.env.YOUTUBE_API_KEY = originalApiKey;
+  });
+
+  let oldMessagePayload;
+  const sent = [];
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: destinationChannelId,
+        isTextBased: () => true,
+        messages: {
+          fetch: async () => ({ edit: async (payload) => { oldMessagePayload = payload; } }),
+        },
+        send: async (payload) => { sent.push(payload); return { id: 'newer-message' }; },
+      }),
+    },
+  };
+
+  await processSocialUpdates(client, db);
+  const oldPanel = JSON.stringify({
+    ...oldMessagePayload,
+    components: oldMessagePayload.components.map((component) => component.toJSON()),
+  });
+  assert.match(oldPanel, /88/);
+  assert.match(oldPanel, /7/);
+  assert.match(oldPanel, /900/);
+  assert.ok(db.prepare(`
+    SELECT refreshed_at FROM social_update_history
+    WHERE guild_id = ? AND channel_key = ? AND content_id = 'older-video'
+  `).get(guildId, channel.channel_key).refreshed_at);
+  assert.equal(sent.length, 1);
+  assert.match(JSON.stringify(sent[0]), /New Upload/);
+});
+
 test('TikTok latest parser reads public profile JSON and counts', async (t) => {
   const originalFetch = global.fetch;
   global.fetch = async () => ({
@@ -384,6 +538,40 @@ test('TikTok latest parser reads public profile JSON and counts', async (t) => {
   assert.equal(update.likeCount, 300);
   assert.equal(update.followerCount, 1000);
   assert.equal(update.thumbnailUrl, 'https://cdn.example.com/tiktok-cover.png');
+});
+
+test('TikTok LIVE posts a separate panel with the live thumbnail', async (t) => {
+  const db = createStore(t);
+  const channelUrl = 'https://www.tiktok.com/@creator';
+  addSocialChannel(db, guildId, 'tiktok', channelUrl, 'TikTok Creator', destinationChannelId);
+  const sent = [];
+  const originalFetch = global.fetch;
+  global.fetch = async () => ({
+    ok: true,
+    text: async () => `
+      <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+      {"__DEFAULT_SCOPE__":{"LiveRoom":{"roomId":"room-456","title":"Creator LIVE","owner":{"nickname":"TikTok Creator"},"cover":"https://cdn.example.com/live-cover.png","stats":{"viewerCount":45}}}}
+      </script>
+    `,
+  });
+  t.after(() => { global.fetch = originalFetch; });
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: destinationChannelId,
+        isTextBased: () => true,
+        send: async (payload) => { sent.push(payload); return { id: 'live-message' }; },
+      }),
+    },
+  };
+
+  const first = await processSocialUpdates(client, db);
+  const second = await processSocialUpdates(client, db);
+  assert.equal(first.posted, 1);
+  assert.equal(second.posted, 0);
+  assert.equal(sent.length, 1);
+  assert.match(JSON.stringify(sent[0]), /LIVE/);
+  assert.match(JSON.stringify(sent[0]), /https:\/\/cdn\.example\.com\/live-cover\.png/);
 });
 
 test('TikTok polling posts a separate TikTok panel once', async (t) => {

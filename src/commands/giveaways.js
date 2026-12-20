@@ -136,6 +136,13 @@ async function updateGiveawayMessage(client, db, giveaway) {
   return true;
 }
 
+function markGiveawayMessageMissing(db, giveawayId, now = new Date().toISOString()) {
+  db.prepare(`
+    UPDATE giveaways SET ended_message_status = 'missing', updated_at = ?
+    WHERE giveaway_id = ?
+  `).run(now, giveawayId);
+}
+
 async function refreshExistingGiveawayPanels(client, db) {
   const rows = db.prepare(`
     SELECT * FROM giveaways WHERE status IN ('active', 'ended') AND message_id IS NOT NULL
@@ -150,13 +157,20 @@ async function refreshExistingGiveawayPanels(client, db) {
         continue;
       }
       if (giveaway.status === 'ended') {
-        db.prepare('UPDATE giveaways SET ended_message_updated_at = ? WHERE giveaway_id = ?')
+        db.prepare(`UPDATE giveaways
+          SET ended_message_updated_at = ?, ended_message_status = 'updated'
+          WHERE giveaway_id = ?`)
           .run(new Date().toISOString(), giveaway.giveaway_id);
       }
       refreshed += 1;
     } catch (error) {
       failed += 1;
-      console.error(`Could not refresh giveaway ${giveaway.giveaway_id}:`, error.message);
+      if (giveaway.status === 'ended' && error?.code === 10008) {
+        markGiveawayMessageMissing(db, giveaway.giveaway_id);
+        console.warn(`Giveaway ${giveaway.giveaway_id} has ended, but its Discord message no longer exists.`);
+      } else {
+        console.error(`Could not refresh giveaway ${giveaway.giveaway_id}:`, error.message);
+      }
     }
   }
   return { refreshed, failed };
@@ -332,7 +346,9 @@ async function handleGiveawayCommand(interaction, ctx) {
     if (!winners.length) return interaction.reply({ content: 'No new eligible entries were available to reroll.', ephemeral: true });
     const now = new Date().toISOString();
     ctx.db.transaction(() => {
-      ctx.db.prepare('UPDATE giveaways SET winners_json = ?, ended_message_updated_at = NULL, updated_at = ? WHERE giveaway_id = ?')
+      ctx.db.prepare(`UPDATE giveaways
+        SET winners_json = ?, ended_message_updated_at = NULL, ended_message_status = 'pending', updated_at = ?
+        WHERE giveaway_id = ?`)
         .run(JSON.stringify(winners), now, giveawayId);
       recordWinnerHistory(ctx.db, giveawayId, winners, now);
     })();
@@ -342,12 +358,21 @@ async function handleGiveawayCommand(interaction, ctx) {
     try {
       panelUpdated = await updateGiveawayMessage(interaction.client, ctx.db, updated);
       if (panelUpdated) {
-        ctx.db.prepare('UPDATE giveaways SET ended_message_updated_at = ? WHERE giveaway_id = ?')
+        ctx.db.prepare(`UPDATE giveaways
+          SET ended_message_updated_at = ?, ended_message_status = 'updated'
+          WHERE giveaway_id = ?`)
           .run(new Date().toISOString(), giveawayId);
+      } else {
+        markGiveawayMessageMissing(ctx.db, giveawayId);
       }
     } catch (error) {
       panelUpdated = false;
-      console.error(`Could not update rerolled giveaway ${giveawayId}:`, error.message);
+      if (error?.code === 10008) {
+        markGiveawayMessageMissing(ctx.db, giveawayId);
+        console.warn(`Giveaway ${giveawayId} has ended, but its Discord message no longer exists.`);
+      } else {
+        console.error(`Could not update rerolled giveaway ${giveawayId}:`, error.message);
+      }
     }
     return interaction.reply({
       content: `Reroll winner${winners.length === 1 ? '' : 's'}: ${winners.map((id) => `<@${id}>`).join(', ')}.${rewardResult.failed ? ` ${rewardResult.failed} reward(s) need retrying with /giveaway retry-rewards.` : ''}${rewardResult.notificationFailed ? ` Could not DM ${rewardResult.notificationFailed} winner(s); retry with /giveaway retry-rewards.` : ''}${panelUpdated ? '' : ' The result was saved, but the public giveaway message could not be refreshed yet.'}`,
@@ -588,7 +613,17 @@ async function processGiveaways(client, db, now = new Date()) {
   const rows = db.prepare(`
     SELECT * FROM giveaways
     WHERE (status = 'active' AND ends_at <= ?)
-      OR (status = 'ended' AND ended_message_updated_at IS NULL)
+      OR (status = 'ended' AND (
+        ended_message_status = 'pending'
+        OR EXISTS (
+          SELECT 1 FROM giveaway_awards
+          WHERE giveaway_awards.giveaway_id = giveaways.giveaway_id
+            AND (
+              giveaway_awards.status IN ('pending', 'failed')
+              OR (giveaway_awards.status = 'completed' AND giveaway_awards.notification_status = 'pending')
+            )
+        )
+      ))
     ORDER BY ends_at
   `).all(nowIso);
   for (const giveaway of rows) {
@@ -606,15 +641,28 @@ async function processGiveaways(client, db, now = new Date()) {
       if (!ending) continue;
       giveaway.status = 'ended';
       giveaway.winners_json = JSON.stringify(ending);
+      giveaway.ended_message_status = 'pending';
     }
     await grantGiveawayRewards(client, db, giveaway, JSON.parse(giveaway.winners_json));
+    if (giveaway.ended_message_status !== 'pending') continue;
     try {
       const updated = await updateGiveawayMessage(client, db, giveaway);
-      if (!updated) throw new Error('The giveaway message could not be found.');
-      db.prepare('UPDATE giveaways SET ended_message_updated_at = ? WHERE giveaway_id = ?')
+      if (!updated) {
+        markGiveawayMessageMissing(db, giveaway.giveaway_id, nowIso);
+        console.warn(`Giveaway ${giveaway.giveaway_id} has ended, but its Discord message no longer exists.`);
+        continue;
+      }
+      db.prepare(`UPDATE giveaways
+        SET ended_message_updated_at = ?, ended_message_status = 'updated'
+        WHERE giveaway_id = ?`)
         .run(nowIso, giveaway.giveaway_id);
     } catch (error) {
-      console.error(`Could not end giveaway ${giveaway.giveaway_id}:`, error.message);
+      if (error?.code === 10008) {
+        markGiveawayMessageMissing(db, giveaway.giveaway_id, nowIso);
+        console.warn(`Giveaway ${giveaway.giveaway_id} has ended, but its Discord message no longer exists.`);
+      } else {
+        console.error(`Could not end giveaway ${giveaway.giveaway_id}:`, error.message);
+      }
     }
   }
 }

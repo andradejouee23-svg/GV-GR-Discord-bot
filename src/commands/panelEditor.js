@@ -19,6 +19,7 @@ const {
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, makeEmbed, setConfigValue, validId } = require('../utils/discord');
+const { parseDiscordEmoji } = require('../utils/emoji');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const {
   appendReviewButton,
@@ -152,10 +153,14 @@ function isHttpsUrl(value) {
 
 async function validateEmojiAvailability(guild, emoji) {
   if (!emoji) return null;
-  const custom = String(emoji).match(/^<(a?):[A-Za-z0-9_]{2,32}:(\d{17,20})>$/);
-  if (!custom || !guild?.emojis?.fetch) return null;
+  const parsed = parseDiscordEmoji(String(emoji));
+  if (!parsed) return 'Enter one valid Unicode emoji or a custom emoji from this server.';
+  if (parsed.type !== 'custom' || !guild?.emojis?.fetch) return null;
   try {
-    await guild.emojis.fetch(custom[2]);
+    const fetchedEmoji = await guild.emojis.fetch(parsed.id);
+    if (!fetchedEmoji || fetchedEmoji.available === false) {
+      return `The custom emoji ${emoji} is unavailable to this bot in the current server.`;
+    }
     return null;
   } catch {
     return `The custom emoji ${emoji} is unavailable to this bot in the current server.`;

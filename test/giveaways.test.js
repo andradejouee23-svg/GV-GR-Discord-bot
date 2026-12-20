@@ -23,6 +23,34 @@ function openStore(t) {
   return db;
 }
 
+test('legacy giveaway databases migrate the ended-message state without changing saved results', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-giveaway-migration-'));
+  const filename = path.join(directory, 'giveaways.sqlite');
+  let db;
+  t.after(() => {
+    if (db?.open) db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  db = createDatabase(filename);
+  db.exec('ALTER TABLE giveaways DROP COLUMN ended_message_status');
+  db.prepare(`
+    INSERT INTO giveaways (
+      giveaway_id, guild_id, channel_id, prize, winner_count, status, ends_at,
+      winners_json, ended_message_updated_at, created_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, 1, 'ended', ?, ?, ?, ?, ?, ?)
+  `).run('legacy-giveaway', guildId, channelId, 'Saved prize', '2026-12-19T00:00:00.000Z',
+    JSON.stringify([memberId]), '2026-12-19T00:01:00.000Z', managerId,
+    '2026-12-18T00:00:00.000Z', '2026-12-19T00:01:00.000Z');
+  db.close();
+
+  db = createDatabase(filename);
+  const giveaway = db.prepare('SELECT * FROM giveaways WHERE giveaway_id = ?').get('legacy-giveaway');
+  assert.equal(giveaway.ended_message_status, 'updated');
+  assert.equal(giveaway.winners_json, JSON.stringify([memberId]));
+  assert.equal(giveaway.prize, 'Saved prize');
+});
+
 test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [roleId]);
@@ -187,6 +215,48 @@ test('giveaway creates, accepts entries, ends, and rerolls once', async (t) => {
     .find((component) => component.type === 1).components[0];
   assert.equal(rerolledButton.disabled, true);
   assert.equal(rerolledButton.style, 3);
+});
+
+test('giveaway finalizes a missing Discord message once without repeated end retries', async (t) => {
+  const db = openStore(t);
+  const giveawayId = 'c0ffee00-0000-4000-8000-000000000003';
+  const now = new Date('2026-12-20T22:00:00.000Z');
+  db.prepare(`
+    INSERT INTO giveaways (
+      giveaway_id, guild_id, channel_id, message_id, prize, winner_count,
+      status, ends_at, created_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, 1, 'active', ?, ?, ?, ?)
+  `).run(giveawayId, guildId, channelId, 'deleted-message', 'Saved prize',
+    '2026-12-20T21:00:00.000Z', managerId, now.toISOString(), now.toISOString());
+
+  let messageFetches = 0;
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  t.after(() => { console.warn = originalWarn; });
+  const client = {
+    channels: {
+      fetch: async () => ({
+        isTextBased: () => true,
+        messages: {
+          fetch: async () => {
+            messageFetches += 1;
+            throw Object.assign(new Error('Unknown Message'), { code: 10008 });
+          },
+        },
+      }),
+    },
+  };
+
+  await processGiveaways(client, db, now);
+  const ended = db.prepare('SELECT * FROM giveaways WHERE giveaway_id = ?').get(giveawayId);
+  assert.equal(ended.status, 'ended');
+  assert.equal(ended.ended_message_status, 'missing');
+  assert.deepEqual(JSON.parse(ended.winners_json), []);
+
+  await processGiveaways(client, db, now);
+  assert.equal(messageFetches, 1);
+  assert.equal(warnings.length, 1);
 });
 
 test('giveaway role and money prizes are automatically granted once and can be safely retried', async (t) => {

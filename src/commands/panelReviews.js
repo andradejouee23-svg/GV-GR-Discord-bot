@@ -4,6 +4,7 @@ const {
   ButtonStyle,
 } = require('discord.js');
 const config = require('../../config');
+const { parseDiscordEmoji } = require('../utils/emoji');
 
 const reviewLimit = 5;
 const defaultReviewSettings = {
@@ -112,6 +113,7 @@ function appendReviewButton(db, guildId, panelKey, targetType, targetId, compone
 
 function validateReviewEmoji(value) {
   if (typeof value !== 'string' || !value || value.length > 100) return false;
+  if (!parseDiscordEmoji(value)) return false;
   try {
     new ButtonBuilder()
       .setCustomId('gv:panel_review:validate')

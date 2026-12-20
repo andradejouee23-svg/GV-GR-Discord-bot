@@ -24,6 +24,7 @@ const {
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, getRoleIds, makeEmbed, memberRoleIds, validId } = require('../utils/discord');
+const { parseDiscordEmoji } = require('../utils/emoji');
 
 const buttonStyles = {
   primary: ButtonStyle.Primary,
@@ -728,7 +729,6 @@ function parseReactionGateAction(db, guildId, actionValue) {
 }
 
 async function validatePanelEmojiAvailability(db, guild, panel) {
-  if (!guild?.emojis?.fetch) return null;
   const emojiValues = [
     ...panelButtons(db, panel.panel_id).map((button) => button.emoji),
     ...(panelDropdown(db, panel.panel_id)?.options ?? []).map((option) => option.emoji),
@@ -737,10 +737,15 @@ async function validatePanelEmojiAvailability(db, guild, panel) {
   emojiValues.push(reviewSettings.buttonEmoji, reviewSettings.filledEmoji,
     reviewSettings.emptyEmoji, reviewSettings.successEmoji);
   for (const value of emojiValues) {
-    const custom = String(value ?? '').match(/^<(a?):[A-Za-z0-9_]{2,32}:(\d{17,20})>$/);
-    if (!custom) continue;
+    if (!value) continue;
+    const emoji = parseDiscordEmoji(String(value));
+    if (!emoji) return `The emoji ${value} is not a valid Discord Unicode or custom emoji. Edit the panel and choose a valid emoji.`;
+    if (emoji.type !== 'custom' || !guild?.emojis?.fetch) continue;
     try {
-      await guild.emojis.fetch(custom[2]);
+      const fetchedEmoji = await guild.emojis.fetch(emoji.id);
+      if (!fetchedEmoji || fetchedEmoji.available === false) {
+        return `The custom emoji ${value} is unavailable to this bot in the current server. Use an emoji from this server or a Unicode emoji.`;
+      }
     } catch {
       return `The custom emoji ${value} is unavailable to this bot in the current server. Use an emoji from this server or a Unicode emoji.`;
     }
@@ -761,6 +766,9 @@ function parsePanelButtons(db, guildId, text) {
     const cleanStyle = style.trim().toLowerCase();
     if (!cleanLabel || cleanLabel.length > 80 || cleanEmoji.length > 100 || !Object.hasOwn(buttonStyles, cleanStyle)) {
       return { error: `Button ${position + 1} needs a 1–80 character label, supported style, and valid emoji.` };
+    }
+    if (cleanEmoji && !parseDiscordEmoji(cleanEmoji)) {
+      return { error: `Button ${position + 1} has an invalid emoji. Use one Unicode emoji or a custom emoji from this server.` };
     }
 
     try {
@@ -792,6 +800,9 @@ function parsePanelDropdown(db, guildId, placeholder, text) {
     const cleanEmoji = emoji.trim();
     if (!cleanLabel || cleanLabel.length > 100 || cleanDescription.length > 100 || cleanEmoji.length > 100) {
       return { error: `Dropdown option ${position + 1} needs a 1–100 character label, optional 100-character description, and valid emoji.` };
+    }
+    if (cleanEmoji && !parseDiscordEmoji(cleanEmoji)) {
+      return { error: `Dropdown option ${position + 1} has an invalid emoji. Use one Unicode emoji or a custom emoji from this server.` };
     }
     const action = validateButtonAction(db, guildId, rawAction);
     if (action.error) return { error: `Dropdown option ${position + 1}: ${action.error}` };

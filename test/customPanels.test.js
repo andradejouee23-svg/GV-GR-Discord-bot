@@ -479,6 +479,20 @@ test('custom panel actions accept only supported features, enabled forms, and pa
   assert.equal(parsePanelButtons(db, guildId, 'Check in||success|checkin').buttons[0].value, 'checkin');
 });
 
+test('custom panel button and dropdown parsers accept emoji sequences and reject non-emoji text', (t) => {
+  const db = openStore(t);
+  const validEmojis = ['👨‍👩‍👧‍👦', '🇨🇦', '1️⃣', '🏳️‍🌈', '👍🏽'];
+  for (const emoji of validEmojis) {
+    assert.equal(parsePanelButtons(db, guildId, `Action|${emoji}|primary|wallet`).error, undefined);
+    assert.equal(parsePanelDropdown(db, guildId, 'Choose', `Action||${emoji}|wallet`).error, undefined);
+  }
+
+  for (const emoji of ['not-an-emoji', ':smile:', '😀 😀', '1', '<:broken:1234>']) {
+    assert.match(parsePanelButtons(db, guildId, `Action|${emoji}|primary|wallet`).error, /invalid emoji/i);
+    assert.match(parsePanelDropdown(db, guildId, 'Choose', `Action||${emoji}|wallet`).error, /invalid emoji/i);
+  }
+});
+
 test('custom-panel support tickets create private channels, prevent duplicates, and can be closed', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_staff', [managerRoleId]);
@@ -1365,6 +1379,30 @@ test('panel publishing rejects custom emoji unavailable to the bot', async (t) =
   assert.match(reply.content, /custom emoji.*unavailable/i);
   assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?')
     .get(panelId).channel_id, null);
+});
+
+test('panel publishing catches invalid emoji in an existing draft before sending to Discord', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'a'.repeat(32);
+  insertPanel(db, { panelId });
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+    VALUES (?, ?, 0, 'Open', 'not-an-emoji', 'primary', 'feature', 'wallet')
+  `).run('b'.repeat(32), panelId);
+  let reply;
+  let channelFetches = 0;
+  const interaction = {
+    ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, {
+      channels: { fetch: async () => { channelFetches += 1; return null; } },
+    }),
+    values: [newChannelId],
+    followUp: async (payload) => { reply = payload; return payload; },
+  };
+  await handleCustomPanelChannelSelect(interaction, { db });
+  assert.match(reply.content, /not a valid Discord Unicode or custom emoji/i);
+  assert.equal(channelFetches, 0);
 });
 
 test('custom panel preview rejects custom emoji unavailable to the bot', async (t) => {

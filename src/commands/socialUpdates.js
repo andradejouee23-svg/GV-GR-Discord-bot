@@ -19,7 +19,6 @@ const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, validId } = require('../utils/discord');
 
-const youtubeApiKey = process.env.YOUTUBE_API_KEY;
 const fetchTimeoutMs = 12_000;
 const socialLikeReward = 150;
 
@@ -108,6 +107,7 @@ function parseYouTubeFeed(xml) {
 }
 
 async function fetchYouTubeStats(videoId, channelId) {
+  const youtubeApiKey = process.env.YOUTUBE_API_KEY;
   if (!youtubeApiKey) return {};
   const videoResponse = await fetchWithTimeout(
     `https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet,liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(youtubeApiKey)}`,
@@ -367,7 +367,7 @@ function socialUpdatePayload(db, update) {
   const isTikTok = update.platform === 'tiktok';
   const panelKey = isTikTok ? 'social_update_tiktok' : 'social_update';
   const panel = getPanelEditorConfig(db, panelKey);
-  const contentKey = socialUpdateContentKey(update.contentId);
+  const contentKey = socialUpdateContentKey(update.eventId ?? update.contentId);
   const likeCount = isTikTok ? socialLikeCount(db, update.guildId ?? config.SERVER_ID, contentKey) : 0;
   const variables = {
     author_name: update.authorName || 'Unknown creator',
@@ -442,7 +442,7 @@ function socialUpdatePayload(db, update) {
   container.addSeparatorComponents(new SeparatorBuilder()
     .setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   const actionButtons = [linkButton];
-  if (isTikTok) {
+  if (isTikTok && update.contentType !== 'live') {
     actionButtons.push(new ButtonBuilder()
       .setCustomId(`gv:social:like:${contentKey}`)
       .setLabel(`Like Video • +$${socialLikeReward}`)
@@ -481,6 +481,7 @@ async function postSocialUpdate(client, db, channel, update) {
     throw new Error(`Destination channel ${channel.destination_channel_id} is unavailable.`);
   }
 
+  const eventId = update.eventId ?? update.contentId;
   const message = await destination.send(socialUpdatePayload(db, {
     ...update,
     guildId: channel.guild_id,
@@ -495,14 +496,71 @@ async function postSocialUpdate(client, db, channel, update) {
        channel_id, message_id, refresh_at, refreshed_at, posted_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
     ON CONFLICT(guild_id, channel_key, content_id) DO NOTHING
-  `).run(channel.guild_id, channel.channel_key, update.contentId, update.contentUrl,
-    socialUpdateContentKey(update.contentId), JSON.stringify(update), destination.id,
+  `).run(channel.guild_id, channel.channel_key, eventId, update.contentUrl,
+    socialUpdateContentKey(eventId), JSON.stringify(update), destination.id,
     message.id, refreshAt, now);
   db.prepare(`
     UPDATE social_channels SET last_content_id = ?, last_content_url = ?, last_checked_at = ?, updated_at = ?
     WHERE channel_key = ? AND guild_id = ?
   `).run(update.contentId, update.contentUrl, now, now, channel.channel_key, channel.guild_id);
   return message;
+}
+
+async function refreshDueYouTubeCounters(client, db, channel, now = new Date().toISOString()) {
+  const rows = db.prepare(`
+    SELECT * FROM social_update_history
+    WHERE guild_id = ? AND channel_key = ? AND refresh_at <= ? AND refreshed_at IS NULL
+    ORDER BY refresh_at, posted_at
+  `).all(channel.guild_id, channel.channel_key, now);
+  if (!rows.length) return;
+
+  let channelId;
+  for (const row of rows) {
+    try {
+      const update = JSON.parse(row.content_json);
+      if (process.env.YOUTUBE_API_KEY) {
+        channelId ??= await resolveYouTubeChannelId(channel.channel_url);
+      }
+      const stats = await fetchYouTubeStats(update.contentId, channelId);
+      const refreshedUpdate = {
+        ...update,
+        viewerCount: stats.viewerCount ?? update.viewerCount ?? null,
+        likeCount: stats.likeCount ?? update.likeCount ?? null,
+        followerCount: stats.followerCount ?? update.followerCount ?? null,
+        authorAvatar: stats.authorAvatar || update.authorAvatar || channel.author_avatar_url,
+      };
+      const destination = await client.channels.fetch(row.channel_id);
+      const message = destination?.isTextBased()
+        ? await destination.messages.fetch(row.message_id)
+        : null;
+      if (!message) {
+        db.prepare(`
+          UPDATE social_update_history SET refreshed_at = ?
+          WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
+        `).run(now, row.guild_id, row.channel_key, row.content_id);
+        console.warn(`YouTube update ${row.content_id} could not be refreshed because its Discord message is missing.`);
+        continue;
+      }
+      await message.edit(socialUpdatePayload(db, {
+        ...refreshedUpdate,
+        guildId: row.guild_id,
+      }));
+      db.prepare(`
+        UPDATE social_update_history SET refreshed_at = ?, content_json = ?
+        WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
+      `).run(now, JSON.stringify(refreshedUpdate), row.guild_id, row.channel_key, row.content_id);
+    } catch (error) {
+      if (error?.code === 10003 || error?.code === 10008) {
+        db.prepare(`
+          UPDATE social_update_history SET refreshed_at = ?
+          WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
+        `).run(now, row.guild_id, row.channel_key, row.content_id);
+        console.warn(`YouTube update ${row.content_id} can no longer be refreshed because its Discord message is missing.`);
+      } else {
+        console.error(`Could not refresh YouTube counters for ${channel.channel_name}:`, error.message);
+      }
+    }
+  }
 }
 
 async function handleSocialLikeButton(interaction, ctx) {
@@ -618,41 +676,44 @@ async function processSocialUpdates(client, db) {
   let failed = 0;
   for (const channel of channels) {
     try {
+      if (channel.platform === 'youtube') {
+        await refreshDueYouTubeCounters(client, db, channel);
+      }
       const update = channel.platform === 'youtube'
         ? await fetchYouTubeLatest(channel.channel_url, channel.author_avatar_url)
         : await fetchTikTokLatest(channel.channel_url, channel.author_avatar_url);
-      if (update.contentId === channel.last_content_id) {
-        const now = new Date().toISOString();
-        const history = db.prepare(`
-          SELECT * FROM social_update_history
-          WHERE guild_id = ? AND channel_key = ? AND content_id = ?
-        `).get(channel.guild_id, channel.channel_key, update.contentId);
-        if (channel.platform === 'youtube'
-          && history?.channel_id && history.message_id
-          && history.refresh_at && history.refresh_at <= now && !history.refreshed_at) {
-          try {
-            const destination = await client.channels.fetch(history.channel_id);
-            const message = destination?.isTextBased()
-              ? await destination.messages.fetch(history.message_id)
-              : null;
-            if (message) {
-              await message.edit(socialUpdatePayload(db, {
-                ...update,
-                guildId: channel.guild_id,
-              }));
-              db.prepare(`
-                UPDATE social_update_history SET refreshed_at = ?, content_json = ?
-                WHERE guild_id = ? AND channel_key = ? AND content_id = ?
-              `).run(now, JSON.stringify(update), channel.guild_id, channel.channel_key, update.contentId);
-            }
-          } catch (error) {
-            console.error(`Could not refresh YouTube counters for ${channel.channel_name}:`, error.message);
+      const now = new Date().toISOString();
+      const history = db.prepare(`
+        SELECT content_id, content_json FROM social_update_history
+        WHERE guild_id = ? AND channel_key = ? AND content_id = ?
+      `).get(channel.guild_id, channel.channel_key, update.contentId);
+      if (history) {
+        const previousUpdate = JSON.parse(history.content_json);
+        if (update.contentType === 'live' && previousUpdate.contentType !== 'live') {
+          const liveEventId = `${update.contentId}:live`;
+          const liveHistory = db.prepare(`
+            SELECT 1 FROM social_update_history
+            WHERE guild_id = ? AND channel_key = ? AND content_id = ?
+          `).get(channel.guild_id, channel.channel_key, liveEventId);
+          if (!liveHistory) {
+            await postSocialUpdate(client, db, channel, { ...update, eventId: liveEventId });
+            posted += 1;
+            continue;
           }
         }
-        db.prepare('UPDATE social_channels SET last_checked_at = ?, updated_at = ? WHERE channel_key = ?')
-          .run(now, now, channel.channel_key);
+        db.prepare(`
+          UPDATE social_channels SET last_content_id = ?, last_content_url = ?, last_checked_at = ?, updated_at = ?
+          WHERE channel_key = ? AND guild_id = ?
+        `).run(update.contentId, update.contentUrl, now, now, channel.channel_key, channel.guild_id);
         continue;
       }
+
+      if (update.contentId === channel.last_content_id && !history) {
+        await postSocialUpdate(client, db, channel, update);
+        posted += 1;
+        continue;
+      }
+
       await postSocialUpdate(client, db, channel, update);
       posted += 1;
     } catch (error) {

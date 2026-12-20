@@ -99,6 +99,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       ends_at TEXT NOT NULL,
       winners_json TEXT NOT NULL DEFAULT '[]',
       ended_message_updated_at TEXT,
+      ended_message_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(ended_message_status IN ('pending', 'updated', 'missing')),
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -1325,6 +1327,14 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const giveawayColumns = new Set(db.pragma('table_info(giveaways)').map((column) => column.name));
   if (!giveawayColumns.has('ended_message_updated_at')) {
     db.exec('ALTER TABLE giveaways ADD COLUMN ended_message_updated_at TEXT');
+  }
+  if (!giveawayColumns.has('ended_message_status')) {
+    db.exec(`ALTER TABLE giveaways ADD COLUMN ended_message_status TEXT NOT NULL DEFAULT 'pending'
+      CHECK(ended_message_status IN ('pending', 'updated', 'missing'))`);
+    db.exec(`
+      UPDATE giveaways SET ended_message_status = 'updated'
+      WHERE ended_message_updated_at IS NOT NULL
+    `);
   }
   const giveawayAwardColumns = new Set(db.pragma('table_info(giveaway_awards)').map((column) => column.name));
   if (!giveawayAwardColumns.has('notification_status')) {
