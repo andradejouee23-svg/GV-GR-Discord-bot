@@ -8,9 +8,12 @@ const {
   addSocialChannel,
   fetchTikTokLatest,
   fetchYouTubeLatest,
+  handleSocialLikeButton,
+  handleSocialOpenButton,
   handleSocialManagementModal,
   processSocialUpdates,
   socialDashboardPayload,
+  socialUpdateContentKey,
   socialUpdatePayload,
 } = require('../src/commands/socialUpdates');
 const { setConfigValue } = require('../src/utils/discord');
@@ -44,13 +47,116 @@ test('social update payload renders author, title, thumbnail, counts, and link',
     contentType: 'live',
     publishedAt: '2026-12-20T18:00:00.000Z',
   });
+
+  test('TikTok social payload hides counters and adds like progress plus reward', (t) => {
+    const db = createStore(t);
+    const payload = socialUpdatePayload(db, {
+      platform: 'tiktok',
+      guildId,
+      contentId: 'tiktok-123',
+      contentUrl: 'https://www.tiktok.com/@creator/video/123',
+      contentTitle: 'TikTok Update',
+      authorName: 'TikTok Creator',
+      authorAvatar: 'https://cdn.example.com/tiktok-avatar.png',
+      thumbnailUrl: 'https://cdn.example.com/tiktok-thumb.png',
+      viewerCount: 2000,
+      likeCount: 300,
+      followerCount: 1000,
+      contentType: 'video',
+    });
+    const serialized = JSON.stringify(payload);
+    assert.match(serialized, /TikTok Creator/);
+    assert.match(serialized, /TikTok Update/);
+    assert.match(serialized, /▱▱▱▱▱▱▱▱▱▱ 0 likes/);
+    assert.match(serialized, /Like Video • \+\$150/);
+    assert.doesNotMatch(serialized, /Viewer\/Play count|Follower count/);
+  });
+
+  test('TikTok like grants $150 once and refreshes progress', async (t) => {
+    const db = createStore(t);
+    setConfigValue(db, 'SOCIAL_TIKTOK_LIKE_REPLY', 'Thanks for liking! $150 added.');
+    const contentId = 'tiktok-456';
+    const contentKey = socialUpdateContentKey(contentId);
+    const update = {
+      platform: 'tiktok',
+      contentId,
+      contentUrl: 'https://www.tiktok.com/@creator/video/456',
+      contentTitle: 'TikTok Reward',
+      authorName: 'TikTok Creator',
+      authorAvatar: 'https://cdn.example.com/avatar.png',
+      thumbnailUrl: 'https://cdn.example.com/thumb.png',
+      contentType: 'video',
+    };
+    db.prepare(`
+      INSERT INTO social_update_history
+        (guild_id, channel_key, content_id, content_url, content_key, content_json, posted_at)
+      VALUES (?, 'channel', ?, ?, ?, ?, ?)
+    `).run(guildId, contentId, update.contentUrl, contentKey, JSON.stringify(update),
+      new Date().toISOString());
+    let reply;
+    let editedPanel;
+    const interaction = {
+      customId: `gv:social:like:${contentKey}`,
+      guildId,
+      user: { id: 'liker-id', username: 'Liker' },
+      deferReply: async () => { interaction.deferred = true; },
+      editReply: async (payload) => { reply = payload; return payload; },
+      reply: async (payload) => { reply = payload; return payload; },
+      message: { edit: async (payload) => { editedPanel = payload; return payload; } },
+    };
+    await handleSocialLikeButton(interaction, { db });
+    assert.match(reply.content, /Thanks for liking! \$150 added/);
+    assert.match(JSON.stringify(editedPanel), /▰▱▱▱▱▱▱▱▱▱ 1 likes/);
+    assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
+      .get('liker-id').wallet_balance, 150);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM social_likes WHERE content_key = ?')
+      .get(contentKey).count, 1);
+
+    let duplicateReply;
+    await handleSocialLikeButton({
+      ...interaction,
+      deferred: false,
+      editReply: async (payload) => { duplicateReply = payload; return payload; },
+    }, { db });
+    assert.match(duplicateReply.content, /already liked/);
+    assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
+      .get('liker-id').wallet_balance, 150);
+  });
   const serialized = JSON.stringify(payload);
   assert.match(serialized, /GV GR Creator/);
   assert.match(serialized, /Friday Night Live/);
   assert.match(serialized, /1,234/);
   assert.match(serialized, /456/);
   assert.match(serialized, /7,890/);
-  assert.match(serialized, /https:\/\/www\.youtube\.com\/watch\?v=video-id/);
+  assert.match(serialized, /gv:social:open:youtube:/);
+  assert.match(serialized, /"style":4/);
+  assert.doesNotMatch(serialized, /https:\/\/www\.youtube\.com\/watch\?v=video-id/);
+});
+
+test('YouTube red action opens a direct link reply', async (t) => {
+  const db = createStore(t);
+  const contentId = 'youtube-open';
+  const contentKey = socialUpdateContentKey(contentId);
+  db.prepare(`
+    INSERT INTO social_update_history
+      (guild_id, channel_key, content_id, content_url, content_key, content_json, posted_at)
+    VALUES (?, 'youtube', ?, ?, ?, ?, ?)
+  `).run(guildId, contentId, 'https://www.youtube.com/watch?v=youtube-open',
+    contentKey, JSON.stringify({
+      platform: 'youtube',
+      contentId,
+      contentUrl: 'https://www.youtube.com/watch?v=youtube-open',
+    }), new Date().toISOString());
+  let reply;
+  await handleSocialOpenButton({
+    customId: `gv:social:open:youtube:${contentKey}`,
+    guildId,
+    reply: async (payload) => { reply = payload; return payload; },
+  }, { db });
+  assert.equal(reply.ephemeral, true);
+  assert.equal(reply.components[0].components[0].data.style, 5);
+  assert.equal(reply.components[0].components[0].data.url,
+    'https://www.youtube.com/watch?v=youtube-open');
 });
 
 test('YouTube channel polling detects a latest upload and posts it once', async (t) => {
@@ -126,6 +232,107 @@ test('YouTube latest parser accepts a channel feed and oEmbed metadata', async (
   assert.equal(update.contentTitle, 'Title');
 });
 
+test('YouTube live status falls back to the public watch page', async (t) => {
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    if (String(url).includes('/feeds/videos.xml')) {
+      return {
+        ok: true,
+        text: async () => '<feed><entry><yt:videoId>live-123</yt:videoId><title>Live Now</title><author><name>Author</name></author><published>2026-12-20T18:00:00Z</published></entry></feed>',
+      };
+    }
+    if (String(url).includes('oembed')) {
+      return {
+        ok: true,
+        json: async () => ({ title: 'Live Now', author_name: 'Author' }),
+      };
+    }
+    if (String(url).includes('watch?v=live-123')) {
+      return {
+        ok: true,
+        text: async () => '{"isLiveContent":true,"liveBroadcastDetails":{"isLiveNow":true}}',
+      };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  t.after(() => { global.fetch = originalFetch; });
+  const update = await fetchYouTubeLatest('https://www.youtube.com/channel/UC123456789012345678901');
+  assert.equal(update.contentType, 'live');
+});
+
+test('YouTube counters refresh once exactly one hour after posting', async (t) => {
+  const db = createStore(t);
+  const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
+  addSocialChannel(db, guildId, 'youtube', channelUrl, 'GV GR Creator', destinationChannelId);
+  const contentId = 'refresh-video';
+  const contentKey = socialUpdateContentKey(contentId);
+  const now = new Date();
+  db.prepare(`
+    UPDATE social_channels SET last_content_id = ?, last_checked_at = ?, updated_at = ?
+    WHERE guild_id = ? AND channel_url = ?
+  `).run(contentId, now.toISOString(), now.toISOString(), guildId, channelUrl);
+  db.prepare(`
+    INSERT INTO social_update_history
+      (guild_id, channel_key, content_id, content_url, content_key, content_json,
+       channel_id, message_id, refresh_at, refreshed_at, posted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+  `).run(guildId, db.prepare('SELECT channel_key FROM social_channels WHERE channel_url = ?')
+    .get(channelUrl).channel_key, contentId,
+    'https://www.youtube.com/watch?v=refresh-video', contentKey, JSON.stringify({
+      platform: 'youtube',
+      contentId,
+      contentUrl: 'https://www.youtube.com/watch?v=refresh-video',
+      contentTitle: 'Refresh Test',
+      authorName: 'GV GR Creator',
+      viewerCount: 10,
+      likeCount: 2,
+      followerCount: 100,
+      contentType: 'video',
+    }), destinationChannelId, 'refresh-message',
+    new Date(now.getTime() - 1000).toISOString(), now.toISOString());
+  let edits = 0;
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    if (String(url).includes('/feeds/videos.xml')) {
+      return {
+        ok: true,
+        text: async () => '<feed><entry><yt:videoId>refresh-video</yt:videoId><title>Refresh Test</title><author><name>GV GR Creator</name></author><published>2026-12-20T18:00:00Z</published></entry></feed>',
+      };
+    }
+    if (String(url).includes('oembed')) {
+      return {
+        ok: true,
+        json: async () => ({ title: 'Refresh Test', author_name: 'GV GR Creator' }),
+      };
+    }
+    if (String(url).includes('watch?v=refresh-video')) {
+      return { ok: true, text: async () => '{"isLiveContent":false}' };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  t.after(() => { global.fetch = originalFetch; });
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: destinationChannelId,
+        isTextBased: () => true,
+        messages: {
+          fetch: async () => ({
+            edit: async () => { edits += 1; },
+          }),
+        },
+      }),
+    },
+  };
+  const first = await processSocialUpdates(client, db);
+  const second = await processSocialUpdates(client, db);
+  assert.equal(first.posted, 0);
+  assert.equal(second.posted, 0);
+  assert.equal(edits, 1);
+  assert.ok(db.prepare('SELECT refreshed_at FROM social_update_history WHERE content_key = ?')
+    .get(contentKey).refreshed_at);
+});
+
 test('TikTok latest parser reads public profile JSON and counts', async (t) => {
   const originalFetch = global.fetch;
   global.fetch = async () => ({
@@ -137,31 +344,6 @@ test('TikTok latest parser reads public profile JSON and counts', async (t) => {
     `,
   });
 
-  test('social channel management saves a channel and exposes editor controls', async (t) => {
-    const db = createStore(t);
-    setConfigValue(db, 'role_management', ['1666064708795306158']);
-    let reply;
-    await handleSocialManagementModal({
-      customId: 'mgmt:social:modal:add:youtube',
-      guildId,
-      user: { id: 'manager-id' },
-      member: { roles: { cache: new Map([['1666064708795306158', {}]]) } },
-      fields: {
-        getTextInputValue: (key) => ({
-          'channel-url': 'https://www.youtube.com/channel/UC123456789012345678901',
-          'channel-name': 'GV GR Creator',
-          'destination-channel': destinationChannelId,
-          'channel-id': '',
-        }[key]),
-      },
-      reply: async (payload) => { reply = payload; return payload; },
-    }, { db });
-    assert.match(reply.content, /YouTube channel added/);
-    const dashboard = socialDashboardPayload(db, guildId);
-    assert.match(JSON.stringify(dashboard), /GV GR Creator/);
-    assert.match(JSON.stringify(dashboard), /mgmt:social:editor/);
-    assert.match(JSON.stringify(dashboard), /mgmt:social:remove:/);
-  });
   t.after(() => { global.fetch = originalFetch; });
   const update = await fetchTikTokLatest('https://www.tiktok.com/@creator');
   assert.equal(update.platform, 'tiktok');
@@ -171,4 +353,71 @@ test('TikTok latest parser reads public profile JSON and counts', async (t) => {
   assert.equal(update.likeCount, 300);
   assert.equal(update.followerCount, 1000);
   assert.equal(update.thumbnailUrl, 'https://cdn.example.com/tiktok-cover.png');
+});
+
+test('TikTok polling posts a separate TikTok panel once', async (t) => {
+  const db = createStore(t);
+  const channelUrl = 'https://www.tiktok.com/@creator';
+  addSocialChannel(db, guildId, 'tiktok', channelUrl, 'TikTok Creator', destinationChannelId,
+    '', 'https://cdn.example.com/profile.png');
+  const sent = [];
+  const originalFetch = global.fetch;
+  global.fetch = async () => ({
+    ok: true,
+    text: async () => `
+      <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+      {"__DEFAULT_SCOPE__":{"ItemModule":{"789":{"id":"789","desc":"TikTok Poll","createTime":1766253600,"author":{"nickname":"TikTok Creator","uniqueId":"creator","avatarLarger":"https://cdn.example.com/item-avatar.png"},"stats":{"playCount":2000,"diggCount":300},"video":{"cover":"https://cdn.example.com/tiktok-cover.png"}}}}}
+      </script>
+    `,
+  });
+  t.after(() => { global.fetch = originalFetch; });
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: destinationChannelId,
+        isTextBased: () => true,
+        send: async (payload) => { sent.push(payload); return { id: 'tik-tok-message' }; },
+      }),
+    },
+  };
+  const first = await processSocialUpdates(client, db);
+  const second = await processSocialUpdates(client, db);
+  assert.equal(first.posted, 1);
+  assert.equal(second.posted, 0);
+  assert.equal(sent.length, 1);
+  const serialized = JSON.stringify(sent[0]);
+  assert.match(serialized, /TikTok Poll/);
+  assert.match(serialized, /Like Video • \+\$150/);
+  assert.doesNotMatch(serialized, /Viewer\/Play count|Follower count/);
+  assert.match(serialized, /https:\/\/cdn\.example\.com\/profile\.png/);
+});
+
+test('social channel management saves a channel and exposes editor controls', async (t) => {
+  const db = createStore(t);
+  setConfigValue(db, 'role_management', ['1666064708795306158']);
+  let reply;
+  await handleSocialManagementModal({
+    customId: 'mgmt:social:modal:add:youtube',
+    guildId,
+    user: { id: 'manager-id' },
+    member: { roles: { cache: new Map([['1666064708795306158', {}]]) } },
+    fields: {
+      getTextInputValue: (key) => ({
+        'channel-url': 'https://www.youtube.com/channel/UC123456789012345678901',
+        'channel-name': 'GV GR Creator',
+        'destination-channel': destinationChannelId,
+        'channel-id': '',
+        'avatar-url': 'https://cdn.example.com/channel-avatar.png',
+      }[key]),
+    },
+    reply: async (payload) => { reply = payload; return payload; },
+  }, { db });
+  assert.match(reply.content, /YouTube channel added/);
+  assert.equal(db.prepare('SELECT author_avatar_url FROM social_channels WHERE guild_id = ?')
+    .get(guildId).author_avatar_url, 'https://cdn.example.com/channel-avatar.png');
+  const dashboard = socialDashboardPayload(db, guildId);
+  assert.match(JSON.stringify(dashboard), /GV GR Creator/);
+  assert.match(JSON.stringify(dashboard), /mgmt:social:editor:youtube/);
+  assert.match(JSON.stringify(dashboard), /mgmt:social:editor:tiktok/);
+  assert.match(JSON.stringify(dashboard), /mgmt:social:remove:/);
 });

@@ -30,7 +30,7 @@ const {
   refreshExistingPanel,
 } = require('../src/commands/panelEditor');
 const { handlePanelReviewButton, getReviewCount } = require('../src/commands/panelReviews');
-const { setConfigValue } = require('../src/utils/discord');
+const { getConfigValue, setConfigValue } = require('../src/utils/discord');
 const { issueTicket } = require('../src/commands/tickets');
 
 const managerId = '1666064708795306156';
@@ -265,6 +265,38 @@ test('session and permanent panel text inputs preserve custom emoji markup and b
   }), { db: env.db });
   const saved = getPanelEditorConfig(env.db, 'economy');
   assert.equal(saved.buttonLabels[0].emoji, customEmoji);
+});
+
+test('Panel Editor rejects unavailable custom button emojis before saving', async (t) => {
+  const env = setup(t);
+  env.guild.emojis = {
+    fetch: async () => { throw new Error('Unknown Emoji'); },
+  };
+  let preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const textButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.includes(':text:'));
+  const modal = await handlePanelEditorButton(managerInteraction(env, {
+    customId: textButton.data.custom_id,
+    showModal: async (payload) => payload,
+  }), { db: env.db });
+  let reply;
+  await handlePanelEditorModal(managerInteraction(env, {
+    customId: modal.data.custom_id,
+    guild: env.guild,
+    fields: { getTextInputValue: (key) => ({
+      title: 'Economy',
+      description: 'Wallet',
+      footer: '',
+      author: '',
+      buttons: 'Wallet|<:missing:12345678901234567>',
+    }[key]) },
+    reply: async (payload) => { reply = payload; return payload; },
+  }), { db: env.db });
+  assert.match(reply.content, /custom emoji.*unavailable/i);
 });
 
 test('Panel Editor publishes and updates a persistent public Economy Leaderboard panel', async (t) => {
@@ -985,6 +1017,40 @@ test('panel editor button-position dropdown saves the selected layout', async (t
   assert.equal(getPanelEditorConfig(env.db, 'economy').buttonPosition, 'outside');
 });
 
+test('Panel Editor save and layout controls acknowledge before slow refreshes', async (t) => {
+  const env = setup(t);
+  let preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['economy'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const layoutId = preview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:layout:'))
+    .data.custom_id;
+  let layoutDeferred = false;
+  let layoutReply;
+  preview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutId,
+    values: ['button_divider_on'],
+    deferUpdate: async () => { layoutDeferred = true; },
+    editReply: async (payload) => { layoutReply = payload; return payload; },
+  }), { db: env.db });
+  assert.equal(layoutDeferred, true);
+  assert.ok(layoutReply);
+
+  const saveButton = preview.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'));
+  let saveDeferred = false;
+  let saveReply;
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: saveButton.data.custom_id,
+    deferUpdate: async () => { saveDeferred = true; },
+    editReply: async (payload) => { saveReply = payload; return payload; },
+  }), { db: env.db });
+  assert.equal(saveDeferred, true);
+  assert.match(saveReply.content, /customization saved/i);
+});
+
 test('panel editor clears inherited author text when the saved override is blank', (t) => {
   const env = setup(t);
   env.db.prepare(`
@@ -1622,7 +1688,34 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       const payload = await renderPanelPayload(env.db, 'social_update', env.client);
       assert.match(JSON.stringify(payload), /GV GR Creator/);
       assert.match(JSON.stringify(payload), /Example livestream/);
-      assert.match(JSON.stringify(payload), /https:\/\/www\.youtube\.com\/watch\?v=preview/);
+      assert.match(JSON.stringify(payload), /gv:social:open:youtube:/);
+      assert.match(JSON.stringify(payload), /"style":4/);
+    });
+
+    test('TikTok Social Update editor saves the custom like reply', async (t) => {
+      const env = setup(t);
+      let opened;
+      await openPanelEditorForPanel({
+        user: { id: managerId },
+        guild: env.guild,
+        guildId: config.SERVER_ID,
+        reply: async (payload) => { opened = payload; return payload; },
+      }, { db: env.db }, 'social_update_tiktok');
+      const likeButton = opened.components.flatMap((row) => row.components)
+        .find((button) => button.data.custom_id.includes(':social_like:'));
+      assert.ok(likeButton);
+      const modal = await handlePanelEditorButton(managerInteraction(env, {
+        customId: likeButton.data.custom_id,
+        showModal: async (payload) => payload,
+      }), { db: env.db });
+      assert.match(modal.data.custom_id, /:social_like:/);
+      await handlePanelEditorModal(managerInteraction(env, {
+        customId: modal.data.custom_id,
+        fields: { getTextInputValue: () => 'Thanks for liking! Your $150 reward is ready.' },
+        update: async (payload) => payload,
+      }), { db: env.db });
+      assert.equal(getConfigValue(env.db, 'SOCIAL_TIKTOK_LIKE_REPLY'),
+        'Thanks for liking! Your $150 reward is ready.');
     });
     await handlePanelEditorChannelSelect(channelInteraction, { db: env.db });
     const saveButton = preview.components.flatMap((row) => row.components)

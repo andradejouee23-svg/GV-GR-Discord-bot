@@ -733,6 +733,9 @@ async function validatePanelEmojiAvailability(db, guild, panel) {
     ...panelButtons(db, panel.panel_id).map((button) => button.emoji),
     ...(panelDropdown(db, panel.panel_id)?.options ?? []).map((option) => option.emoji),
   ];
+  const reviewSettings = require('./panelReviews').getPanelReviewSettings(db, panel.guild_id, panel.panel_id);
+  emojiValues.push(reviewSettings.buttonEmoji, reviewSettings.filledEmoji,
+    reviewSettings.emptyEmoji, reviewSettings.successEmoji);
   for (const value of emojiValues) {
     const custom = String(value ?? '').match(/^<(a?):[A-Za-z0-9_]{2,32}:(\d{17,20})>$/);
     if (!custom) continue;
@@ -1702,6 +1705,12 @@ async function handleCustomPanelButton(interaction, ctx) {
   }
   if (action === 'layout_back') return interaction.update(customPanelDetailsPayload(ctx.db, panel));
   if (action === 'preview') {
+    const emojiError = await validatePanelEmojiAvailability(ctx.db, interaction.guild, panel);
+    if (emojiError) {
+      return interaction.deferred
+        ? interaction.editReply({ content: emojiError, embeds: [], components: [] })
+        : interaction.reply({ content: emojiError, ephemeral: true });
+    }
     const payload = panelPreviewPayload(ctx.db, panel, {
       disabled: true,
       includeActionDetails: true,

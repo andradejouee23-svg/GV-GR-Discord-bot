@@ -456,6 +456,7 @@ const commandBuilders = [
       ))
       .addStringOption((option) => option.setName('url').setDescription('Channel or profile URL').setRequired(true).setMaxLength(512))
       .addStringOption((option) => option.setName('name').setDescription('Display name').setRequired(true).setMaxLength(100))
+      .addStringOption((option) => option.setName('avatar-url').setDescription('Optional channel profile image HTTPS URL').setMaxLength(512))
       .addChannelOption((option) => option.setName('channel').setDescription('Destination Discord channel').setRequired(true).addChannelTypes(ChannelType.GuildText))),
 ];
 

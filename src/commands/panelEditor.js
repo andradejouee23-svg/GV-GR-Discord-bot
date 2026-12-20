@@ -77,6 +77,7 @@ const panelDefinitions = {
   reaction_gate_denied: { label: 'Reaction Gate Not Reacted', title: '🔒 Reaction Required', description: '{{member}}, please react with {{required_reaction}} to [the required message]({{reaction_message_url}}) before viewing **{{destination_panel}}**. After reacting, press the panel button again.', color: '#E6B83F', buttonPosition: 'inside', buttonDividerEnabled: true },
   role_gate_denied: { label: 'Role Gate Denied', title: '🔒 Role Required', description: '{{member}}, you need the **{{required_role}}** role to use this action.', color: '#E04B4B', buttonPosition: 'inside' },
   social_update: { label: 'Social Update', title: '{{content_title}}', description: '{{author_name}} • {{content_type}}', color: '#4388D1', buttonPosition: 'inside', buttonDividerEnabled: true },
+  social_update_tiktok: { label: 'TikTok Social Update', title: '{{content_title}}', description: '{{author_name}} • {{content_type}}', color: '#FE2C55', buttonPosition: 'inside', buttonDividerEnabled: true },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
 };
 const reactionGatePanelKeys = new Set([
@@ -124,6 +125,7 @@ const panelTemplateVariableGuide = {
   reaction_gate_denied: ['{{member}} — member mention', '{{required_reaction}} — exact required reaction', '{{reaction_message_url}} — clickable link to the required message', '{{destination_panel}} — destination custom panel name'],
   role_gate_denied: ['{{required_role}} — required role name', '{{required_role_id}} — required role ID', '{{action_name}} — protected action'],
   social_update: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{viewer_count}} — viewer/play count', '{{like_count}} — like count', '{{follower_count}} — follower/subscriber count', '{{platform}} — YouTube or TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
+  social_update_tiktok: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{social_like_progress}} — ten-step like progress', '{{social_like_count}} — unique TikTok likes', '{{platform}} — TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
 };
 const commonPanelVariables = [
   '{{member}} — member mention',
@@ -146,6 +148,18 @@ function isHttpsUrl(value) {
   if (!value) return true;
   try { const url = new URL(value); return url.protocol === 'https:' && Boolean(url.hostname) && !url.username && !url.password; }
   catch { return false; }
+}
+
+async function validateEmojiAvailability(guild, emoji) {
+  if (!emoji) return null;
+  const custom = String(emoji).match(/^<(a?):[A-Za-z0-9_]{2,32}:(\d{17,20})>$/);
+  if (!custom || !guild?.emojis?.fetch) return null;
+  try {
+    await guild.emojis.fetch(custom[2]);
+    return null;
+  } catch {
+    return `The custom emoji ${emoji} is unavailable to this bot in the current server.`;
+  }
 }
 
 function interpolatePanelText(value, variables = {}) {
@@ -176,6 +190,8 @@ function panelVariables(variables = {}) {
     content_url: '',
     content_type: '',
     published_at: '',
+    social_like_count: '0',
+    social_like_progress: '▱▱▱▱▱▱▱▱▱▱ 0 likes',
     server_name: '',
     server_id: config.SERVER_ID,
     current_time: `<t:${now}:F>`,
@@ -407,10 +423,22 @@ function saveDraft(db, draftId, actorId, data) {
 }
 
 function panelMenu() {
-  return [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-    .setCustomId('gv:panel_editor:select')
-    .setPlaceholder('Choose a panel to customize')
-    .addOptions(Object.entries(panelDefinitions).map(([value, panel]) => ({ label: panel.label, value, description: panel.title.slice(0, 100) }))))];
+  const entries = Object.entries(panelDefinitions);
+  return entries.reduce((rows, entry, index) => {
+    const rowIndex = Math.floor(index / 25);
+    if (!rows[rowIndex]) {
+      rows[rowIndex] = new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(rowIndex ? `gv:panel_editor:select:${rowIndex}` : 'gv:panel_editor:select')
+        .setPlaceholder(rowIndex ? 'Choose another panel to customize' : 'Choose a panel to customize')
+        .addOptions([]));
+    }
+    rows[rowIndex].components[0].addOptions({
+      label: entry[1].label,
+      value: entry[0],
+      description: entry[1].title.slice(0, 100),
+    });
+    return rows;
+  }, []);
 }
 
 function baseEditorButtons(draft) {
@@ -502,6 +530,13 @@ function editorButtons(draft) {
       .setCustomId(`gv:panel_editor:reaction_gate:${draft.draft_id}`)
       .setLabel('Edit Reaction Gate')
       .setEmoji('🔒')
+      .setStyle(ButtonStyle.Secondary));
+  }
+  if (draft.panel_key === 'social_update_tiktok') {
+    extraButtons.push(new ButtonBuilder()
+      .setCustomId(`gv:panel_editor:social_like:${draft.draft_id}`)
+      .setLabel('Edit Like Reward & Reply')
+      .setEmoji('❤️')
       .setStyle(ButtonStyle.Secondary));
   }
   if (reactionGatePanelKeys.has(draft.panel_key)) {
@@ -608,6 +643,23 @@ function roleGateModal(db, draft) {
     }));
 }
 
+function socialLikeModal(db, draft) {
+  const reply = getConfigValue(db, 'SOCIAL_TIKTOK_LIKE_REPLY')
+    || 'Thanks for liking this TikTok video! Your $150 reward was added.';
+  return new ModalBuilder()
+    .setCustomId(`gv:panel_editor:modal:social_like:${draft.draft_id}`)
+    .setTitle('TikTok Like Reward')
+    .addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId('reply')
+        .setLabel('Custom thank-you reply')
+        .setStyle(TextInputStyle.Paragraph)
+        .setRequired(true)
+        .setMaxLength(500)
+        .setValue(reply),
+    ));
+}
+
 function editorPreview(draft) {
   const data = draft.data;
   if (draft.panel_key === 'session_quick_start') {
@@ -709,6 +761,8 @@ function editorPreview(draft) {
     content_url: 'https://www.youtube.com/watch?v=preview',
     content_type: 'LIVE',
     published_at: 'Just now',
+    social_like_count: '12',
+    social_like_progress: '▰▰▰▰▰▰▰▰▰▰ 12 likes',
     officer: '@Example Officer',
     officer_id: '234567890123456789',
     fine: '$500 Dollars',
@@ -1045,8 +1099,12 @@ async function renderPanelPayload(db, key, client, variables = {}) {
       panelDefinitions[key].description,
     );
     components = [];
-  } else if (key === 'social_update') {
-    return require('./socialUpdates').socialUpdatePreviewPayload(db, runtimeVariables);
+  } else if (key === 'social_update' || key === 'social_update_tiktok') {
+    return require('./socialUpdates').socialUpdatePreviewPayload(
+      db,
+      runtimeVariables,
+      key === 'social_update_tiktok' ? 'tiktok' : 'youtube',
+    );
   } else if (key === 'giveaway') {
     return require('./giveaways').giveawayPayload(db, {
       giveaway_id: '00000000-0000-4000-8000-000000000000',
@@ -1199,11 +1257,14 @@ async function saveConfiguration(interaction, ctx, draft) {
       ['SESSION_QUICK_START_BUTTON_POSITION', data.buttonPosition === 'outside' ? 'outside' : 'inside'],
     ]) setConfigValue(ctx.db, key, value);
     ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
-    return interaction.update({
+    const payload = {
       content: 'Quick Start session panel layout saved. These settings apply to the next session announcement.',
       embeds: [],
       components: [],
-    });
+    };
+    return interaction.deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.update(payload);
   }
   const now = new Date().toISOString();
   ctx.db.prepare(`
@@ -1241,7 +1302,10 @@ async function saveConfiguration(interaction, ctx, draft) {
       : refreshed.reason === 'no-existing-panel'
       ? ' The customization will apply the next time this panel is generated.'
       : ' Settings were saved; refresh the panel after checking its channel and bot permissions.';
-  return interaction.update({ content: `${panelDefinitions[draft.panel_key].label} customization saved.${note}`, embeds: [], components: [] });
+  const payload = { content: `${panelDefinitions[draft.panel_key].label} customization saved.${note}`, embeds: [], components: [] };
+  return interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(payload)
+    : interaction.update(payload);
 }
 
 async function openPanelEditor(interaction, ctx) {
@@ -1302,8 +1366,12 @@ function sessionActionsModal(draft) {
 }
 
 async function handlePanelEditorButton(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|role_gate|review):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
   if (!match) return null;
+  if (match[1] === 'save' && typeof interaction.deferUpdate === 'function') {
+    await interaction.deferUpdate();
+    interaction.deferred = true;
+  }
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
@@ -1340,6 +1408,12 @@ async function handlePanelEditorButton(interaction, ctx) {
     }
     return interaction.showModal(roleGateModal(ctx.db, draft));
   }
+  if (match[1] === 'social_like') {
+    if (draft.panel_key !== 'social_update_tiktok') {
+      return interaction.reply({ content: 'This action is only available for the TikTok Social Update panel.', ephemeral: true });
+    }
+    return interaction.showModal(socialLikeModal(ctx.db, draft));
+  }
   if (match[1] === 'color') return interaction.showModal(colorModal(draft));
   if (match[1] === 'image') return interaction.showModal(imageModal(draft));
   if (match[1] === 'position') {
@@ -1356,7 +1430,7 @@ async function handlePanelEditorButton(interaction, ctx) {
 }
 
 async function handlePanelEditorSelect(interaction, ctx) {
-  if (interaction.customId !== 'gv:panel_editor:select'
+  if (!interaction.customId.startsWith('gv:panel_editor:select')
     && !interaction.customId.startsWith('gv:panel_editor:button_position:')
     && !interaction.customId.startsWith('gv:panel_editor:layout:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
@@ -1392,6 +1466,10 @@ async function handlePanelEditorSelect(interaction, ctx) {
       if (typeof interaction.editReply === 'function') return interaction.editReply(preview);
       return interaction.update(preview);
     }
+    if (typeof interaction.deferUpdate === 'function') {
+      await interaction.deferUpdate();
+      interaction.deferred = true;
+    }
     const options = {
       title_divider_on: ['titleDividerEnabled', true],
       title_divider_off: ['titleDividerEnabled', false],
@@ -1401,7 +1479,10 @@ async function handlePanelEditorSelect(interaction, ctx) {
       button_divider_off: ['buttonDividerEnabled', false],
     };
     if (!options[option]) {
-      return interaction.reply({ content: 'Choose a valid image or button divider option.', ephemeral: true });
+      const payload = { content: 'Choose a valid image or button divider option.', ephemeral: true };
+      return interaction.deferred && typeof interaction.editReply === 'function'
+        ? interaction.editReply(payload)
+        : interaction.reply(payload);
     }
     const [key, value] = options[option];
     draft.data[key] = value;
@@ -1409,26 +1490,45 @@ async function handlePanelEditorSelect(interaction, ctx) {
       const payload = await renderPanelPayload(ctx.db, draft.panel_key, interaction.client);
       if (payload) applyPanelButtonPosition(payload, draft.data.buttonPosition, draft.data);
     } catch (error) {
-      return interaction.reply({ content: error.message, ephemeral: true });
+      const payload = { content: error.message, ephemeral: true };
+      return interaction.deferred && typeof interaction.editReply === 'function'
+        ? interaction.editReply(payload)
+        : interaction.reply(payload);
     }
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-    return interaction.update(editorPreview(draft));
+    const payload = editorPreview(draft);
+    return interaction.deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.update(payload);
   }
   const positionMatch = interaction.customId.match(/^gv:panel_editor:button_position:([a-f0-9]{32})$/);
   if (positionMatch) {
     const draft = getDraft(ctx.db, positionMatch[1], interaction.user.id);
     if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
     const [position] = interaction.values;
-    if (!['inside', 'outside'].includes(position)) return interaction.reply({ content: 'Choose inside or outside placement.', ephemeral: true });
+    if (!['inside', 'outside'].includes(position)) {
+      const payload = { content: 'Choose inside or outside placement.', ephemeral: true };
+      return interaction.reply(payload);
+    }
+    if (typeof interaction.deferUpdate === 'function') {
+      await interaction.deferUpdate();
+      interaction.deferred = true;
+    }
     try {
       const payload = await renderPanelPayload(ctx.db, draft.panel_key, interaction.client);
       if (payload) applyPanelButtonPosition(payload, position, draft.data);
     } catch (error) {
-      return interaction.reply({ content: error.message, ephemeral: true });
+      const payload = { content: error.message, ephemeral: true };
+      return interaction.deferred && typeof interaction.editReply === 'function'
+        ? interaction.editReply(payload)
+        : interaction.reply(payload);
     }
     draft.data.buttonPosition = position;
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-    return interaction.update(editorPreview(draft));
+    const payload = editorPreview(draft);
+    return interaction.deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.update(payload);
   }
   const panelKey = interaction.values[0];
   if (!panelDefinitions[panelKey]) return interaction.reply({ content: 'That panel type is not supported.', ephemeral: true });
@@ -1444,12 +1544,14 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
   interaction.deferred = true;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[1], interaction.user.id);
-  if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+  if (!draft) {
+    return interaction.editReply({ content: 'This panel edit expired. Run `/panel-editor` again.', embeds: [], components: [] });
+  }
   const channelId = interaction.values[0];
   let channel;
   try { channel = await interaction.client.channels.fetch(channelId); } catch {}
   if (!channel?.isTextBased() || channel.guildId !== interaction.guildId) {
-    return interaction.reply({ content: 'Choose a text channel in this server.', ephemeral: true });
+    return interaction.editReply({ content: 'Choose a text channel in this server.', embeds: [], components: [] });
   }
   draft.data.publishChannelId = channel.id;
   saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
@@ -1457,7 +1559,7 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
-  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_reward|session_link|session_actions|reaction_gate|role_gate|review):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_reward|session_link|session_actions|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
@@ -1503,6 +1605,8 @@ async function handlePanelEditorModal(interaction, ctx) {
       const requireReaction = interaction.fields.getCheckboxGroup('require-reaction').includes('required');
       const reactionMessageLink = interaction.fields.getTextInputValue('reaction-message-link').trim();
       const requiredReactionEmoji = interaction.fields.getTextInputValue('reaction-emoji').trim();
+      const emojiError = await validateEmojiAvailability(interaction.guild, requiredReactionEmoji);
+      if (emojiError) return interaction.reply({ content: emojiError, ephemeral: true });
       if (requireReaction && !require('./customPanels').parseReactionMessageTarget(
         interaction.guildId, reactionMessageLink, requiredReactionEmoji,
       )) {
@@ -1528,6 +1632,10 @@ async function handlePanelEditorModal(interaction, ctx) {
         interaction.fields.getTextInputValue('actions'),
       );
       if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
+      for (const button of parsed.buttons) {
+        const emojiError = await validateEmojiAvailability(interaction.guild, button.emoji);
+        if (emojiError) return interaction.reply({ content: emojiError, ephemeral: true });
+      }
       const hasReviewAction = parsed.buttons.some((button) => (
         button.type === 'feature' && button.value === 'review'
       ));
@@ -1555,6 +1663,8 @@ async function handlePanelEditorModal(interaction, ctx) {
       } catch {
         return interaction.reply({ content: 'Enter a valid Discord emoji for the link button.', ephemeral: true });
       }
+      const emojiError = await validateEmojiAvailability(interaction.guild, emoji);
+      if (emojiError) return interaction.reply({ content: emojiError, ephemeral: true });
       setConfigValue(ctx.db, 'SESSION_QUICK_START_BUTTON_URL', url || null);
       setConfigValue(ctx.db, 'SESSION_QUICK_START_BUTTON_URL_LABEL', label);
       setConfigValue(ctx.db, 'SESSION_QUICK_START_BUTTON_URL_EMOJI', emoji);
@@ -1582,6 +1692,10 @@ async function handlePanelEditorModal(interaction, ctx) {
         content: 'Enter yes or no, an optional label up to 80 characters, and valid Unicode/custom emojis. The rating symbols must be two emojis separated by |.',
         ephemeral: true,
       });
+    }
+    for (const emoji of [buttonEmoji, ...ratingEmojis, successEmoji]) {
+      const emojiError = await validateEmojiAvailability(interaction.guild, emoji);
+      if (emojiError) return interaction.reply({ content: emojiError, ephemeral: true });
     }
     const now = new Date().toISOString();
     ctx.db.prepare(`
@@ -1626,6 +1740,8 @@ async function handlePanelEditorModal(interaction, ctx) {
     const actionToken = interaction.fields.getTextInputValue('action').trim();
     const buttonLabel = interaction.fields.getTextInputValue('button-label').trim();
     const buttonEmoji = interaction.fields.getTextInputValue('button-emoji').trim();
+    const emojiError = await validateEmojiAvailability(interaction.guild, buttonEmoji);
+    if (emojiError) return interaction.reply({ content: emojiError, ephemeral: true });
     const parsed = require('./customPanels').parseRoleGateAction(
       ctx.db, interaction.guildId, `role_gate:${roleId};${actionToken}`,
     );
@@ -1673,6 +1789,17 @@ async function handlePanelEditorModal(interaction, ctx) {
       components: [],
     });
   }
+  if (match[1] === 'social_like') {
+    if (draft.panel_key !== 'social_update_tiktok') {
+      return interaction.reply({ content: 'This action is only available for the TikTok Social Update panel.', ephemeral: true });
+    }
+    const reply = interaction.fields.getTextInputValue('reply').trim();
+    if (!reply || reply.length > 500) {
+      return interaction.reply({ content: 'Enter a thank-you reply of 1 to 500 characters.', ephemeral: true });
+    }
+    setConfigValue(ctx.db, 'SOCIAL_TIKTOK_LIKE_REPLY', reply);
+    return interaction.update(editorPreview(draft));
+  }
   if (match[1] === 'reaction_gate') {
     if (!reactionGatePanelKeys.has(draft.panel_key)) {
       return interaction.reply({ content: 'This panel does not support a reaction-gate button.', ephemeral: true });
@@ -1682,6 +1809,10 @@ async function handlePanelEditorModal(interaction, ctx) {
     const destinationPanelId = interaction.fields.getTextInputValue('panel-id').trim();
     const buttonLabel = interaction.fields.getTextInputValue('button-label').trim();
     const buttonEmoji = interaction.fields.getTextInputValue('button-emoji').trim();
+    const emojiError = await validateEmojiAvailability(interaction.guild, buttonEmoji);
+    if (emojiError) return interaction.reply({ content: emojiError, ephemeral: true });
+    const requiredEmojiError = await validateEmojiAvailability(interaction.guild, requiredEmoji);
+    if (requiredEmojiError) return interaction.reply({ content: requiredEmojiError, ephemeral: true });
     if (!messageLink && !requiredEmoji && !destinationPanelId) {
       ctx.db.prepare('DELETE FROM panel_reaction_gate_actions WHERE guild_id = ? AND panel_key = ?')
         .run(interaction.guildId, draft.panel_key);
@@ -1767,6 +1898,10 @@ async function handlePanelEditorModal(interaction, ctx) {
         return { label: label.trim().slice(0, 80), emoji: emoji.trim().slice(0, 100) };
       }) : [];
       if (buttonLabels.some((item) => !item.label)) return interaction.reply({ content: 'Each button override line must include a label before the optional |emoji.', ephemeral: true });
+      for (const item of buttonLabels) {
+        const emojiError = await validateEmojiAvailability(interaction.guild, item.emoji);
+        if (emojiError) return interaction.reply({ content: emojiError, ephemeral: true });
+      }
       for (const item of buttonLabels) {
         if (!item.emoji) continue;
         try {

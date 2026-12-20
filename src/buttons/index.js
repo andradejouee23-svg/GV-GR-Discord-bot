@@ -7,9 +7,16 @@ const { handleEconomyButton } = require('../commands/economy');
 const { handlePoliceButton } = require('../commands/tickets');
 const { updateReport } = require('../commands/safety');
 const { handleStaffCenterButton, handleShiftReminder } = require('../commands/staffCenter');
+const { handleSocialLikeButton, handleSocialOpenButton } = require('../commands/socialUpdates');
 const { handlePermanentRoleGateButton } = require('../commands/panelEditor');
 
 async function handleButton(interaction, ctx) {
+  if (interaction.customId.startsWith('gv:social:like:')) {
+    return handleSocialLikeButton(interaction, ctx);
+  }
+  if (interaction.customId.startsWith('gv:social:open:youtube:')) {
+    return handleSocialOpenButton(interaction, ctx);
+  }
   if (interaction.customId.startsWith('gv:role_gate:permanent:')) {
     return handlePermanentRoleGateButton(interaction, ctx);
   }

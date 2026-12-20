@@ -229,7 +229,7 @@ if (requireSetup()) {
     connectFourTimerTask.unref();
     socialTaskTimer = setInterval(() => {
       processSocialUpdates(client, db).catch((error) => console.error('Social update processing failed:', error));
-    }, 5 * 60 * 1000);
+    }, 60 * 1000);
     socialTaskTimer.unref();
     try {
       await rest.put(

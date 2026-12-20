@@ -700,6 +700,17 @@ test('custom panel review actions preserve custom emoji and update the five-symb
   assert.match(JSON.stringify(latestPanel.components.map((component) => component.toJSON())), /Rating: ⭐☆☆☆☆/);
   assert.match((await castVote('panel-reviewer')).content, /already rated/i);
   assert.match((await castVote('panel-reviewer-2')).content, /⭐⭐☆☆☆/);
+  assert.match((await castVote('panel-reviewer-3')).content, /⭐⭐⭐☆☆/);
+  assert.match((await castVote('panel-reviewer-4')).content, /⭐⭐⭐⭐☆/);
+  assert.match((await castVote('panel-reviewer-5')).content, /🏆/);
+  assert.match(JSON.stringify(latestPanel.components.map((component) => component.toJSON())),
+    /Rating: 🏆 \(5\/5\)/);
+  const completedReviewButton = latestPanel.components
+    .flatMap((component) => component.components ?? [])
+    .find((component) => component.data?.custom_id === `gv:custom_panel:button:${buttonId}`);
+  assert.equal(completedReviewButton.data.disabled, true);
+  assert.equal(completedReviewButton.data.label, 'Rating Complete');
+  assert.equal(completedReviewButton.data.emoji.name, '🏆');
 });
 
 test('custom panel rating design is saved per panel and renders the framed meter', async (t) => {
@@ -1354,6 +1365,32 @@ test('panel publishing rejects custom emoji unavailable to the bot', async (t) =
   assert.match(reply.content, /custom emoji.*unavailable/i);
   assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?')
     .get(panelId).channel_id, null);
+});
+
+test('custom panel preview rejects custom emoji unavailable to the bot', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'f'.repeat(32);
+  insertPanel(db, { panelId });
+  const parsed = parsePanelButtons(db, guildId,
+    `Open|<:missing:12345678901234567>|primary|wallet`);
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, emoji, style, action_type, action_value)
+    VALUES (?, ?, 0, ?, ?, 'primary', 'feature', 'wallet')
+  `).run('f'.repeat(32), panelId, parsed.buttons[0].label, parsed.buttons[0].emoji);
+  let reply;
+  const interaction = {
+    ...managerInteraction(`gv:custom_panel:preview:${panelId}`, db, {}),
+    guild: {
+      ...managerGuild(),
+      emojis: { fetch: async () => { throw new Error('Unknown Emoji'); } },
+    },
+    deferReply: async () => { interaction.deferred = true; },
+    editReply: async (payload) => { reply = payload; return payload; },
+  };
+  await handleCustomPanelButton(interaction, { db });
+  assert.match(reply.content, /custom emoji.*unavailable/i);
 });
 
 test('custom panel archive is management-only and disables published controls', async (t) => {

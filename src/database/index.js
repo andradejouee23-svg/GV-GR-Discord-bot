@@ -801,6 +801,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       platform TEXT NOT NULL CHECK(platform IN ('youtube', 'tiktok')),
       channel_url TEXT NOT NULL,
       channel_name TEXT NOT NULL,
+      author_avatar_url TEXT NOT NULL DEFAULT '',
       destination_channel_id TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
       last_content_id TEXT,
@@ -818,8 +819,26 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       channel_key TEXT NOT NULL,
       content_id TEXT NOT NULL,
       content_url TEXT NOT NULL,
+      content_key TEXT,
+      content_json TEXT NOT NULL DEFAULT '{}',
+      channel_id TEXT,
+      message_id TEXT,
+      refresh_at TEXT,
+      refreshed_at TEXT,
       posted_at TEXT NOT NULL,
       PRIMARY KEY (guild_id, channel_key, content_id)
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS social_update_history_content_key
+      ON social_update_history(guild_id, content_key) WHERE content_key IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS social_likes (
+      guild_id TEXT NOT NULL,
+      content_key TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      amount INTEGER NOT NULL CHECK(amount >= 0),
+      liked_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, content_key, user_id)
     );
 
     CREATE TABLE IF NOT EXISTS panel_review_settings (
@@ -1183,6 +1202,32 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     if (!testingPanelColumns.has(column)) {
       db.exec(`ALTER TABLE testing_panels ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
     }
+
+    const socialChannelColumns = new Set(db.pragma('table_info(social_channels)').map((column) => column.name));
+    if (!socialChannelColumns.has('author_avatar_url')) {
+      db.exec("ALTER TABLE social_channels ADD COLUMN author_avatar_url TEXT NOT NULL DEFAULT ''");
+    }
+    const socialHistoryColumns = new Set(db.pragma('table_info(social_update_history)').map((column) => column.name));
+    if (!socialHistoryColumns.has('content_key')) {
+      db.exec('ALTER TABLE social_update_history ADD COLUMN content_key TEXT');
+    }
+    if (!socialHistoryColumns.has('content_json')) {
+      db.exec("ALTER TABLE social_update_history ADD COLUMN content_json TEXT NOT NULL DEFAULT '{}'");
+    }
+    for (const [column, definition] of [
+      ['channel_id', 'TEXT'],
+      ['message_id', 'TEXT'],
+      ['refresh_at', 'TEXT'],
+      ['refreshed_at', 'TEXT'],
+    ]) {
+      if (!socialHistoryColumns.has(column)) {
+        db.exec(`ALTER TABLE social_update_history ADD COLUMN ${column} ${definition}`);
+      }
+    }
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS social_update_history_content_key
+        ON social_update_history(guild_id, content_key) WHERE content_key IS NOT NULL;
+    `);
   }
   const testingQuestionColumns = new Set(db.pragma('table_info(testing_panel_questions)').map((column) => column.name));
   if (!testingQuestionColumns.has('image_url')) {
