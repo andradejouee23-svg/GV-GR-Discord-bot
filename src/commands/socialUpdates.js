@@ -28,6 +28,7 @@ const {
 const { fetchTwitchLatest } = require('../services/twitchApi');
 const {
   defaultSocialLikeReward,
+  getSocialLikeButtonSettings,
   getSocialLikeReply,
   getSocialLikeReward,
 } = require('../utils/socialLikes');
@@ -542,14 +543,16 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
   if (panel.buttonLabels[0]?.emoji) linkButton.setEmoji(panel.buttonLabels[0].emoji);
   const actionButtons = [linkButton];
   if (update.contentType !== 'live' || isTwitch) {
-    actionButtons.push(new ButtonBuilder()
+    const likeButtonSettings = getSocialLikeButtonSettings(db, update.platform);
+    const likeButton = new ButtonBuilder()
       .setCustomId(`gv:social:like:${contentKey}`)
-      .setLabel(`${isTwitch ? 'Send Love' : 'Like Video'} • +$${likeReward}`)
-      .setEmoji(isTwitch ? '💜' : '❤️')
-      .setStyle(ButtonStyle.Primary));
+      .setEmoji(likeButtonSettings.emoji)
+      .setStyle(ButtonStyle.Primary);
+    if (likeButtonSettings.label) likeButton.setLabel(likeButtonSettings.label);
+    actionButtons.push(likeButton);
   }
   const actionRow = new ActionRowBuilder().addComponents(actionButtons);
-  if (componentsV2 || isTwitch) {
+  if (componentsV2 || ['youtube', 'tiktok', 'twitch'].includes(update.platform)) {
     const container = new ContainerBuilder().setAccentColor(accentColor);
     if (variables.author_avatar) {
       container.addSectionComponents(new SectionBuilder()

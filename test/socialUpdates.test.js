@@ -37,6 +37,12 @@ function createStore(t) {
   return db;
 }
 
+function findSocialLikeButton(payload) {
+  return payload.components.flatMap((container) => container.components ?? [])
+    .flatMap((component) => component.components ?? [component])
+    .find((component) => component.data?.custom_id?.startsWith('gv:social:like:'));
+}
+
 test('social channel migration preserves existing channels and enables Twitch', (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-twitch-migration-'));
   const filename = path.join(directory, 'social.sqlite');
@@ -149,11 +155,14 @@ test('social update payload renders author, title, thumbnail, counts, and link',
     assert.match(serialized, /TikTok Creator/);
     assert.match(serialized, /TikTok Update/);
     assert.match(serialized, /▱▱▱▱▱▱▱▱▱▱ 0 likes/);
-    assert.match(serialized, /Like Video • \+\$150/);
+    const likeButton = findSocialLikeButton(payload);
+    assert.equal(likeButton.data.label, undefined);
+    assert.equal(likeButton.data.emoji.name, '❤️');
     assert.doesNotMatch(serialized, /Viewer\/Play count|Follower count/);
-    const embed = payload.embeds[0].toJSON();
-    assert.equal(embed.author.name, 'TikTok • TikTok Creator');
-    assert.equal(embed.author.icon_url, 'https://cdn.example.com/tiktok-avatar.png');
+    assert.equal(payload.flags, require('discord.js').MessageFlags.IsComponentsV2);
+    assert.deepEqual(payload.embeds, []);
+    assert.equal(payload.components[0].toJSON().components[0].accessory.media.url,
+      'https://cdn.example.com/tiktok-avatar.png');
   });
 
   test('TikTok like grants $150 once and refreshes progress', async (t) => {
@@ -219,13 +228,16 @@ test('social update payload renders author, title, thumbnail, counts, and link',
   assert.match(serialized, /https:\/\/cdn\.example\.com\/thumbnail\.png/);
   assert.match(serialized, /"style":5/);
   assert.match(serialized, /"url":"https:\/\/www\.youtube\.com\/watch\?v=video-id"/);
-  assert.match(serialized, /Like Video • \+\$150/);
   assert.match(serialized, /GV GR like support/);
-  const embed = payload.embeds[0].toJSON();
-  assert.equal(embed.author.name, 'YouTube • GV GR Creator');
-  assert.equal(embed.author.icon_url, 'https://cdn.example.com/avatar.png');
-  assert.equal(embed.image.url, 'https://cdn.example.com/thumbnail.png');
-  assert.doesNotMatch(JSON.stringify(embed.image), /avatar\.png/);
+  const likeButton = findSocialLikeButton(payload);
+  assert.equal(likeButton.data.label, undefined);
+  assert.equal(likeButton.data.emoji.name, '❤️');
+  assert.equal(payload.flags, require('discord.js').MessageFlags.IsComponentsV2);
+  assert.deepEqual(payload.embeds, []);
+  const container = payload.components[0].toJSON();
+  assert.equal(container.components[0].accessory.media.url, 'https://cdn.example.com/avatar.png');
+  const gallery = container.components.find((component) => component.type === 12);
+  assert.equal(gallery.items[0].media.url, 'https://cdn.example.com/thumbnail.png');
   assert.doesNotMatch(serialized, /gv:social:open:youtube:/);
 });
 
@@ -287,8 +299,33 @@ test('Twitch live panels use the separate purple template and a heart support co
   assert.equal((serialized.match(/💜 .*♡.* ✦ 0 likes/g) ?? []).length, 1);
   assert.match(serialized, /https:\/\/cdn\.example\.com\/twitch-live\.png/);
   assert.equal(container.components.at(-1).type, 1);
-  assert.match(serialized, /Send Love • \+\$150/);
+  const likeButton = findSocialLikeButton(payload);
+  assert.equal(likeButton.data.label, undefined);
+  assert.equal(likeButton.data.emoji.name, '💜');
   assert.match(serialized, /"url":"https:\/\/www\.twitch\.tv\/gvgr"/);
+});
+
+test('social like buttons use separately configurable emojis and optional labels', (t) => {
+  const db = createStore(t);
+  setConfigValue(db, 'SOCIAL_YOUTUBE_LIKE_BUTTON_LABEL', 'Support');
+  setConfigValue(db, 'SOCIAL_YOUTUBE_LIKE_BUTTON_EMOJI', '⭐');
+  setConfigValue(db, 'SOCIAL_TIKTOK_LIKE_BUTTON_LABEL', '');
+  setConfigValue(db, 'SOCIAL_TIKTOK_LIKE_BUTTON_EMOJI', '💚');
+  const update = {
+    contentId: 'custom-like-button',
+    contentUrl: 'https://example.com/post',
+    contentTitle: 'Post title',
+    authorName: 'Creator',
+    contentType: 'video',
+  };
+  const youtube = socialUpdatePayload(db, { ...update, platform: 'youtube' });
+  const tiktok = socialUpdatePayload(db, { ...update, platform: 'tiktok' });
+  const youtubeLike = findSocialLikeButton(youtube);
+  const tiktokLike = findSocialLikeButton(tiktok);
+  assert.equal(youtubeLike.data.label, 'Support');
+  assert.equal(youtubeLike.data.emoji.name, '⭐');
+  assert.equal(tiktokLike.data.label, undefined);
+  assert.equal(tiktokLike.data.emoji.name, '💚');
 });
 
 test('Twitch polling posts a live event to the configured Discord destination', async (t) => {
@@ -1028,7 +1065,9 @@ test('TikTok polling posts a separate TikTok panel once', async (t) => {
   assert.equal(sent.length, 1);
   const serialized = JSON.stringify(sent[0]);
   assert.match(serialized, /TikTok Poll/);
-  assert.match(serialized, /Like Video • \+\$150/);
+  const likeButton = findSocialLikeButton(sent[0]);
+  assert.equal(likeButton.data.label, undefined);
+  assert.equal(likeButton.data.emoji.name, '❤️');
   assert.doesNotMatch(serialized, /Viewer\/Play count|Follower count/);
   assert.match(serialized, /https:\/\/cdn\.example\.com\/profile\.png/);
 });

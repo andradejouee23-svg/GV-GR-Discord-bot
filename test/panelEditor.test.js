@@ -1717,7 +1717,11 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       const payload = await renderPanelPayload(env.db, 'social_update', env.client);
       assert.match(JSON.stringify(payload), /GV GR Creator/);
       assert.match(JSON.stringify(payload), /Example livestream/);
-      assert.match(JSON.stringify(payload), /Like Video • \+\$150/);
+      const likeButton = payload.components[0].components
+        .flatMap((component) => component.components ?? [])
+        .find((button) => button.data.custom_id?.startsWith('gv:social:like:'));
+      assert.equal(likeButton.data.label, undefined);
+      assert.equal(likeButton.data.emoji.name, '❤️');
       assert.match(JSON.stringify(payload), /"style":5/);
       assert.doesNotMatch(JSON.stringify(payload), /gv:social:open:youtube:/);
     });
@@ -1742,12 +1746,18 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       const inputs = modal.components.map((row) => row.components[0]);
       assert.equal(inputs[0].data.custom_id, 'reward');
       assert.equal(inputs[0].data.value, '150');
-      assert.equal(inputs[1].data.custom_id, 'reply');
+      assert.equal(inputs[1].data.custom_id, 'button-emoji');
+      assert.equal(inputs[1].data.value, '❤️');
+      assert.equal(inputs[2].data.custom_id, 'button-label');
+      assert.equal(inputs[2].data.required, false);
+      assert.equal(inputs[3].data.custom_id, 'reply');
       await handlePanelEditorModal(managerInteraction(env, {
         customId: modal.data.custom_id,
         fields: {
           getTextInputValue: (key) => ({
             reward: '250',
+            'button-emoji': '💚',
+            'button-label': '',
             reply: 'Thanks for liking! Your $250 reward is ready.',
           }[key]),
         },
@@ -1756,6 +1766,8 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       assert.equal(getConfigValue(env.db, 'SOCIAL_LIKE_REWARD'), 250);
       assert.equal(getConfigValue(env.db, 'SOCIAL_TIKTOK_LIKE_REPLY'),
         'Thanks for liking! Your $250 reward is ready.');
+      assert.equal(getConfigValue(env.db, 'SOCIAL_TIKTOK_LIKE_BUTTON_EMOJI'), '💚');
+      assert.equal(getConfigValue(env.db, 'SOCIAL_TIKTOK_LIKE_BUTTON_LABEL'), '');
 
       let youtubeOpened;
       await openPanelEditorForPanel({
@@ -1771,13 +1783,15 @@ test('Panel Editor channel selection acknowledges before authorization and updat
         customId: youtubeLikeButton.data.custom_id,
         showModal: async (payload) => payload,
       }), { db: env.db });
-      assert.match(youtubeModal.data.title, /YouTube Like Reward/);
+      assert.match(youtubeModal.data.title, /YouTube Like Button & Reward/);
       assert.equal(youtubeModal.components[0].components[0].data.value, '250');
       await handlePanelEditorModal(managerInteraction(env, {
         customId: youtubeModal.data.custom_id,
         fields: {
           getTextInputValue: (key) => ({
             reward: '250',
+            'button-emoji': '⭐',
+            'button-label': 'Support',
             reply: 'Thanks for supporting GV GR on YouTube!',
           }[key]),
         },
@@ -1785,6 +1799,8 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       }), { db: env.db });
       assert.equal(getConfigValue(env.db, 'SOCIAL_YOUTUBE_LIKE_REPLY'),
         'Thanks for supporting GV GR on YouTube!');
+      assert.equal(getConfigValue(env.db, 'SOCIAL_YOUTUBE_LIKE_BUTTON_EMOJI'), '⭐');
+      assert.equal(getConfigValue(env.db, 'SOCIAL_YOUTUBE_LIKE_BUTTON_LABEL'), 'Support');
     });
 
     test('Twitch has its own purple panel editor and like-reply setting', async (t) => {
@@ -1810,12 +1826,14 @@ test('Panel Editor channel selection acknowledges before authorization and updat
         customId: likeButton.data.custom_id,
         showModal: async (payload) => payload,
       }), { db: env.db });
-      assert.match(modal.data.title, /Twitch Like Reward/);
+      assert.match(modal.data.title, /Twitch Like Button & Reward/);
       await handlePanelEditorModal(managerInteraction(env, {
         customId: modal.data.custom_id,
         fields: {
           getTextInputValue: (key) => ({
             reward: '200',
+            'button-emoji': '🟣',
+            'button-label': 'Send Love',
             reply: 'Thanks for sending GV GR some love!',
           }[key]),
         },
@@ -1823,6 +1841,8 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       }), { db: env.db });
       assert.equal(getConfigValue(env.db, 'SOCIAL_TWITCH_LIKE_REPLY'),
         'Thanks for sending GV GR some love!');
+      assert.equal(getConfigValue(env.db, 'SOCIAL_TWITCH_LIKE_BUTTON_EMOJI'), '🟣');
+      assert.equal(getConfigValue(env.db, 'SOCIAL_TWITCH_LIKE_BUTTON_LABEL'), 'Send Love');
     });
     await handlePanelEditorChannelSelect(channelInteraction, { db: env.db });
     const saveButton = preview.components.flatMap((row) => row.components)

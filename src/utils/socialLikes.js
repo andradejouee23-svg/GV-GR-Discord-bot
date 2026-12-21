@@ -1,6 +1,23 @@
 const { getConfigValue } = require('./discord');
 
 const defaultSocialLikeReward = 150;
+const socialLikeButtonSettings = {
+  youtube: {
+    labelKey: 'SOCIAL_YOUTUBE_LIKE_BUTTON_LABEL',
+    emojiKey: 'SOCIAL_YOUTUBE_LIKE_BUTTON_EMOJI',
+    defaultEmoji: '❤️',
+  },
+  tiktok: {
+    labelKey: 'SOCIAL_TIKTOK_LIKE_BUTTON_LABEL',
+    emojiKey: 'SOCIAL_TIKTOK_LIKE_BUTTON_EMOJI',
+    defaultEmoji: '❤️',
+  },
+  twitch: {
+    labelKey: 'SOCIAL_TWITCH_LIKE_BUTTON_LABEL',
+    emojiKey: 'SOCIAL_TWITCH_LIKE_BUTTON_EMOJI',
+    defaultEmoji: '💜',
+  },
+};
 
 function getSocialLikeReward(db) {
   const reward = getConfigValue(db, 'SOCIAL_LIKE_REWARD');
@@ -15,6 +32,25 @@ function socialLikeReplyKey(platform) {
     tiktok: 'SOCIAL_TIKTOK_LIKE_REPLY',
     twitch: 'SOCIAL_TWITCH_LIKE_REPLY',
   }[platform] ?? 'SOCIAL_TIKTOK_LIKE_REPLY';
+}
+
+function socialLikeButtonSettingKeys(platform) {
+  const settings = socialLikeButtonSettings[platform];
+  if (!settings) throw new Error(`Unsupported social like button platform: ${platform}`);
+  return { label: settings.labelKey, emoji: settings.emojiKey };
+}
+
+function getSocialLikeButtonSettings(db, platform) {
+  const settings = socialLikeButtonSettings[platform];
+  if (!settings) throw new Error(`Unsupported social like button platform: ${platform}`);
+  const savedLabel = getConfigValue(db, settings.labelKey);
+  const savedEmoji = getConfigValue(db, settings.emojiKey);
+  return {
+    label: typeof savedLabel === 'string' ? savedLabel.trim() : '',
+    emoji: typeof savedEmoji === 'string' && savedEmoji.trim()
+      ? savedEmoji.trim()
+      : settings.defaultEmoji,
+  };
 }
 
 function getSocialLikeReply(db, platform, reward = getSocialLikeReward(db)) {
@@ -33,5 +69,7 @@ module.exports = {
   defaultSocialLikeReward,
   getSocialLikeReply,
   getSocialLikeReward,
+  getSocialLikeButtonSettings,
+  socialLikeButtonSettingKeys,
   socialLikeReplyKey,
 };

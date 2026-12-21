@@ -21,8 +21,10 @@ const { ensureManagement } = require('./staff');
 const { getConfigValue, makeEmbed, setConfigValue, validId } = require('../utils/discord');
 const { parseDiscordEmoji } = require('../utils/emoji');
 const {
+  getSocialLikeButtonSettings,
   getSocialLikeReply,
   getSocialLikeReward,
+  socialLikeButtonSettingKeys,
   socialLikeReplyKey,
 } = require('../utils/socialLikes');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
@@ -556,7 +558,7 @@ function editorButtons(draft) {
   if (['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
     extraButtons.push(new ButtonBuilder()
       .setCustomId(`gv:panel_editor:social_like:${draft.draft_id}`)
-      .setLabel('Edit Like Reward & Reply')
+      .setLabel('Edit Like Button & Reward')
       .setEmoji('❤️')
       .setStyle(ButtonStyle.Secondary));
   }
@@ -671,9 +673,18 @@ function socialLikeModal(db, draft) {
   const platformName = platform === 'youtube' ? 'YouTube' : platform === 'tiktok' ? 'TikTok' : 'Twitch';
   const reward = getSocialLikeReward(db);
   const reply = getSocialLikeReply(db, platform, reward);
+  const button = getSocialLikeButtonSettings(db, platform);
+  const buttonLabelInput = new TextInputBuilder()
+    .setCustomId('button-label')
+    .setLabel('Optional button label (blank = emoji only)')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(false)
+    .setMaxLength(80)
+    .setPlaceholder('Leave blank to show only the emoji');
+  if (button.label) buttonLabelInput.setValue(button.label);
   return new ModalBuilder()
     .setCustomId(`gv:panel_editor:modal:social_like:${draft.draft_id}`)
-    .setTitle(`${platformName} Like Reward`)
+    .setTitle(`${platformName} Like Button & Reward`)
     .addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
@@ -683,6 +694,18 @@ function socialLikeModal(db, draft) {
           .setRequired(true)
           .setMaxLength(10)
           .setValue(String(reward)),
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('button-emoji')
+          .setLabel('Like button emoji')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(100)
+          .setValue(button.emoji),
+      ),
+      new ActionRowBuilder().addComponents(
+        buttonLabelInput,
       ),
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
@@ -1850,11 +1873,34 @@ async function handlePanelEditorModal(interaction, ctx) {
     if (!reply || reply.length > 500) {
       return interaction.reply({ content: 'Enter a thank-you reply of 1 to 500 characters.', ephemeral: true });
     }
+    const buttonEmoji = interaction.fields.getTextInputValue('button-emoji').trim();
+    const buttonLabel = interaction.fields.getTextInputValue('button-label').trim();
+    if (!buttonLabel && !buttonEmoji) {
+      return interaction.reply({ content: 'Enter an emoji for the like button.', ephemeral: true });
+    }
+    if (buttonLabel.length > 80) {
+      return interaction.reply({ content: 'The optional button label must be 80 characters or fewer.', ephemeral: true });
+    }
+    const emojiError = await validateEmojiAvailability(interaction.guild, buttonEmoji);
+    if (emojiError) return interaction.reply({ content: emojiError, ephemeral: true });
+    try {
+      const button = new ButtonBuilder()
+        .setCustomId('gv:panel_editor:like_emoji_validate')
+        .setStyle(ButtonStyle.Primary)
+        .setEmoji(buttonEmoji);
+      if (buttonLabel) button.setLabel(buttonLabel);
+      button.toJSON();
+    } catch {
+      return interaction.reply({ content: 'Enter a valid Discord emoji and an optional label up to 80 characters.', ephemeral: true });
+    }
     const platform = draft.panel_key === 'social_update'
       ? 'youtube'
       : draft.panel_key === 'social_update_tiktok' ? 'tiktok' : 'twitch';
     setConfigValue(ctx.db, 'SOCIAL_LIKE_REWARD', reward);
     setConfigValue(ctx.db, socialLikeReplyKey(platform), reply);
+    const buttonKeys = socialLikeButtonSettingKeys(platform);
+    setConfigValue(ctx.db, buttonKeys.emoji, buttonEmoji);
+    setConfigValue(ctx.db, buttonKeys.label, buttonLabel);
     return interaction.update(editorPreview(draft));
   }
   if (match[1] === 'reaction_gate') {
