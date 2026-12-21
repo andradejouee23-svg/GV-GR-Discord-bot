@@ -22,7 +22,7 @@ test('management-only top-level commands are registered after player-facing comm
     'staff-panel', 'clear-bot-messages', 'management-dashboard', 'panel-editor',
     'forms', 'owner-dashboard', 'staffwarn', 'staffnotes', 'staffhistory',
     'staffannounce', 'mod', 'staffconfig', 'police-dashboard', 'townjobs', 'salary',
-    'giveaway', 'emergency', 'social',
+    'giveaway', 'emergency', 'social', 'insurance', 'video-report',
   ];
   const lastPlayerCommand = Math.max(...commands
     .map((command, index) => managementNames.includes(command.name) ? -1 : index));

@@ -686,7 +686,7 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
       : `posted a new video on ${platformName}!`,
     social_like_count: communityLikeCount.toLocaleString('en-US'),
     social_like_progress: isVideoReport
-      ? '💚 GV GR VIDEO SUPPORT ╞🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩╡ COMPLETE'
+      ? ''
       : socialLikeProgress(
         communityLikeCount,
         update.platform,
@@ -717,8 +717,8 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
       + `Subscriber count: ${variables.subscriber_count}`
     : isTwitch
     ? update.contentType === 'live'
-      ? `🎮 ${variables.game_name || 'Live on Twitch'}\n👀 ${variables.viewer_count} watching`
-      : `▶️ ${variables.viewer_count} views`
+      ? `🎮 ${variables.game_name || 'Live on Twitch'}\n👀 Twitch viewers: ${variables.viewer_count} watching`
+      : `▶️ Twitch video views: ${variables.viewer_count}`
     : isTikTok ? ''
       : `Viewer/Play count: ${variables.viewer_count}\n`
         + `Like count: ${variables.like_count}\n`
@@ -737,7 +737,8 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
     .setURL(variables.content_url);
   if (panel.buttonLabels[0]?.emoji) linkButton.setEmoji(panel.buttonLabels[0].emoji);
   const actionButtons = [linkButton];
-  const supportsLikes = update.contentType !== 'live' || isYouTubeLive || isTwitch;
+  const supportsLikes = !isVideoReport
+    && (update.contentType !== 'live' || isYouTubeLive || isTwitch);
   if (supportsLikes) {
     const likeButtonSettings = getSocialLikeButtonSettings(
       db, update.platform, isYouTubeLive ? '💚' : undefined,
@@ -822,8 +823,8 @@ async function postSocialUpdate(client, db, channel, update) {
   }
 
   const likeReward = getSocialLikeReward(db);
-  const supportsLikes = update.contentType !== 'live'
-    || update.platform === 'youtube' || update.platform === 'twitch';
+  const supportsLikes = update.panelKey !== 'video_report'
+    && (update.contentType !== 'live' || update.platform === 'youtube' || update.platform === 'twitch');
   const savedUpdate = !supportsLikes ? update : {
     ...update,
     likeReward,
@@ -921,7 +922,7 @@ async function handleSocialLikeButton(interaction, ctx) {
   if (!match) return null;
   const contentKey = match[1];
   const history = ctx.db.prepare(`
-    SELECT content_json FROM social_update_history
+    SELECT content_json, channel_key, content_id FROM social_update_history
     WHERE guild_id = ? AND content_key = ?
   `).get(interaction.guildId, contentKey);
   if (!history) {
@@ -934,6 +935,9 @@ async function handleSocialLikeButton(interaction, ctx) {
   }
   if (!['youtube', 'tiktok', 'twitch'].includes(update.platform)) {
     return interaction.reply({ content: 'This social update does not support likes.', ephemeral: true });
+  }
+  if (update.panelKey === 'video_report') {
+    return interaction.reply({ content: 'Video Reports no longer have a rating button.', ephemeral: true });
   }
   const reward = Number.isSafeInteger(update.likeReward) && update.likeReward >= 1
     && update.likeReward <= 1_000_000_000
@@ -988,6 +992,13 @@ async function handleSocialLikeButton(interaction, ctx) {
   if (result.alreadyLiked) {
     return interaction.editReply({ content: 'You already liked this update.' });
   }
+  let countRefreshFailed = false;
+  try {
+    update = await refreshSocialCountersForLike(ctx.db, history, interaction.guildId, contentKey, update);
+  } catch (error) {
+    countRefreshFailed = true;
+    console.error(`Could not refresh ${update.platform} counters ${contentKey}:`, error.message);
+  }
   try {
     await interaction.message.edit(socialUpdatePayload(ctx.db, {
       ...update,
@@ -1001,8 +1012,51 @@ async function handleSocialLikeButton(interaction, ctx) {
   const reply = update.likeReply
     || getSocialLikeReply(ctx.db, update.platform, reward, update.contentType);
   return interaction.editReply({
-    content: `${reply}\n**Wallet:** ${result.walletAfter.toLocaleString('en-US')} Dollars`,
+    content: `${reply}\n**Wallet:** ${result.walletAfter.toLocaleString('en-US')} Dollars${countRefreshFailed ? '\nCounts could not be refreshed right now.' : ''}`,
   });
+}
+
+async function refreshSocialCountersForLike(db, history, guildId, contentKey, update, now = new Date()) {
+  if (!['youtube', 'twitch'].includes(update.platform)) return update;
+  if (update.platform === 'youtube' && !process.env.YOUTUBE_API_KEY) return update;
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowIso = nowDate.toISOString();
+  const cutoffIso = new Date(nowDate.getTime() - 60_000).toISOString();
+  const claimed = db.prepare(`
+    UPDATE social_update_history SET counter_refreshed_at = ?
+    WHERE guild_id = ? AND content_key = ?
+      AND (counter_refreshed_at IS NULL OR counter_refreshed_at <= ?)
+  `).run(nowIso, guildId, contentKey, cutoffIso);
+  if (!claimed.changes) return update;
+
+  let stats;
+  if (update.platform === 'youtube') {
+    const channel = db.prepare(`
+      SELECT channel_url FROM social_channels WHERE guild_id = ? AND channel_key = ?
+    `).get(guildId, history.channel_key);
+    if (!channel) throw new Error('The configured YouTube channel for this update is unavailable.');
+    const channelId = await resolveYouTubeChannelId(channel.channel_url);
+    stats = await fetchYouTubeStats(update.contentId, channelId, { forceRefresh: true });
+  } else {
+    const channel = db.prepare(`
+      SELECT * FROM social_channels WHERE guild_id = ? AND channel_key = ? AND platform = 'twitch'
+    `).get(guildId, history.channel_key);
+    if (!channel) throw new Error('The configured Twitch channel for this update is unavailable.');
+    const latest = await fetchTwitchLatest(channel);
+    if (!latest || latest.contentId !== update.contentId) return update;
+    stats = latest;
+  }
+  const refreshed = {
+    ...update,
+    viewerCount: stats.viewerCount ?? update.viewerCount ?? null,
+    likeCount: stats.likeCount ?? update.likeCount ?? null,
+    followerCount: stats.followerCount ?? update.followerCount ?? null,
+  };
+  db.prepare(`
+    UPDATE social_update_history SET content_json = ?
+    WHERE guild_id = ? AND content_key = ?
+  `).run(JSON.stringify(refreshed), guildId, contentKey);
+  return refreshed;
 }
 
 async function handleSocialOpenButton(interaction, ctx) {
@@ -1094,6 +1148,19 @@ async function processSocialUpdates(client, db) {
           `).run(update.contentId, update.contentUrl, now, now, channel.channel_key, channel.guild_id);
           continue;
         }
+      }
+      if (channel.platform === 'twitch' && update.contentType === 'video'
+        && !update.thumbnailUrl && update.streamId) {
+        const liveRows = db.prepare(`
+          SELECT content_json FROM social_update_history
+          WHERE guild_id = ? AND channel_key = ?
+          ORDER BY posted_at DESC LIMIT 20
+        `).all(channel.guild_id, channel.channel_key);
+        const liveUpdate = liveRows.map((row) => {
+          try { return JSON.parse(row.content_json); } catch { return null; }
+        }).find((candidate) => candidate?.contentType === 'live'
+          && candidate.contentId === update.streamId && candidate.thumbnailUrl);
+        if (liveUpdate) update.thumbnailUrl = liveUpdate.thumbnailUrl;
       }
       if (history) {
         const previousUpdate = JSON.parse(history.content_json);
@@ -1398,11 +1465,17 @@ async function handleSocialCommand(interaction, ctx) {
 async function handleVideoReportCommand(interaction, ctx) {
   if (interaction.commandName !== 'video-report') return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
-  const channelKey = interaction.options.getString('channel-key', true);
-  const channel = ctx.db.prepare(`
-    SELECT * FROM social_channels
-    WHERE guild_id = ? AND channel_key = ? AND platform = 'youtube'
-  `).get(interaction.guildId, channelKey);
+  const channelKey = interaction.options.getString('channel-key');
+  const channel = channelKey
+    ? ctx.db.prepare(`
+      SELECT * FROM social_channels
+      WHERE guild_id = ? AND channel_key = ? AND platform = 'youtube'
+    `).get(interaction.guildId, channelKey)
+    : ctx.db.prepare(`
+      SELECT * FROM social_channels
+      WHERE guild_id = ? AND platform = 'youtube'
+      ORDER BY created_at DESC, channel_key LIMIT 1
+    `).get(interaction.guildId);
   if (!channel) {
     return interaction.reply({
       content: 'That YouTube channel was not found. Check the key with `/social list`.',
@@ -1429,6 +1502,22 @@ async function handleVideoReportCommand(interaction, ctx) {
   }
 }
 
+async function handleVideoReportAutocomplete(interaction, ctx) {
+  if (interaction.commandName !== 'video-report' || interaction.options.getFocused(true).name !== 'channel-key') return null;
+  const query = interaction.options.getFocused().toLocaleLowerCase();
+  const channels = ctx.db.prepare(`
+    SELECT channel_key, channel_name FROM social_channels
+    WHERE guild_id = ? AND platform = 'youtube'
+    ORDER BY created_at DESC, channel_key LIMIT 100
+  `).all(interaction.guildId)
+    .filter((channel) => `${channel.channel_name} ${channel.channel_key}`.toLocaleLowerCase().includes(query))
+    .slice(0, 25);
+  return interaction.respond(channels.map((channel) => ({
+    name: `${channel.channel_name} (${channel.channel_key})`.slice(0, 100),
+    value: channel.channel_key,
+  })));
+}
+
 module.exports = {
   addSocialChannel,
   fetchTikTokLatest,
@@ -1436,6 +1525,8 @@ module.exports = {
   fetchYouTubeVideoByUrl,
   handleSocialCommand,
   handleVideoReportCommand,
+  handleVideoReportAutocomplete,
+  refreshSocialCountersForLike,
   handleSocialLikeButton,
   handleSocialOpenButton,
   handleSocialManagementButton,

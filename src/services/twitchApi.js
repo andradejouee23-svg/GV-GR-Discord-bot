@@ -171,6 +171,7 @@ async function fetchTwitchLatest(channel, options = {}) {
     likeCount: null,
     followerCount: null,
     gameName: video.game_name || '',
+    streamId: video.stream_id || '',
     publishedAt: video.created_at || '',
     contentType: 'video',
   };

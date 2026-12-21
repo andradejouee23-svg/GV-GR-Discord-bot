@@ -13,6 +13,8 @@ const {
   handleSocialLikeButton,
   handleSocialCommand,
   handleVideoReportCommand,
+  handleVideoReportAutocomplete,
+  refreshSocialCountersForLike,
   handleSocialOpenButton,
   handleSocialManagementModal,
   processSocialUpdates,
@@ -333,7 +335,7 @@ test('social panels share the divider layout and Twitch uses purple with one hea
   assert.match(componentText[0], /## Greenville Roleplay/);
   assert.match(componentText[1], /GV GR is now live on Twitch · GV GR/);
   assert.match(componentText[2], /🎮 Greenville/);
-  assert.match(componentText[2], /👀 42 watching/);
+  assert.match(componentText[2], /👀 Twitch viewers: 42 watching/);
   assert.match(componentText[2], /GV GR Support/);
   assert.equal((serialized.match(/💜 .*♡.* ✦ 0 likes/g) ?? []).length, 1);
   assert.match(serialized, /https:\/\/cdn\.example\.com\/twitch-live\.png/);
@@ -411,6 +413,7 @@ test('Twitch polling posts a live event to the configured Discord destination', 
         url: 'https://www.twitch.tv/videos/archive-social',
         created_at: archiveCreatedAt,
         view_count: 100,
+        stream_id: 'stream-social',
       }] }) };
     }
     throw new Error(`Unexpected Twitch request: ${requestUrl}`);
@@ -462,6 +465,13 @@ test('Twitch polling posts a live event to the configured Discord destination', 
   assert.deepEqual(newArchiveResult, { posted: 1, failed: 0 });
   assert.equal(sent.length, 2);
   assert.match(JSON.stringify(sent[1]), /GV GR New Video · GV GR/);
+  assert.match(JSON.stringify(sent[1]), /1280x720\.jpg/);
+  assert.equal(JSON.parse(db.prepare(`
+    SELECT content_json FROM social_update_history
+    WHERE guild_id = ? AND channel_key = ? AND content_id = 'archive-social'
+  `).get(guildId, db.prepare('SELECT channel_key FROM social_channels WHERE channel_url = ?')
+    .get(channelUrl).channel_key).content_json).thumbnailUrl,
+  'https://cdn.example.com/1280x720.jpg');
 });
 
 test('Twitch polling establishes an old archive baseline without announcing it', async (t) => {
@@ -742,19 +752,29 @@ test('YouTube Video Report posts latest uploads and supports an explicit video U
     .join('\n');
   assert.match(latestText, /Configured Creator \| Latest upload/);
   assert.match(latestText, /Viewer count: Unavailable/);
+  assert.match(latestText, /Like count: Unavailable/);
   assert.match(latestText, /Subscriber count: Unavailable/);
-  assert.match(latestText, /GV GR VIDEO SUPPORT ╞🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩╡ COMPLETE/);
+  assert.doesNotMatch(JSON.stringify(sent[0]), /GV GR VIDEO SUPPORT|gv:social:like:/);
   const saved = db.prepare(`
-    SELECT content_json FROM social_update_history WHERE guild_id = ? AND channel_key = ?
+    SELECT content_json, content_key FROM social_update_history WHERE guild_id = ? AND channel_key = ?
   `).get(guildId, channelKey);
   const savedUpdate = JSON.parse(saved.content_json);
   assert.equal(savedUpdate.panelKey, 'video_report');
+  assert.doesNotMatch(JSON.stringify(socialUpdatePayload(db, savedUpdate)), /GV GR VIDEO SUPPORT|gv:social:like:/);
+  const oldRating = await handleSocialLikeButton({
+    customId: `gv:social:like:${saved.content_key}`,
+    guildId,
+    user: { id: 'manager-id' },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.match(oldRating.content, /Video Reports no longer have a rating button/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM social_likes').get().count, 0);
   db.prepare(`
     INSERT INTO panel_editor_configs (panel_key, footer_text, updated_by, updated_at)
     VALUES ('video_report', '', 'test-manager', ?)
     ON CONFLICT(panel_key) DO UPDATE SET footer_text = ''
   `).run(new Date().toISOString());
-  assert.doesNotMatch(JSON.stringify(socialUpdatePayload(db, savedUpdate)), /GV GR VIDEO SUPPORT/);
+  assert.match(JSON.stringify(socialUpdatePayload(db, savedUpdate)), /Viewer count: Unavailable/);
 
   const explicit = await fetchYouTubeVideoByUrl('https://youtu.be/zyxwvutsrqp');
   assert.equal(explicit.contentId, 'zyxwvutsrqp');
@@ -1610,4 +1630,98 @@ test('social dashboard lays out removal buttons for four channels without droppi
     .filter((id) => id.startsWith('mgmt:social:remove:'));
   assert.equal(actionRows.length, 3);
   assert.deepEqual(new Set(removeIds), new Set(channelKeys.map((key) => `mgmt:social:remove:${key}`)));
+});
+
+test('Video Report autocomplete lists configured YouTube channels and filters by name or key', async (t) => {
+  const db = createStore(t);
+  const firstKey = addSocialChannel(db, guildId, 'youtube',
+    'https://www.youtube.com/channel/UC123456789012345678901', 'GV GR Creator', destinationChannelId);
+  addSocialChannel(db, guildId, 'twitch', 'https://www.twitch.tv/gvgr', 'GV GR Twitch', destinationChannelId);
+  const choices = [];
+  await handleVideoReportAutocomplete({
+    commandName: 'video-report',
+    guildId,
+    options: {
+      getFocused: (includeDetails) => includeDetails
+        ? { name: 'channel-key', value: 'creator' }
+        : 'creator',
+    },
+    respond: async (value) => { choices.push(...value); },
+  }, { db });
+  assert.equal(choices.length, 1);
+  assert.equal(choices[0].value, firstKey);
+  assert.match(choices[0].name, /GV GR Creator/);
+});
+
+test('YouTube counter refresh fetches fresh statistics at most once per minute', async (t) => {
+  const db = createStore(t);
+  const originalKey = process.env.YOUTUBE_API_KEY;
+  const originalFetch = global.fetch;
+  process.env.YOUTUBE_API_KEY = 'social-counter-test-key';
+  const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
+  const channelKey = addSocialChannel(db, guildId, 'youtube', channelUrl, 'GV GR Creator', destinationChannelId);
+  const contentId = 'counter-refresh-video';
+  const contentKey = socialUpdateContentKey(contentId);
+  const update = {
+    platform: 'youtube',
+    contentId,
+    contentUrl: `https://www.youtube.com/watch?v=${contentId}`,
+    contentType: 'video',
+    viewerCount: 1,
+    likeCount: 2,
+    followerCount: 3,
+  };
+  db.prepare(`
+    INSERT INTO social_update_history
+      (guild_id, channel_key, content_id, content_url, content_key, content_json, posted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(guildId, channelKey, contentId, update.contentUrl, contentKey,
+    JSON.stringify(update), new Date().toISOString());
+  const calls = [];
+  global.fetch = async (url) => {
+    const requestUrl = new URL(String(url));
+    calls.push(requestUrl.pathname);
+    if (requestUrl.pathname.endsWith('/videos')) {
+      return {
+        ok: true,
+        json: async () => ({ items: [{
+          snippet: { channelId: 'UC123456789012345678901', liveBroadcastContent: 'none' },
+          statistics: { viewCount: '1234', likeCount: '56' },
+        }] }),
+      };
+    }
+    if (requestUrl.pathname.endsWith('/channels')) {
+      return {
+        ok: true,
+        json: async () => ({ items: [{
+          contentDetails: { relatedPlaylists: { uploads: 'uploads' } },
+          statistics: { subscriberCount: '789' },
+        }] }),
+      };
+    }
+    throw new Error(`Unexpected YouTube counter request: ${requestUrl}`);
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.YOUTUBE_API_KEY;
+    else process.env.YOUTUBE_API_KEY = originalKey;
+  });
+
+  const history = { channel_key: channelKey };
+  const first = await refreshSocialCountersForLike(db, history, guildId, contentKey, update,
+    new Date('2027-01-01T00:00:00.000Z'));
+  const second = await refreshSocialCountersForLike(db, history, guildId, contentKey, first,
+    new Date('2027-01-01T00:00:30.000Z'));
+  const stored = JSON.parse(db.prepare(`
+    SELECT content_json FROM social_update_history WHERE guild_id = ? AND content_key = ?
+  `).get(guildId, contentKey).content_json);
+  assert.deepEqual(calls, ['/youtube/v3/videos', '/youtube/v3/channels']);
+  assert.equal(first.viewerCount, 1234);
+  assert.equal(first.likeCount, 56);
+  assert.equal(first.followerCount, 789);
+  assert.deepEqual(second, first);
+  assert.equal(stored.viewerCount, 1234);
+  assert.equal(db.prepare(`
+    SELECT counter_refreshed_at FROM social_update_history WHERE guild_id = ? AND content_key = ?
+  `).get(guildId, contentKey).counter_refreshed_at, '2027-01-01T00:00:00.000Z');
 });

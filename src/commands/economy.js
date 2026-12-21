@@ -19,6 +19,7 @@ const {
   UserSelectMenuBuilder,
 } = require('discord.js');
 const config = require('../../config');
+const insuranceShopItemId = '00000000-0000-4000-8000-000000000003';
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const { ensureManagement: ensureStaffManagement } = require('./staff');
 const { getTownJobOptions } = require('./townJobs');
@@ -543,6 +544,13 @@ function purchaseShopItem(db, userId, itemId, quantity = 1, now = new Date().toI
     const item = db.prepare('SELECT * FROM economy_shop_items WHERE id = ?').get(itemId);
     if (!item || item.deleted) return { purchased: false, reason: 'missing' };
     if (!item.enabled) return { purchased: false, reason: 'disabled' };
+    if (itemId === insuranceShopItemId) {
+      if (quantity !== 1) return { purchased: false, reason: 'quantity' };
+      const membership = db.prepare(`
+        SELECT status FROM vehicle_insurance_memberships WHERE guild_id = ? AND user_id = ?
+      `).get(config.SERVER_ID, userId);
+      if (membership?.status === 'active') return { purchased: false, reason: 'membership-active' };
+    }
     if (item.stock < quantity) return { purchased: false, reason: 'stock' };
     const account = ensureEconomyAccount(db, userId, now);
     const totalCost = item.price * quantity;
@@ -576,6 +584,20 @@ function purchaseShopItem(db, userId, itemId, quantity = 1, now = new Date().toI
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(purchaseId, userId, item.id, item.name, quantity, item.price, totalCost, item.fulfillment_role_id, now);
     recordEconomyTransaction(db, { userId, type: 'shop_purchase', amount: totalCost, walletAfter: newWallet, bankAfter: newBank, description: `${item.name} x${quantity}`, metadata: { itemId: item.id, quantity }, idempotencyKey, now });
+    if (itemId === insuranceShopItemId) {
+      const paidUntil = new Date(Date.parse(now) + 48 * 60 * 60 * 1000).toISOString();
+      db.prepare(`
+        INSERT INTO vehicle_insurance_memberships
+          (guild_id, user_id, status, fee, paid_until, next_charge_at, extension_requested,
+           due_notice_message_id, due_notice_sent_at, created_at, updated_at, cancelled_at)
+        VALUES (?, ?, 'active', ?, ?, ?, 0, NULL, NULL, ?, ?, NULL)
+        ON CONFLICT(guild_id, user_id) DO UPDATE SET
+          status = 'active', fee = excluded.fee, paid_until = excluded.paid_until,
+          next_charge_at = excluded.next_charge_at, extension_requested = 0,
+          due_notice_message_id = NULL, due_notice_sent_at = NULL,
+          updated_at = excluded.updated_at, cancelled_at = NULL
+      `).run(config.SERVER_ID, userId, item.price, paidUntil, paidUntil, now, now);
+    }
     return { purchased: true, purchaseId, itemId: item.id, totalCost, walletAfter: newWallet, bankAfter: newBank, remainingStock: item.stock - quantity };
   })();
 }
@@ -805,6 +827,13 @@ function prepareShopPurchase(db, userId, itemId, quantity = 1, now = new Date())
     const item = db.prepare('SELECT * FROM economy_shop_items WHERE id = ?').get(itemId);
     if (!item || item.deleted) return { prepared: false, reason: 'missing' };
     if (!item.enabled) return { prepared: false, reason: 'disabled' };
+    if (itemId === insuranceShopItemId) {
+      if (quantity !== 1) return { prepared: false, reason: 'quantity' };
+      const membership = db.prepare(`
+        SELECT status FROM vehicle_insurance_memberships WHERE guild_id = ? AND user_id = ?
+      `).get(config.SERVER_ID, userId);
+      if (membership?.status === 'active') return { prepared: false, reason: 'membership-active' };
+    }
     if (item.stock < quantity) return { prepared: false, reason: 'stock' };
     const account = ensureEconomyAccount(db, userId, nowIso);
     const totalCost = item.price * quantity;
@@ -3104,7 +3133,7 @@ async function handleShopCommand(interaction, ctx) {
       return interaction.reply({ content: error.message, ephemeral: true });
     }
     if (!prepared.prepared) {
-      const reasons = { missing: 'That item does not exist.', disabled: 'That item is disabled.', stock: 'There is not enough stock available.', funds: 'You do not have enough money to purchase this item.', limit: 'You have reached the purchase limit for this item.', pending: 'You already have a pending confirmation for this item.' };
+      const reasons = { missing: 'That item does not exist.', disabled: 'That item is disabled.', stock: 'There is not enough stock available.', funds: 'You do not have enough money to purchase this item.', limit: 'You have reached the purchase limit for this item.', pending: 'You already have a pending confirmation for this item.', quantity: 'Membership insurance can only be purchased one at a time.', 'membership-active': 'You already have an active insurance membership.' };
       return interaction.reply({ content: reasons[prepared.reason] || 'That purchase could not be started.', ephemeral: true });
     }
     return interaction.reply(shopPurchaseConfirmationPayload(prepared));
@@ -4031,6 +4060,8 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
         limit: 'You have reached the purchase limit for this item.',
         missing: 'That item is no longer available.',
         disabled: 'That item is disabled.',
+        quantity: 'Membership insurance can only be purchased one at a time.',
+        'membership-active': 'You already have an active insurance membership.',
       };
       return interaction.update(economyStatusPanel(
         'Purchase Not Completed',
@@ -4044,6 +4075,20 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
       config.EMBED_COLORS.active,
     ));
     if (result.duplicate) return;
+    if (result.itemId === insuranceShopItemId) {
+      try {
+        const notice = await require('./insurance').postInsurancePurchaseNotice(interaction, ctx);
+        if (!notice.posted) {
+          await interaction.followUp({
+            content: 'Your membership purchase is active, but the public confirmation could not be posted. Configure the insurance notification channel with `/staffconfig channel`.',
+            ephemeral: true,
+          });
+        }
+      } catch (error) {
+        console.error('Insurance membership started, but its public confirmation could not be delivered:', error.message);
+        await interaction.followUp({ content: 'Your membership purchase is active, but the public confirmation could not be delivered. Management should check the insurance notification channel.', ephemeral: true });
+      }
+    }
     try {
       const posted = await postShopPurchaseLog(interaction, ctx, result.purchaseId);
       if (!posted.posted) {
@@ -4067,7 +4112,7 @@ async function handleEconomyButton(interaction, ctx, routedCustomId = interactio
       return interaction.reply({ content: error.message, ephemeral: true });
     }
     if (!prepared.prepared) {
-      const reasons = { missing: 'That item is no longer available.', disabled: 'That item is disabled.', stock: 'There is not enough stock available.', funds: 'You do not have enough money to purchase this item.', limit: 'You have reached the purchase limit for this item.', pending: 'You already have a pending confirmation for this item. Finish or cancel it first.' };
+      const reasons = { missing: 'That item is no longer available.', disabled: 'That item is disabled.', stock: 'There is not enough stock available.', funds: 'You do not have enough money to purchase this item.', limit: 'You have reached the purchase limit for this item.', pending: 'You already have a pending confirmation for this item. Finish or cancel it first.', quantity: 'Membership insurance can only be purchased one at a time.', 'membership-active': 'You already have an active insurance membership.' };
       return interaction.reply({ content: reasons[prepared.reason] ?? 'Purchase could not be started.', ephemeral: true });
     }
     return interaction.reply(shopPurchaseConfirmationPayload(prepared));

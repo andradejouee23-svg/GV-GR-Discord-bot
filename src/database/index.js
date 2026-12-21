@@ -548,6 +548,55 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE INDEX IF NOT EXISTS economy_shop_purchase_confirmations_user_status
       ON economy_shop_purchase_confirmations(user_id, status, expires_at);
 
+    CREATE TABLE IF NOT EXISTS vehicle_insurance_memberships (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('active', 'past_due', 'cancelled')),
+      fee INTEGER NOT NULL CHECK(fee > 0),
+      paid_until TEXT NOT NULL,
+      next_charge_at TEXT NOT NULL,
+      extension_requested INTEGER NOT NULL DEFAULT 0 CHECK(extension_requested IN (0, 1)),
+      due_notice_message_id TEXT,
+      due_notice_sent_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      cancelled_at TEXT,
+      PRIMARY KEY (guild_id, user_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS vehicle_insurance_due
+      ON vehicle_insurance_memberships(status, next_charge_at);
+
+    CREATE TABLE IF NOT EXISTS vehicle_insurance_extension_requests (
+      request_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      billing_cycle_at TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'declined', 'stale')),
+      requested_at TEXT NOT NULL,
+      reviewed_at TEXT,
+      reviewed_by TEXT,
+      review_channel_id TEXT,
+      review_message_id TEXT,
+      UNIQUE (guild_id, user_id, billing_cycle_at)
+    );
+
+    CREATE TABLE IF NOT EXISTS driver_license_requests (
+      request_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      license_expires_at TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending', 'active', 'declined', 'expired', 'revoked')),
+      submitted_at TEXT NOT NULL,
+      reviewed_at TEXT,
+      reviewed_by TEXT,
+      review_channel_id TEXT,
+      review_message_id TEXT
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS driver_license_one_pending
+      ON driver_license_requests(guild_id, user_id) WHERE status = 'pending';
+
     CREATE TABLE IF NOT EXISTS economy_cash_drop_claims (
       drop_id TEXT NOT NULL REFERENCES economy_cash_drops(drop_id),
       user_id TEXT NOT NULL REFERENCES economy_accounts(user_id),
@@ -1241,6 +1290,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       ['message_id', 'TEXT'],
       ['refresh_at', 'TEXT'],
       ['refreshed_at', 'TEXT'],
+      ['counter_refreshed_at', 'TEXT'],
     ]) {
       if (!socialHistoryColumns.has(column)) {
         db.exec(`ALTER TABLE social_update_history ADD COLUMN ${column} ${definition}`);
@@ -1585,6 +1635,13 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       name: 'Vehicle Restriction Appeal',
       description: 'Request one staff review of an exception to a configured vehicle restriction. Staff will share a decision; purchase does not bypass a blacklist or guarantee approval.',
       price: 750,
+      category: 'Vehicle Services',
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000003',
+      name: '48-Hour Vehicle Insurance Membership',
+      description: 'Starts a vehicle insurance membership for $250. Renews every 48 hours for $250 until cancelled; you can request a 48-hour extension if a renewal payment is missed.',
+      price: 250,
       category: 'Vehicle Services',
     },
   ];

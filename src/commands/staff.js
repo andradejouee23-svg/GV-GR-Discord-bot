@@ -231,9 +231,9 @@ async function staffConfig(interaction, ctx) {
   const action = interaction.options.getString('action', true);
   const role = interaction.options.getRole('role', true);
   const settingKey = `role_${group}`;
-  const configKey = { staff: 'STAFF_ROLE_IDS', police: 'POLICE_ROLE_IDS', management: 'MANAGEMENT_ROLE_IDS', owners: 'OWNER_ROLE_IDS' }[group];
+  const configKey = { staff: 'STAFF_ROLE_IDS', police: 'POLICE_ROLE_IDS', management: 'MANAGEMENT_ROLE_IDS', owners: 'OWNER_ROLE_IDS', driver_license: 'DRIVER_LICENSE_ROLE_IDS' }[group];
   const current = ctx.db.prepare('SELECT value FROM settings WHERE key = ?').get(settingKey);
-  const roleIds = current ? JSON.parse(current.value) : [...ctx.config[configKey]];
+  const roleIds = current ? JSON.parse(current.value) : [...(ctx.config[configKey] ?? [])];
   const updated = action === 'add'
     ? [...new Set([...roleIds, role.id])]
     : roleIds.filter((roleId) => roleId !== role.id);

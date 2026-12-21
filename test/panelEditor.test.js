@@ -519,6 +519,11 @@ test('YouTube Panel Editor saves the LIVE rating style and exposes Video Report 
   assert.equal(getConfigValue(env.db, 'SOCIAL_YOUTUBE_LIVE_RATING_STYLE'), 'regular');
 
   assert.ok(panelDefinitions.video_report);
+  env.db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, footer_text, updated_by, updated_at)
+    VALUES ('video_report', '{{social_like_progress}}', 'test-manager', ?)
+    ON CONFLICT(panel_key) DO UPDATE SET footer_text = '{{social_like_progress}}'
+  `).run(new Date().toISOString());
   const reportPreview = await handlePanelEditorSelect(managerInteraction(env, {
     customId: 'gv:panel_editor:select',
     values: ['video_report'],
@@ -526,7 +531,9 @@ test('YouTube Panel Editor saves the LIVE rating style and exposes Video Report 
   }), { db: env.db });
   assert.match(reportPreview.embeds[0].data.title, /VIDEO ACHIEVEMENT/);
   assert.match(reportPreview.embeds[0].data.description, /GV GR Creator \| Example new video/);
-  assert.match(reportPreview.embeds[0].data.footer.text, /GV GR VIDEO SUPPORT/);
+  assert.equal(reportPreview.embeds[0].data.footer, undefined);
+  assert.doesNotMatch(JSON.stringify(reportPreview), /gv:panel_editor:social_like:/);
+  assert.doesNotMatch(JSON.stringify(reportPreview), /\{\{social_like_(?:progress|count)\}\}/);
   const variables = reportPreview.embeds[0].data.fields
     .flatMap((field) => field.value);
   assert.match(variables.join('\n'), /\{\{subscriber_count\}\}/);
@@ -534,7 +541,8 @@ test('YouTube Panel Editor saves the LIVE rating style and exposes Video Report 
   const reportPayload = await renderPanelPayload(env.db, 'video_report', env.client);
   assert.equal(reportPayload.flags, MessageFlags.IsComponentsV2);
   assert.match(JSON.stringify(reportPayload), /Subscriber count: 7,890/);
-  assert.match(JSON.stringify(reportPayload), /GV GR VIDEO SUPPORT/);
+  assert.match(JSON.stringify(reportPayload), /Like count: 456/);
+  assert.doesNotMatch(JSON.stringify(reportPayload), /GV GR VIDEO SUPPORT|gv:social:like:/);
 });
 
 test('Panel Editor manages all Quick Start Session defaults and clears replaced values', async (t) => {

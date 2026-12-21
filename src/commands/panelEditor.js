@@ -78,7 +78,13 @@ const panelDefinitions = {
     headerImageUrl: 'https://placehold.co/1200x360/2B2D31/36A765.png?text=GV+GR+Vehicle+Registration',
   },
   atsv: { label: 'ATSV Traffic Test', title: '🚦 GV GR • ATSV TRAFFIC TEST', description: 'Complete the traffic knowledge test to receive ATSV certification.', color: '#4388D1' },
-  driver_license: { label: 'Driver Application', title: '🪪 GV GR • DRIVER APPLICATION', description: 'Apply for GV GR driver certification. A real-life driver license is not required.', color: '#4388D1' },
+  driver_license: { label: 'Driver License Verification', title: '🪪 GV GR • DRIVER LICENSE & INSURANCE', description: 'Valid driver license and active 48-hour vehicle insurance are required. Staff verify licenses privately; the bot stores no license number or image.', color: '#4388D1' },
+  insurance_notice: {
+    label: 'Vehicle Insurance Notice',
+    title: '🧾 VEHICLE INSURANCE • {{status}}',
+    description: '{{member}} • {{amount}}\nPaid through: {{paid_until}}',
+    color: '#36A765',
+  },
   welcome: { label: 'Welcome Messages', title: 'WELCOME TO GV GR!', description: 'Welcome to Greenville RP. We are glad you are here.', color: '#36A765', buttonDividerEnabled: true },
   testing_pass_result: { label: 'Testing Pass Result', title: '🎉 {{test_name}} • PASSED', description: 'Congratulations, {{player}}! You passed.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)', color: '#36A765', buttonPosition: 'inside', buttonDividerEnabled: true },
   testing_fail_result: { label: 'Testing Fail Result', title: '📝 {{test_name}} • NOT PASSED', description: '{{player}}, you did not pass this attempt.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)\n\nReview the material and try again when you are ready.', color: '#E04B4B', buttonPosition: 'inside', buttonDividerEnabled: true },
@@ -89,7 +95,6 @@ const panelDefinitions = {
     label: 'YouTube Video Report',
     title: '🏆 VIDEO ACHIEVEMENT',
     description: '-# {{channel_name}} | {{content_title}}',
-    footerText: '{{social_like_progress}}',
     color: '#FF0000',
     buttonPosition: 'inside',
     buttonDividerEnabled: true,
@@ -133,7 +138,7 @@ const socialTemplateVariables = [
   '{{follower_count}} — available subscribers/followers (example: 7,890; hidden counts stay unavailable)',
   '{{game_name}} — stream category or game (example: Greenville)',
   '{{twitch_status}} — live or new-video announcement text',
-  '{{social_like_progress}} — GV GR like meter (YouTube LIVE style is selectable; Video Report defaults to a full bar and hides if removed)',
+  '{{social_like_progress}} — GV GR like meter (YouTube LIVE style is selectable)',
   '{{social_like_count}} — unique in-bot likes (example: 12)',
   '{{subscriber_count}} — YouTube channel subscribers (example: 7,890)',
   '{{platform}} — YouTube, TikTok, or Twitch',
@@ -169,8 +174,17 @@ const panelTemplateVariableGuide = {
   testing_fail_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — failed'],
   reaction_gate_denied: ['{{member}} — member mention', '{{required_reaction}} — exact required reaction', '{{reaction_message_url}} — clickable link to the required message', '{{destination_panel}} — destination custom panel name'],
   role_gate_denied: ['{{required_role}} — required role name', '{{required_role_id}} — required role ID', '{{action_name}} — protected action'],
+  insurance_notice: [
+    '{{member}} — member mention',
+    '{{member_id}} — member ID',
+    '{{amount}} — initial or renewal fee',
+    '{{paid_until}} — membership expiration time',
+    '{{status}} — ACTIVE, RENEWED, or PAYMENT DUE',
+  ],
   social_update: socialTemplateVariables,
-  video_report: socialTemplateVariables,
+  video_report: socialTemplateVariables.filter((variable) => (
+    !variable.startsWith('{{social_like_')
+  )),
   social_update_tiktok: socialTemplateVariables,
   social_update_twitch: socialTemplateVariables,
 };
@@ -630,7 +644,7 @@ function editorButtons(draft) {
       .setEmoji('🔒')
       .setStyle(ButtonStyle.Secondary));
   }
-  if (['social_update', 'video_report', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
+  if (['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
     extraButtons.push(new ButtonBuilder()
       .setCustomId(`gv:panel_editor:social_like:${draft.draft_id}`)
       .setLabel('Edit Like Button & Reward')
@@ -882,9 +896,11 @@ function editorPreview(draft) {
   const liveSocialPreview = data.panelKey === 'social_update_twitch';
   const previewVariables = {
     ticket_id: '1234',
-    status: 'OPEN',
+    status: draft.panel_key === 'insurance_notice' ? 'PAYMENT DUE' : 'OPEN',
     member: '@Example Driver',
     member_id: '123456789012345678',
+    amount: '250 Dollars',
+    paid_until: 'January 3, 2027 12:00 AM',
     member_count: '123',
     required_role: 'Required Role',
     required_role_id: '123456789012345678',
@@ -910,9 +926,7 @@ function editorPreview(draft) {
       : `posted a new video on ${socialPlatform}!`,
     published_at: 'Just now',
     social_like_count: '12',
-    social_like_progress: draft.panel_key === 'video_report'
-      ? '💚 GV GR VIDEO SUPPORT ╞🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩╡ COMPLETE'
-      : liveSocialPreview
+    social_like_progress: draft.panel_key === 'video_report' ? '' : liveSocialPreview
       ? '💜 💜💜♡♡♡ ✦ 2 likes'
       : '▰▰▰▰▰▰▰▰▰▰ 12 likes',
     officer: '@Example Officer',
@@ -955,7 +969,8 @@ function editorPreview(draft) {
     `Preview • ${interpolatePanelText(data.title, previewVariables)}`,
     description || ' ');
   if (data.authorText) embed.setAuthor({ name: interpolatePanelText(data.authorText, previewVariables) });
-  if (data.footerText) embed.setFooter({ text: interpolatePanelText(data.footerText, previewVariables) });
+  const footerText = interpolatePanelText(data.footerText, previewVariables);
+  if (footerText) embed.setFooter({ text: footerText });
   if (data.fields?.length) embed.addFields(...data.fields.slice(0, 10).map((field) => ({
     name: interpolatePanelText(field.name, previewVariables),
     value: interpolatePanelText(field.value, previewVariables),
@@ -1262,6 +1277,9 @@ async function renderPanelPayload(db, key, client, variables = {}) {
     embed = makeEmbed(config.EMBED_COLORS.info, '📝 GV GR • FORMS', 'Player reports, vehicle registration, and RP session forms. Customize this forms information panel through the editor.');
     components = [];
   } else if (key === 'role_gate_denied') {
+    embed = renderPanelEmbed(db, key, runtimeVariables);
+    components = [];
+  } else if (key === 'insurance_notice') {
     embed = renderPanelEmbed(db, key, runtimeVariables);
     components = [];
   } else if (['social_update', 'video_report', 'social_update_tiktok', 'social_update_twitch'].includes(key)) {
@@ -1589,7 +1607,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     return interaction.showModal(roleGateModal(ctx.db, draft));
   }
   if (match[1] === 'social_like') {
-    if (!['social_update', 'video_report', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
+    if (!['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
       return interaction.reply({ content: 'This action is only available for social update panels.', ephemeral: true });
     }
     return interaction.showModal(socialLikeModal(ctx.db, draft));

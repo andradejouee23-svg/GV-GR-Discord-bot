@@ -145,6 +145,7 @@ const commandBuilders = [
           { name: 'Events', value: 'EVENT_CHANNEL_ID' },
           { name: 'Vehicle registration panel', value: 'VEHICLE_REGISTRATION_CHANNEL_ID' },
           { name: 'Vehicle application review', value: 'VEHICLE_REVIEW_CHANNEL_ID' },
+          { name: 'Insurance notifications', value: 'INSURANCE_NOTIFICATION_CHANNEL_ID' },
           { name: 'Approved vehicle media', value: 'VEHICLE_MEDIA_CHANNEL_ID' },
           { name: 'Public citation tickets', value: 'TICKET_CHANNEL_ID' },
           { name: 'Welcome messages', value: 'WELCOME_CHANNEL_ID' },
@@ -162,6 +163,7 @@ const commandBuilders = [
           { name: 'Police', value: 'police' },
           { name: 'Management', value: 'management' },
           { name: 'Owners', value: 'owners' },
+          { name: 'Driver License', value: 'driver_license' },
         ))
       .addStringOption((option) => option.setName('action').setDescription('Add or remove this role').setRequired(true)
         .addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' }))
@@ -262,6 +264,11 @@ const commandBuilders = [
     .addSubcommand((subcommand) => subcommand.setName('list').setDescription('List configured job buttons.'))
     .addSubcommand((subcommand) => subcommand.setName('panel').setDescription('Publish or update the Town Jobs panel.')
       .addChannelOption((option) => option.setName('channel').setDescription('Override the configured panel channel').addChannelTypes(ChannelType.GuildText))),
+  new SlashCommandBuilder()
+    .setName('insurance')
+    .setDescription('Configure vehicle insurance membership billing.')
+    .addSubcommand((subcommand) => subcommand.setName('configure').setDescription('Set the initial and 48-hour renewal fee (management).')
+      .addIntegerOption((option) => option.setName('amount').setDescription('Membership fee in Dollars').setRequired(true).setMinValue(1).setMaxValue(1000000000))),
   new SlashCommandBuilder()
     .setName('economy')
     .setDescription('Open your GV GR virtual economy account.')
@@ -464,7 +471,7 @@ const commandBuilders = [
   new SlashCommandBuilder()
     .setName('video-report')
     .setDescription('Post a YouTube Video Report for a configured channel (management).')
-    .addStringOption((option) => option.setName('channel-key').setDescription('YouTube channel key from /social list').setRequired(true).setMaxLength(32))
+    .addStringOption((option) => option.setName('channel-key').setDescription('Choose a configured YouTube channel; defaults to the newest').setAutocomplete(true).setMaxLength(32))
     .addStringOption((option) => option.setName('video-url').setDescription('Optional YouTube video URL; defaults to the latest upload').setMaxLength(512)),
 ];
 
@@ -481,6 +488,7 @@ const managementCommands = new Set([
   'staffannounce',
   'mod',
   'staffconfig',
+  'insurance',
   'police-dashboard',
   'townjobs',
   'salary',

@@ -30,10 +30,10 @@ const panelSettings = {
   driver_license: {
     channelKey: 'DRIVER_LICENSE_PANEL_CHANNEL_ID',
     messageKey: 'DRIVER_LICENSE_PANEL_MESSAGE_ID',
-    title: '🪪 GV GR • DRIVER APPLICATION',
+    title: '🪪 GV GR • DRIVER LICENSE & INSURANCE',
     buttonId: 'gv:application:driver_license',
-    buttonLabel: 'Apply for Driver Certification',
-    description: 'A real-life driver license is not required. Provide your Roblox and Discord usernames and complete the 10-question knowledge test. An 8/10 score is the target; management reviews every application and makes the final decision.',
+    buttonLabel: 'Request Driver Certification',
+    description: 'Driver certification requires a valid driver license and active GV GR vehicle insurance membership. Submit your license expiration date, then show your license privately to staff for verification. The bot stores no license number or image.',
   },
 };
 
@@ -42,8 +42,12 @@ function applicationPanelPayload(kind) {
   if (!settings) throw new Error('Choose a supported application panel.');
   const embed = makeEmbed(config.EMBED_COLORS.info, settings.title, settings.description)
     .addFields(
-      { name: '📝 Application', value: 'Your answers are private and are sent to the configured GV GR review channel when review is required.' },
-      { name: '✅ Results', value: 'Assessment outcomes and certification decisions are recorded in the GV GR system.' },
+      { name: kind === 'atsv' ? '📝 Application' : '🔒 Private verification', value: kind === 'atsv'
+        ? 'Your answers are private and are sent to the configured GV GR review channel when review is required.'
+        : 'No license number or image is submitted to the bot. Staff verify the document privately; the system stores only its expiration date and review status.' },
+      { name: '✅ Results', value: kind === 'atsv'
+        ? 'Assessment outcomes and certification decisions are recorded in the GV GR system.'
+        : 'After staff approval, your configured Driver License role and certification status are updated.' },
     )
     .setFooter({ text: 'GV GR • Applications' });
   if (kind === 'atsv') {
@@ -81,7 +85,19 @@ function certificationEmbed(db, guildId, userId, title = 'Driver Certification S
   `).all(guildId, userId);
   const lines = ['atsv', 'driver_license'].map((type) => {
     const certification = certifications.find((row) => row.certification_type === type);
-    const label = type === 'atsv' ? 'ATSV' : 'Driver Application';
+    const licenseRequest = type === 'driver_license'
+      ? db.prepare(`
+        SELECT status, license_expires_at, reviewed_by, reviewed_at
+        FROM driver_license_requests
+        WHERE guild_id = ? AND user_id = ? AND status IN ('active', 'pending')
+        ORDER BY request_id DESC LIMIT 1
+      `).get(guildId, userId)
+      : null;
+    const label = type === 'atsv' ? 'ATSV' : 'Driver License';
+    if (licenseRequest?.status === 'pending') return `**${label}:** ⏳ Pending private staff verification`;
+    if (licenseRequest?.status === 'active') {
+      return `**${label}:** ✅ Valid through <t:${Math.floor(Date.parse(licenseRequest.license_expires_at) / 1000)}:D> • Verified by <@${licenseRequest.reviewed_by}>`;
+    }
     return certification
       ? `**${label}:** ✅ Certified • <t:${Math.floor(new Date(certification.issued_at).getTime() / 1000)}:D> • Issued by <@${certification.issued_by}>`
       : `**${label}:** Not certified`;
@@ -180,6 +196,12 @@ async function openApplicationsManagementDashboard(interaction, ctx) {
     ? retryCooldown === 0 ? 'Immediate' : `${retryCooldown} minutes`
     : 'Misconfigured';
   const statuses = ['atsv', 'driver_license'].map((kind) => {
+    if (kind === 'driver_license') {
+      const count = ctx.db.prepare(`
+        SELECT COUNT(*) AS count FROM driver_license_requests WHERE guild_id = ?
+      `).get(interaction.guildId).count;
+      return `**Driver License Verification:** Available • ${count} requests`;
+    }
     const form = ctx.db.prepare(`
       SELECT form_id, enabled FROM universal_forms
       WHERE guild_id = ? AND workflow_type = ? AND deleted_at IS NULL
@@ -191,12 +213,12 @@ async function openApplicationsManagementDashboard(interaction, ctx) {
   });
   return interaction.reply({
     embeds: [makeEmbed(config.EMBED_COLORS.management, '🪪 Applications & Certifications',
-      `${statuses.join('\n')}\n**ATSV retake cooldown:** ${retryPolicy}\n\nConfigure the seeded forms and private review destinations in Universal Forms. ATSV passing results issue certification automatically; management decides every Driver Application. Set retake cooldown with \`/applications retry-policy\`. Panel publishing keeps one saved message per application type.`)],
+      `${statuses.join('\n')}\n**ATSV retake cooldown:** ${retryPolicy}\n\nATSV keeps its existing Universal Forms workflow and automatic passing certification. Driver License Verification uses a separate private staff review and records only the license expiration date. Set the ATSV retake cooldown with \`/applications retry-policy\`. Panel publishing keeps one saved message per application type.`)],
     components: [
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('mgmt:applications:forms').setLabel('Open Universal Forms').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId('mgmt:applications:publish:atsv').setLabel('Publish ATSV Panel').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId('mgmt:applications:publish:driver_license').setLabel('Publish Driver Panel').setStyle(ButtonStyle.Primary),
+          new ButtonBuilder().setCustomId('mgmt:applications:publish:driver_license').setLabel('Publish Driver Panel').setStyle(ButtonStyle.Primary),
       ),
     ],
     ephemeral: true,

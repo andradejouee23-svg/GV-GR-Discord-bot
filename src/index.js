@@ -18,6 +18,13 @@ const { handleOperationsCommand, handleSessionPanelModal, submitSessionModal } =
 const { handleAnnouncementManagerInteraction } = require('./commands/announcementManager');
 const { handleVehicleCommand, handleVehicleModal, processVehicleExpirations } = require('./commands/vehicles');
 const {
+  handleInsuranceButton,
+  handleInsuranceCommand,
+  handleInsuranceModal,
+  processDriverLicenseExpirations,
+  processInsuranceBilling,
+} = require('./commands/insurance');
+const {
   handleApplicationsCommand,
   handleApplicationsDashboardButton,
   handleApplicationsDashboardChannelSelect,
@@ -46,6 +53,7 @@ const { handleMemberCountCommand } = require('./commands/memberCount');
 const {
   handleSocialCommand,
   handleVideoReportCommand,
+  handleVideoReportAutocomplete,
   handleSocialManagementButton,
   handleSocialManagementModal,
   processSocialUpdates,
@@ -151,6 +159,12 @@ if (requireSetup()) {
       await processEconomyDailyPanel(client, db);
     } catch (error) {
       console.error('Staff background task failed:', error);
+    }
+    try {
+      await processInsuranceBilling(client, db);
+      await processDriverLicenseExpirations(client, db);
+    } catch (error) {
+      console.error('Insurance or driver-license background task failed:', error);
     }
   };
   completePastEvents();
@@ -267,8 +281,15 @@ if (requireSetup()) {
         return;
       }
 
+      if (interaction.isAutocomplete()) {
+        if (interaction.commandName === 'video-report') {
+          return handleVideoReportAutocomplete(interaction, context);
+        }
+        return interaction.respond([]);
+      }
+
       if (interaction.isChatInputCommand()) {
-        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleGiveawayCommand, handleEmergencyCommand, handleMemberCountCommand, handleSocialCommand, handleVideoReportCommand, handleSafetyCommand];
+        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleInsuranceCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleGiveawayCommand, handleEmergencyCommand, handleMemberCountCommand, handleSocialCommand, handleVideoReportCommand, handleSafetyCommand];
         for (const handler of handlers) {
           const result = await handler(interaction, context);
           if (result !== null && result !== undefined) return;
@@ -281,6 +302,10 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
+        if (interaction.customId.startsWith('gv:insurance:')
+          || interaction.customId === 'gv:application:driver_license') {
+          return handleInsuranceButton(interaction, context);
+        }
         if (interaction.customId.startsWith('mgmt:social:')) {
           return handleSocialManagementButton(interaction, context);
         }
@@ -422,6 +447,7 @@ if (requireSetup()) {
       }
       if (interaction.isModalSubmit()) {
         await acknowledgeModalSubmit(interaction);
+        if (interaction.customId.startsWith('gv:insurance:')) return handleInsuranceModal(interaction, context);
         if (interaction.customId.startsWith('mgmt:social:')) return handleSocialManagementModal(interaction, context);
         if (interaction.customId.startsWith('mgmt:testing:modal:')) return handleTestingPanelModal(interaction, context);
         if (interaction.customId.startsWith('gv:ticket:')) return handleTicketModal(interaction, context);

@@ -142,7 +142,8 @@ function vehiclePanelEmbed() {
     .addFields(
       { name: '📋 Prepare', value: 'Roblox username, vehicle year and model, license plate, state/province, and color. A clear vehicle photo is optional.' },
       { name: '📝 Submit', value: 'Select **Register Vehicle** and complete both private form steps. Your information is sent to staff for review.' },
-      { name: '✅ Decision and status', value: 'Approved vehicles receive an active registration ID. If denied, staff provide a reason so you can correct the details and reapply. Use **My Registered Vehicles** or `/vehicle mine` to check pending and past decisions.' },
+      { name: '🪪 Driver certification', value: 'A valid driver license and active 48-hour vehicle insurance membership are required. Request staff verification from the panel; license numbers and images are not stored by the bot.' },
+      { name: '✅ Decision and status', value: 'Approved vehicles receive an active registration ID. If denied, staff provide a reason so you can correct the details and reapply. Use **My Registered Vehicles** or `/vehicle mine` to check vehicle, license, and insurance status.' },
     )
     .setFooter({ text: 'GV GR • Civilian Vehicle Services' });
 }
@@ -709,7 +710,44 @@ function myVehiclesPayload(db, applicantId) {
   for (let index = 0; index < buttons.length; index += 5) {
     components.push(new ActionRowBuilder().addComponents(buttons.slice(index, index + 5)));
   }
-  return { embeds: [listEmbed('🚘 My Vehicle Registration Status', rows)], components };
+  const now = Date.now();
+  const membership = db.prepare(`
+    SELECT status, fee, paid_until, next_charge_at FROM vehicle_insurance_memberships
+    WHERE guild_id = ? AND user_id = ?
+  `).get(config.SERVER_ID, applicantId);
+  const license = db.prepare(`
+    SELECT status, license_expires_at FROM driver_license_requests
+    WHERE guild_id = ? AND user_id = ? AND status IN ('active', 'pending')
+    ORDER BY request_id DESC LIMIT 1
+  `).get(config.SERVER_ID, applicantId);
+  const insuranceLine = membership?.status === 'active' && Date.parse(membership.paid_until) > now
+    ? `✅ Active through <t:${Math.floor(Date.parse(membership.paid_until) / 1000)}:F> • ${membership.fee.toLocaleString('en-US')} Dollars every 48 hours`
+    : membership?.status === 'past_due'
+      ? `⚠️ Payment due • ${membership.fee.toLocaleString('en-US')} Dollars`
+      : '❌ Not active';
+  const licenseLine = license?.status === 'pending'
+    ? '⏳ Pending private staff verification'
+    : license?.status === 'active' && Date.parse(license.license_expires_at) > now
+      ? `✅ Valid through <t:${Math.floor(Date.parse(license.license_expires_at) / 1000)}:D>`
+      : '❌ Not valid or not verified';
+  const embed = listEmbed('🚘 My Vehicle Registration Status', rows)
+    .addFields(
+      { name: 'Driver License', value: licenseLine },
+      { name: 'Vehicle Insurance', value: insuranceLine },
+    );
+  const insuranceButtons = [];
+  if (membership?.status === 'active' || membership?.status === 'past_due') {
+    insuranceButtons.push(new ButtonBuilder().setCustomId('gv:insurance:cancel')
+      .setLabel('Cancel Insurance Membership').setStyle(ButtonStyle.Danger));
+  }
+  if (membership?.status === 'past_due') {
+    insuranceButtons.push(new ButtonBuilder().setCustomId('gv:insurance:pay')
+      .setLabel('Pay Insurance').setStyle(ButtonStyle.Success));
+    insuranceButtons.push(new ButtonBuilder().setCustomId('gv:insurance:extension')
+      .setLabel('Request Extension').setStyle(ButtonStyle.Secondary));
+  }
+  if (insuranceButtons.length) components.push(new ActionRowBuilder().addComponents(insuranceButtons));
+  return { embeds: [embed], components };
 }
 
 function ownedVehicleDeleteConfirmation(vehicle) {
@@ -1276,6 +1314,7 @@ module.exports = {
   vehiclePanelEmbed,
   handleVehicleButton,
   handleVehicleCommand,
+  myVehiclesPayload,
   handleVehicleModal,
   getReviewChannel,
   isHttpsUrl,
