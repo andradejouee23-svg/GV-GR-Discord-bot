@@ -1551,7 +1551,7 @@ test('Review & Grant Role forms require settings and grant the role on approval'
   assert.match(notification, /granted the \*\*Driver\*\* role/);
   assert.match(notification, /Driver certification is now verified/);
   const certification = require('../src/commands/applications').certificationEmbed(db, guildId, memberId);
-  assert.match(certification.data.description, /Driver License:\*\* ✅ Certified/);
+  assert.match(certification.data.description, /Driver License:\*\* ⚠️ Legacy certification recorded; current license validity is not verified/);
   assert.deepEqual(JSON.parse(db.prepare(`
     SELECT details_json FROM universal_form_submission_history WHERE submission_id = ? AND action = 'accepted'
   `).get(submissionId).details_json), { roleId: reviewerRoleId });

@@ -42,12 +42,16 @@ function applicationPanelPayload(kind) {
   if (!settings) throw new Error('Choose a supported application panel.');
   const embed = makeEmbed(config.EMBED_COLORS.info, settings.title, settings.description)
     .addFields(
-      { name: kind === 'atsv' ? '📝 Application' : '🔒 Private verification', value: kind === 'atsv'
+      { name: kind === 'atsv' ? '📝 Application' : '🪪 Driver License', value: kind === 'atsv'
         ? 'Your answers are private and are sent to the configured GV GR review channel when review is required.'
         : 'No license number or image is submitted to the bot. Staff verify the document privately; the system stores only its expiration date and review status.' },
-      { name: '✅ Results', value: kind === 'atsv'
+      { name: kind === 'atsv' ? '✅ Results' : '🚘 Vehicle Insurance', value: kind === 'atsv'
         ? 'Assessment outcomes and certification decisions are recorded in the GV GR system.'
-        : 'After staff approval, your configured Driver License role and certification status are updated.' },
+        : 'An active, paid 48-hour vehicle insurance membership is required. Approval checks that coverage is still active.' },
+      ...(kind === 'atsv' ? [] : [{
+        name: '✅ Certification Status',
+        value: 'Driver License and Vehicle Insurance are checked and displayed separately in `/applications status` and Police Dashboard → Verify Driver Certification.',
+      }]),
     )
     .setFooter({ text: 'GV GR • Applications' });
   if (kind === 'atsv') {
@@ -83,26 +87,60 @@ function certificationEmbed(db, guildId, userId, title = 'Driver Certification S
     WHERE guild_id = ? AND user_id = ? AND status = 'active'
     ORDER BY certification_type
   `).all(guildId, userId);
-  const lines = ['atsv', 'driver_license'].map((type) => {
-    const certification = certifications.find((row) => row.certification_type === type);
-    const licenseRequest = type === 'driver_license'
-      ? db.prepare(`
-        SELECT status, license_expires_at, reviewed_by, reviewed_at
-        FROM driver_license_requests
-        WHERE guild_id = ? AND user_id = ? AND status IN ('active', 'pending')
-        ORDER BY request_id DESC LIMIT 1
-      `).get(guildId, userId)
-      : null;
-    const label = type === 'atsv' ? 'ATSV' : 'Driver License';
-    if (licenseRequest?.status === 'pending') return `**${label}:** ⏳ Pending private staff verification`;
-    if (licenseRequest?.status === 'active') {
-      return `**${label}:** ✅ Valid through <t:${Math.floor(Date.parse(licenseRequest.license_expires_at) / 1000)}:D> • Verified by <@${licenseRequest.reviewed_by}>`;
-    }
-    return certification
-      ? `**${label}:** ✅ Certified • <t:${Math.floor(new Date(certification.issued_at).getTime() / 1000)}:D> • Issued by <@${certification.issued_by}>`
-      : `**${label}:** Not certified`;
-  });
-  return makeEmbed(config.EMBED_COLORS.info, `🪪 ${title}`, lines.join('\n'));
+  const now = Date.now();
+  const license = db.prepare(`
+    SELECT status, license_expires_at, reviewed_by
+    FROM driver_license_requests
+    WHERE guild_id = ? AND user_id = ?
+    ORDER BY request_id DESC LIMIT 1
+  `).get(guildId, userId);
+  const legacyDriverCertification = certifications.find((row) => row.certification_type === 'driver_license');
+  const membership = db.prepare(`
+    SELECT status, fee, paid_until
+    FROM vehicle_insurance_memberships
+    WHERE guild_id = ? AND user_id = ?
+  `).get(guildId, userId);
+  const licenseExpiration = license?.license_expires_at
+    ? Math.floor(Date.parse(license.license_expires_at) / 1000)
+    : null;
+  let licenseStatus = legacyDriverCertification
+    ? '⚠️ Legacy certification recorded; current license validity is not verified'
+    : '❌ Not verified';
+  if (license?.status === 'pending') {
+    licenseStatus = '⏳ Pending private staff verification';
+  } else if (license?.status === 'active') {
+    licenseStatus = Date.parse(license.license_expires_at) > now
+      ? `✅ Valid through <t:${licenseExpiration}:D> • Verified by <@${license.reviewed_by}>`
+      : `❌ Expired${licenseExpiration ? ` <t:${licenseExpiration}:D>` : ''}`;
+  } else if (license?.status === 'expired') {
+    licenseStatus = `❌ Expired${licenseExpiration ? ` <t:${licenseExpiration}:D>` : ''}`;
+  } else if (license?.status === 'revoked') {
+    licenseStatus = '❌ Revoked';
+  } else if (license?.status === 'declined') {
+    licenseStatus = '❌ Verification declined';
+  }
+  const insuranceExpiration = membership?.paid_until
+    ? Math.floor(Date.parse(membership.paid_until) / 1000)
+    : null;
+  let insuranceStatus = '❌ Not active';
+  if (membership?.status === 'active') {
+    insuranceStatus = Date.parse(membership.paid_until) > now
+      ? `✅ Valid through <t:${insuranceExpiration}:F> • ${membership.fee.toLocaleString('en-US')} Dollars every 48 hours`
+      : `❌ Expired${insuranceExpiration ? ` <t:${insuranceExpiration}:F>` : ''}`;
+  } else if (membership?.status === 'past_due') {
+    insuranceStatus = `⚠️ Payment due${insuranceExpiration ? ` • Coverage ended <t:${insuranceExpiration}:F>` : ''}`;
+  } else if (membership?.status === 'cancelled') {
+    insuranceStatus = '❌ Cancelled';
+  }
+  const atsvCertification = certifications.find((row) => row.certification_type === 'atsv');
+  const atsvStatus = atsvCertification
+    ? `✅ Certified • <t:${Math.floor(new Date(atsvCertification.issued_at).getTime() / 1000)}:D> • Issued by <@${atsvCertification.issued_by}>`
+    : 'Not certified';
+  return makeEmbed(config.EMBED_COLORS.info, `🪪 ${title}`, [
+    `**Driver License:** ${licenseStatus}`,
+    `**Vehicle Insurance:** ${insuranceStatus}`,
+    `**ATSV:** ${atsvStatus}`,
+  ].join('\n'));
 }
 
 async function hasPoliceAccess(interaction, db) {

@@ -217,7 +217,7 @@ const commandBuilders = [
       .addIntegerOption((option) => option.setName('ticket-id').setDescription('Ticket number').setRequired(true).setMinValue(1))),
   new SlashCommandBuilder()
     .setName('police-dashboard')
-    .setDescription('Post or refresh the public Police Dashboard (police).')
+    .setDescription('Post or refresh the public Police Dashboard (management).')
     .addChannelOption((option) => option.setName('channel').setDescription('Public panel channel; defaults to this channel').addChannelTypes(ChannelType.GuildText)),
   new SlashCommandBuilder()
     .setName('townjobs')

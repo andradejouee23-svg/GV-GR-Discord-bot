@@ -18,6 +18,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureEconomyAccount, recordEconomyTransaction } = require('./economy');
+const { ensureManagement } = require('./staff');
 const {
   getInteractionMember,
   hasRoleGroup,
@@ -630,7 +631,7 @@ async function handleTicketCommand(interaction, ctx) {
 }
 
 async function handlePoliceDashboardCommand(interaction, ctx) {
-  if (!await ensurePolice(interaction, ctx.db)) return;
+  if (!await ensureManagement(interaction, ctx.db)) return;
   const channel = interaction.options?.getChannel?.('channel') ?? interaction.channel;
   if (!channel?.isTextBased() || !channel.send || channel.guildId !== interaction.guildId) {
     return interaction.reply({ content: 'Choose a text channel in this server for the public Police Dashboard.', ephemeral: true });

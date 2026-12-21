@@ -5,6 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { createDatabase } = require('../src/database');
 const economy = require('../src/commands/economy');
+const { certificationEmbed } = require('../src/commands/applications');
 const {
   handleInsuranceButton,
   handleInsuranceModal,
@@ -59,7 +60,7 @@ function fakeClient() {
   };
 }
 
-test('insurance shop purchase starts one 48-hour membership and blocks duplicate active purchases', (t) => {
+test('insurance shop purchase starts coverage and its staff order is automatically fulfilled', async (t) => {
   const db = createStore(t);
   const now = new Date('2027-01-01T00:00:00.000Z');
   const first = purchaseMembership(db, 'insured-user', now);
@@ -72,8 +73,52 @@ test('insurance shop purchase starts one 48-hour membership and blocks duplicate
   assert.equal(membership.status, 'active');
   assert.equal(membership.fee, 250);
   assert.equal(Date.parse(membership.next_charge_at) - Date.parse(now), 48 * 60 * 60 * 1000);
+  const purchase = db.prepare(`
+    SELECT fulfilled_at, fulfilled_by FROM economy_purchase_history WHERE id = ?
+  `).get(first.purchaseId);
+  assert.equal(purchase.fulfilled_at, now.toISOString());
+  assert.equal(purchase.fulfilled_by, 'system');
+  setConfigValue(db, 'ECONOMY_PURCHASE_LOG_CHANNEL_ID', noticeChannelId);
+  const { client, sent } = fakeClient();
+  await economy.postShopPurchaseLog({
+    client,
+    user: { id: 'insured-user', username: 'Insured Driver' },
+  }, { db }, first.purchaseId);
+  assert.match(sent[0].embeds[0].data.title, /Automatically Fulfilled Membership/);
+  assert.match(sent[0].embeds[0].data.description, /Automatically fulfilled by the bot/);
+  assert.doesNotMatch(sent[0].embeds[0].data.description, /Fulfillment role: Not configured/);
+  assert.ok(sent[0].components[0].components.every((button) => button.data.disabled));
   assert.equal(economy.purchaseShopItem(db, 'insured-user', insuranceItemId, 1,
     now.toISOString(), 'insurance-duplicate').reason, 'membership-active');
+});
+
+test('driver verification status separately reports license validity and insurance coverage', (t) => {
+  const db = createStore(t);
+  const userId = 'status-user';
+  purchaseMembership(db, userId);
+  db.prepare(`
+    INSERT INTO driver_license_requests
+      (guild_id, user_id, license_expires_at, status, submitted_at, reviewed_at, reviewed_by)
+    VALUES (?, ?, ?, 'active', ?, ?, ?)
+  `).run(guildId, userId, '2028-12-31T23:59:59.999Z',
+    '2027-01-01T00:00:00.000Z', '2027-01-01T00:05:00.000Z', 'reviewer-id');
+
+  const valid = certificationEmbed(db, guildId, userId).data.description;
+  assert.match(valid, /\*\*Driver License:\*\* ✅ Valid through/);
+  assert.match(valid, /\*\*Vehicle Insurance:\*\* ✅ Valid through/);
+  assert.match(valid, /250 Dollars every 48 hours/);
+
+  db.prepare(`
+    UPDATE driver_license_requests SET status = 'expired', license_expires_at = ?
+    WHERE guild_id = ? AND user_id = ?
+  `).run('2026-12-20T23:59:59.999Z', guildId, userId);
+  db.prepare(`
+    UPDATE vehicle_insurance_memberships SET status = 'past_due'
+    WHERE guild_id = ? AND user_id = ?
+  `).run(guildId, userId);
+  const invalid = certificationEmbed(db, guildId, userId).data.description;
+  assert.match(invalid, /\*\*Driver License:\*\* ❌ Expired/);
+  assert.match(invalid, /\*\*Vehicle Insurance:\*\* ⚠️ Payment due/);
 });
 
 test('insurance renewals charge exactly once and send public renewal notices', async (t) => {

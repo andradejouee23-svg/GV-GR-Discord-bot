@@ -346,6 +346,7 @@ test('police dashboard finds exact and likely vehicle plates and lets officers r
     reason: 'Public dashboard test',
     fineAmount: 25,
   });
+  let deniedDashboard;
   await handleTicketCommandRouter({
     commandName: 'police-dashboard',
     guild: dashboardGuild,
@@ -354,6 +355,21 @@ test('police dashboard finds exact and likely vehicle plates and lets officers r
     client: dashboardClient,
     member: officerMember(),
     user: { id: officerId },
+    options: { getChannel: () => null },
+    reply: async (payload) => { deniedDashboard = payload; return payload; },
+  }, { db });
+  assert.match(deniedDashboard.content, /configured management roles only/i);
+  assert.equal(deniedDashboard.ephemeral, true);
+  assert.equal(dashboardPosts.length, 0);
+
+  await handleTicketCommandRouter({
+    commandName: 'police-dashboard',
+    guild: dashboardGuild,
+    guildId: config.SERVER_ID,
+    channel: dashboardChannel,
+    client: dashboardClient,
+    member: { id: 'server-owner', roles: { cache: new Map() } },
+    user: { id: 'server-owner' },
     options: { getChannel: () => null },
     reply: async (payload) => { dashboard = payload; return payload; },
   }, { db });

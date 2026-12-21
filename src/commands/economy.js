@@ -579,10 +579,15 @@ function purchaseShopItem(db, userId, itemId, quantity = 1, now = new Date().toI
       ON CONFLICT(user_id, item_id) DO UPDATE SET quantity = economy_inventory.quantity + excluded.quantity, purchased_at = excluded.purchased_at
     `).run(userId, item.id, item.name, quantity, now);
     const purchaseId = randomUUID();
+    const automaticallyFulfilled = itemId === insuranceShopItemId;
     db.prepare(`
-      INSERT INTO economy_purchase_history (id, user_id, item_id, item_name, quantity, price, total_cost, fulfillment_role_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(purchaseId, userId, item.id, item.name, quantity, item.price, totalCost, item.fulfillment_role_id, now);
+      INSERT INTO economy_purchase_history
+        (id, user_id, item_id, item_name, quantity, price, total_cost, fulfillment_role_id,
+         fulfilled_at, fulfilled_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(purchaseId, userId, item.id, item.name, quantity, item.price, totalCost,
+      item.fulfillment_role_id, automaticallyFulfilled ? now : null,
+      automaticallyFulfilled ? 'system' : null, now);
     recordEconomyTransaction(db, { userId, type: 'shop_purchase', amount: totalCost, walletAfter: newWallet, bankAfter: newBank, description: `${item.name} x${quantity}`, metadata: { itemId: item.id, quantity }, idempotencyKey, now });
     if (itemId === insuranceShopItemId) {
       const paidUntil = new Date(Date.parse(now) + 48 * 60 * 60 * 1000).toISOString();
@@ -622,21 +627,29 @@ async function postShopPurchaseLog(interaction, ctx, purchaseId) {
 
 function shopPurchaseLogEmbed(purchase, currencyName, buyer = null) {
   const fulfilled = Boolean(purchase.fulfilled_at);
+  const automaticallyFulfilled = purchase.item_id === insuranceShopItemId
+    && purchase.fulfilled_by === 'system';
   const description = [
     `**Buyer:** <@${purchase.user_id}>${buyer?.username ? ` • ${buyer.username}` : ''} (\`${purchase.user_id}\`)`,
     `**Item:** ${purchase.item_name}`,
     `**Quantity:** ${purchase.quantity}`,
     `**Unit price:** ${formatCurrency(purchase.price, currencyName)}`,
     `**Total:** ${formatCurrency(purchase.total_cost, currencyName)}`,
-    `**Fulfillment role:** ${validId(purchase.fulfillment_role_id) ? `<@&${purchase.fulfillment_role_id}>` : 'Not configured'}`,
+    ...(!automaticallyFulfilled
+      ? [`**Fulfillment role:** ${validId(purchase.fulfillment_role_id) ? `<@&${purchase.fulfillment_role_id}>` : 'Not configured'}`]
+      : []),
     `**Purchased:** <t:${Math.floor(new Date(purchase.created_at).getTime() / 1000)}:F>`,
-    fulfilled
-      ? `**Status:** Fulfilled by <@${purchase.fulfilled_by}> • <t:${Math.floor(Date.parse(purchase.fulfilled_at) / 1000)}:F>`
+    automaticallyFulfilled
+      ? `**Status:** Automatically fulfilled by the bot • <t:${Math.floor(Date.parse(purchase.fulfilled_at) / 1000)}:F>`
+      : fulfilled
+        ? `**Status:** Fulfilled by <@${purchase.fulfilled_by}> • <t:${Math.floor(Date.parse(purchase.fulfilled_at) / 1000)}:F>`
       : '**Status:** Pending fulfillment',
   ].join('\n');
   const embed = makeEmbed(
     fulfilled ? config.EMBED_COLORS.active : config.EMBED_COLORS.management,
-    fulfilled ? '✅ Shop Order Fulfilled' : '🛍️ Shop Purchase',
+    automaticallyFulfilled
+      ? '✅ Automatically Fulfilled Membership'
+      : fulfilled ? '✅ Shop Order Fulfilled' : '🛍️ Shop Purchase',
     description,
   );
   const avatar = buyer?.displayAvatarURL?.({ size: 256 });

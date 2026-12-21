@@ -188,6 +188,12 @@ test('driver application requires staff approval before certification and police
   assert.match(atsvPanel.embed.data.fields.find((field) => field.name.includes('Vehicle Restrictions')).value, /RVs are not globally restricted/i);
   const driverPanel = applicationPanelPayload('driver_license');
   assert.equal(driverPanel.components[0].components[0].data.custom_id, 'gv:application:driver_license');
+  assert.match(driverPanel.embed.data.fields.find((field) => field.name === '🪪 Driver License').value,
+    /Staff verify the document privately/);
+  assert.match(driverPanel.embed.data.fields.find((field) => field.name === '🚘 Vehicle Insurance').value,
+    /active, paid 48-hour vehicle insurance membership/i);
+  assert.match(driverPanel.embed.data.fields.find((field) => field.name === '✅ Certification Status').value,
+    /Driver License and Vehicle Insurance are checked and displayed separately/);
 });
 
 test('management dashboard links application setup and publishes the selected panel', async (t) => {
