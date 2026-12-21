@@ -1790,9 +1790,11 @@ test('Panel Editor channel selection acknowledges before authorization and updat
     test('Twitch has its own purple panel editor and like-reply setting', async (t) => {
       const env = setup(t);
       const preview = await renderPanelPayload(env.db, 'social_update_twitch', env.client);
-      assert.equal(preview.embeds[0].data.color, 0x9146FF);
+      assert.equal(preview.flags, require('discord.js').MessageFlags.IsComponentsV2);
+      assert.deepEqual(preview.embeds, []);
       assert.match(JSON.stringify(preview), /is now live on Twitch/);
       assert.match(JSON.stringify(preview), /Greenville/);
+      assert.match(JSON.stringify(preview), /GV GR Support/);
 
       let opened;
       await openPanelEditorForPanel({

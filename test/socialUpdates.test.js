@@ -271,13 +271,22 @@ test('Twitch live panels use the separate purple template and a heart support co
     contentType: 'live',
   });
   const serialized = JSON.stringify(payload);
-  const embed = payload.embeds[0].toJSON();
+  const container = payload.components[0].toJSON();
+  const componentText = container.components
+    .filter((component) => component.type === 10)
+    .map((component) => component.content);
 
-  assert.equal(embed.color, 0x9146FF);
-  assert.equal(embed.author.name, 'Twitch • GV GR');
-  assert.equal(embed.title, 'GV GR is now live on Twitch!');
-  assert.match(embed.description, /Greenville/);
-  assert.match(serialized, /💜 .*♡.* ✦ 0 likes/);
+  assert.equal(payload.flags, require('discord.js').MessageFlags.IsComponentsV2);
+  assert.deepEqual(payload.embeds, []);
+  assert.equal(container.accent_color, 0x9146FF);
+  assert.match(serialized, /Twitch • GV GR/);
+  assert.match(componentText[0], /GV GR is now live on Twitch!/);
+  assert.match(componentText[1], /\*\*Greenville Roleplay\*\*/);
+  assert.match(componentText[1], /🎮 Greenville/);
+  assert.match(componentText[2], /GV GR Support/);
+  assert.equal((serialized.match(/💜 .*♡.* ✦ 0 likes/g) ?? []).length, 1);
+  assert.match(serialized, /https:\/\/cdn\.example\.com\/twitch-live\.png/);
+  assert.equal(container.components.at(-1).type, 1);
   assert.match(serialized, /Send Love • \+\$150/);
   assert.match(serialized, /"url":"https:\/\/www\.twitch\.tv\/gvgr"/);
 });
@@ -359,6 +368,8 @@ test('Twitch polling posts a live event to the configured Discord destination', 
   assert.deepEqual(result, { posted: 1, failed: 0 });
   assert.equal(sent.length, 1);
   assert.match(JSON.stringify(sent[0]), /GV GR is now live on Twitch!/);
+  assert.equal(sent[0].flags, require('discord.js').MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(sent[0]), /1280x720\.jpg/);
   assert.equal(history.content_id, 'stream-social');
   assert.equal(JSON.parse(history.content_json).gameName, 'Greenville');
 
@@ -372,6 +383,84 @@ test('Twitch polling posts a live event to the configured Discord destination', 
   assert.deepEqual(newArchiveResult, { posted: 1, failed: 0 });
   assert.equal(sent.length, 2);
   assert.match(JSON.stringify(sent[1]), /posted a new video on Twitch!/);
+});
+
+test('Twitch polling establishes an old archive baseline without announcing it', async (t) => {
+  const db = createStore(t);
+  const originalClientId = process.env.TWITCH_CLIENT_ID;
+  const originalClientSecret = process.env.TWITCH_CLIENT_SECRET;
+  const originalFetch = global.fetch;
+  process.env.TWITCH_CLIENT_ID = 'twitch-baseline-test-client';
+  process.env.TWITCH_CLIENT_SECRET = 'twitch-baseline-test-secret';
+  let archiveId = 'old-archive';
+  let archiveCreatedAt = '2026-12-19T00:00:00Z';
+  global.fetch = async (url) => {
+    const requestUrl = new URL(String(url));
+    if (requestUrl.hostname === 'id.twitch.tv') {
+      return { ok: true, status: 200, json: async () => ({ access_token: 'baseline-token', expires_in: 3600 }) };
+    }
+    if (requestUrl.pathname === '/helix/users') {
+      return { ok: true, status: 200, json: async () => ({ data: [{
+        id: 'broadcaster-baseline',
+        login: 'gvgr',
+        display_name: 'GV GR',
+        profile_image_url: 'https://cdn.example.com/twitch-avatar.png',
+      }] }) };
+    }
+    if (requestUrl.pathname === '/helix/streams') {
+      return { ok: true, status: 200, json: async () => ({ data: [] }) };
+    }
+    if (requestUrl.pathname === '/helix/videos') {
+      return { ok: true, status: 200, json: async () => ({ data: [{
+        id: archiveId,
+        title: 'Twitch Archive',
+        url: `https://www.twitch.tv/videos/${archiveId}`,
+        created_at: archiveCreatedAt,
+        view_count: 100,
+        thumbnail_url: 'https://cdn.example.com/twitch-archive.jpg',
+      }] }) };
+    }
+    throw new Error(`Unexpected Twitch request: ${requestUrl}`);
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalClientId === undefined) delete process.env.TWITCH_CLIENT_ID;
+    else process.env.TWITCH_CLIENT_ID = originalClientId;
+    if (originalClientSecret === undefined) delete process.env.TWITCH_CLIENT_SECRET;
+    else process.env.TWITCH_CLIENT_SECRET = originalClientSecret;
+  });
+
+  addSocialChannel(db, guildId, 'twitch', 'https://www.twitch.tv/gvgr',
+    'GV GR Twitch', destinationChannelId);
+  const channel = db.prepare('SELECT * FROM social_channels WHERE platform = ?').get('twitch');
+  db.prepare('UPDATE social_channels SET created_at = ? WHERE channel_key = ?')
+    .run('2026-12-20T00:00:00.000Z', channel.channel_key);
+  const sent = [];
+  const client = {
+    channels: {
+      fetch: async (id) => ({
+        id,
+        isTextBased: () => true,
+        send: async (payload) => {
+          sent.push(payload);
+          return { id: `twitch-archive-${sent.length}` };
+        },
+      }),
+    },
+  };
+
+  const baseline = await processSocialUpdates(client, db);
+  assert.deepEqual(baseline, { posted: 0, failed: 0 });
+  assert.equal(sent.length, 0);
+  assert.equal(db.prepare('SELECT last_content_id FROM social_channels WHERE channel_key = ?')
+    .get(channel.channel_key).last_content_id, 'old-archive');
+
+  archiveId = 'new-archive';
+  archiveCreatedAt = new Date().toISOString();
+  const newArchive = await processSocialUpdates(client, db);
+  assert.deepEqual(newArchive, { posted: 1, failed: 0 });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].flags, require('discord.js').MessageFlags.IsComponentsV2);
 });
 
 test('YouTube likes use the configured one-time reward and update the panel counter', async (t) => {

@@ -87,7 +87,7 @@ const panelDefinitions = {
   social_update_twitch: {
     label: 'Twitch Social Update',
     title: '{{author_name}} {{twitch_status}}',
-    description: '**{{content_title}}**\n{{game_name}}\n{{viewer_count}} watching\n{{social_like_progress}}',
+    description: '{{content_title}}',
     color: '#9146FF',
     buttonPosition: 'inside',
     buttonDividerEnabled: true,

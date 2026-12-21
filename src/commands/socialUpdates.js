@@ -549,7 +549,7 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
       .setStyle(ButtonStyle.Primary));
   }
   const actionRow = new ActionRowBuilder().addComponents(actionButtons);
-  if (componentsV2) {
+  if (componentsV2 || isTwitch) {
     const container = new ContainerBuilder().setAccentColor(accentColor);
     if (variables.author_avatar) {
       container.addSectionComponents(new SectionBuilder()
@@ -564,6 +564,50 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
     }
     container.addSeparatorComponents(new SeparatorBuilder()
       .setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    if (isTwitch) {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+      const twitchDetails = [
+        `**${variables.content_title}**`,
+        update.contentType === 'live'
+          ? `🎮 ${variables.game_name || 'Live on Twitch'}\n👀 ${variables.viewer_count} watching`
+          : `▶️ ${variables.viewer_count} views`,
+      ];
+      const legacyDefaultDescription = '**{{content_title}}**\n{{game_name}}\n{{viewer_count}} watching\n{{social_like_progress}}';
+      if (panel.description !== legacyDefaultDescription) {
+        const additionalDescription = description.split('\n')
+          .map((line) => line.trim())
+          .filter((line) => {
+            const plainLine = line.replace(/[*_`]/g, '').trim();
+            return plainLine && plainLine !== variables.content_title
+              && plainLine !== variables.author_name
+              && !line.includes(variables.social_like_progress);
+          });
+        twitchDetails.push(...additionalDescription);
+      }
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(twitchDetails.join('\n')));
+      if (variables.thumbnail_url) {
+        container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+          new MediaGalleryItemBuilder().setURL(variables.thumbnail_url),
+        ));
+      }
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+      const ratingText = `**GV GR Support**\n${variables.social_like_progress}`;
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+        footer ? `${ratingText}\n-# ${footer}` : ratingText,
+      ));
+      container.addSeparatorComponents(new SeparatorBuilder()
+        .setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+      container.addActionRowComponents(actionRow);
+      return {
+        flags: MessageFlags.IsComponentsV2,
+        embeds: [],
+        components: [container],
+        allowedMentions: { parse: [] },
+      };
+    }
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
       `## ${title}\n${description}`,
     ));
@@ -897,6 +941,19 @@ async function processSocialUpdates(client, db) {
         SELECT content_id, content_json FROM social_update_history
         WHERE guild_id = ? AND channel_key = ? AND content_id = ?
       `).get(channel.guild_id, channel.channel_key, update.contentId);
+      if (channel.platform === 'twitch' && update.contentType === 'video'
+        && !channel.last_checked_at && !history) {
+        const channelCreatedAt = Date.parse(channel.created_at);
+        const publishedAt = Date.parse(update.publishedAt);
+        if (!Number.isFinite(publishedAt) || !Number.isFinite(channelCreatedAt)
+          || publishedAt < channelCreatedAt) {
+          db.prepare(`
+            UPDATE social_channels SET last_content_id = ?, last_content_url = ?, last_checked_at = ?, updated_at = ?
+            WHERE channel_key = ? AND guild_id = ?
+          `).run(update.contentId, update.contentUrl, now, now, channel.channel_key, channel.guild_id);
+          continue;
+        }
+      }
       if (history) {
         const previousUpdate = JSON.parse(history.content_json);
         if (update.contentType === 'live' && previousUpdate.contentType !== 'live') {
@@ -922,6 +979,13 @@ async function processSocialUpdates(client, db) {
       }
 
       if (update.contentId === channel.last_content_id && !history) {
+        if (channel.platform === 'twitch') {
+          db.prepare(`
+            UPDATE social_channels SET last_content_url = ?, last_checked_at = ?, updated_at = ?
+            WHERE channel_key = ? AND guild_id = ?
+          `).run(update.contentUrl, now, now, channel.channel_key, channel.guild_id);
+          continue;
+        }
         await postSocialUpdate(client, db, channel, update);
         posted += 1;
         continue;
