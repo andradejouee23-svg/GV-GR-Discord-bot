@@ -270,19 +270,19 @@ test('legacy YouTube open buttons still return a direct link reply', async (t) =
 test('all social panel editors interpolate shared platform variables', (t) => {
   const db = createStore(t);
   const panels = [
-    ['youtube', 'social_update', 'YouTube'],
-    ['tiktok', 'social_update_tiktok', 'TikTok'],
-    ['twitch', 'social_update_twitch', 'Twitch'],
+    ['youtube', 'social_update', 'YouTube', '#FF0000'],
+    ['tiktok', 'social_update_tiktok', 'TikTok', '#FF0000'],
+    ['twitch', 'social_update_twitch', 'Twitch', '#9146FF'],
   ];
 
-  for (const [platform, panelKey, platformName] of panels) {
+  for (const [platform, panelKey, platformName, accent] of panels) {
     db.prepare(`
       INSERT INTO panel_editor_configs
         (panel_key, title, description, color_hex, updated_by, updated_at)
       VALUES (?, '{{platform}} · {{channel_name}} · {{content_type}}',
         '{{social_status}} | {{twitch_status}} | {{game_name}} | {{published_at}}',
-        '#FF0000', 'test-manager', ?)
-    `).run(panelKey, new Date().toISOString());
+        ?, 'test-manager', ?)
+    `).run(panelKey, accent, new Date().toISOString());
     const payload = socialUpdatePayload(db, {
       platform,
       guildId,
@@ -295,13 +295,15 @@ test('all social panel editors interpolate shared platform variables', (t) => {
       publishedAt: '2026-12-20T23:00:00Z',
     });
     const serialized = JSON.stringify(payload);
+    assert.equal(payload.components[0].toJSON().accent_color,
+      platform === 'twitch' ? 0x9146FF : 0xFF0000);
     assert.ok(serialized.includes(`${platformName} · Sample Channel · NEW VIDEO`));
     assert.ok(serialized.includes(`GV GR New Video | posted a new video on ${platformName}! | Greenville | 2026-12-20T23:00:00Z`));
     assert.doesNotMatch(serialized, /{{[a-z_]+}}/i);
   }
 });
 
-test('social panels use the shared red layout and render Twitch stats and one heart support counter', (t) => {
+test('social panels share the divider layout and Twitch uses purple with one heart support counter', (t) => {
   const db = createStore(t);
   const payload = socialUpdatePayload(db, {
     platform: 'twitch',
@@ -325,14 +327,14 @@ test('social panels use the shared red layout and render Twitch stats and one he
 
   assert.equal(payload.flags, require('discord.js').MessageFlags.IsComponentsV2);
   assert.deepEqual(payload.embeds, []);
-  assert.equal(container.accent_color, 0xFF0000);
+  assert.equal(container.accent_color, 0x9146FF);
   assert.match(componentText[0], /## Greenville Roleplay/);
   assert.match(componentText[1], /GV GR is now live on Twitch · GV GR/);
   assert.match(componentText[2], /🎮 Greenville/);
   assert.match(componentText[2], /GV GR Support/);
   assert.equal((serialized.match(/💜 .*♡.* ✦ 0 likes/g) ?? []).length, 1);
   assert.match(serialized, /https:\/\/cdn\.example\.com\/twitch-live\.png/);
-  assert.equal(container.components.filter((component) => component.type === 14).length, 2);
+  assert.deepEqual(container.components.map((component) => component.type), [9, 14, 10, 12, 14, 10, 14, 1]);
   assert.equal(container.components.at(-1).type, 1);
   const likeButton = findSocialLikeButton(payload);
   assert.equal(likeButton.data.label, undefined);

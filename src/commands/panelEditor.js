@@ -90,7 +90,7 @@ const panelDefinitions = {
     label: 'Twitch Social Update',
     title: '{{content_title}}',
     description: '{{social_status}} · {{channel_name}}',
-    color: '#FF0000',
+    color: '#9146FF',
     buttonPosition: 'inside',
     buttonDividerEnabled: true,
   },
@@ -273,20 +273,21 @@ function getPanelEditorConfig(db, panelKey) {
     social_update: {
       title: ['{{content_title}}'],
       description: ['{{author_name}} • {{content_type}}'],
-      color: '#4388D1',
+      color: ['#4388D1'],
     },
     social_update_tiktok: {
       title: ['{{content_title}}'],
       description: ['{{author_name}} • {{content_type}}'],
-      color: '#FE2C55',
+      color: ['#FE2C55'],
     },
     social_update_twitch: {
-      title: ['{{author_name}} {{twitch_status}}'],
+      title: ['{{author_name}} {{twitch_status}}', '{{content_title}}'],
       description: [
         '{{content_title}}',
         '**{{content_title}}**\n{{game_name}}\n{{viewer_count}} watching\n{{social_like_progress}}',
+        '{{social_status}} · {{channel_name}}',
       ],
-      color: '#9146FF',
+      color: ['#9146FF', '#FF0000'],
     },
   }[panelKey];
   const useDefault = (field, value) => legacySocialDefaults?.[field]?.includes(value);
@@ -301,7 +302,7 @@ function getPanelEditorConfig(db, panelKey) {
       : row?.description ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_DESCRIPTION') : null) ?? defaults.description,
     footerText: row?.footer_text ?? '',
     authorText: row?.author_text ?? '',
-    colorHex: legacySocialDefaultsMatch && row?.color_hex === legacySocialDefaults.color
+    colorHex: legacySocialDefaultsMatch && legacySocialDefaults.color.includes(row?.color_hex)
       ? defaults.color
       : row?.color_hex ?? defaults.color,
     headerImageUrl: row?.header_image_url ?? defaults.headerImageUrl ?? '',

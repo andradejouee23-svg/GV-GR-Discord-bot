@@ -656,6 +656,8 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
     } else {
       container.addTextDisplayComponents(new TextDisplayBuilder().setContent(authorTitle));
     }
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true).setSpacing(SeparatorSpacingSize.Small));
     if (description) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
     if (variables.thumbnail_url) {
       container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(

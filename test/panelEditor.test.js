@@ -1731,12 +1731,16 @@ test('Panel Editor channel selection acknowledges before authorization and updat
 
     test('social Panel Editors share variable support and migrate old defaults without overwriting custom settings', (t) => {
       const env = setup(t);
-      const panelKeys = ['social_update', 'social_update_tiktok', 'social_update_twitch'];
-      for (const panelKey of panelKeys) {
+      const panelDefaults = [
+        ['social_update', '#FF0000'],
+        ['social_update_tiktok', '#FF0000'],
+        ['social_update_twitch', '#9146FF'],
+      ];
+      for (const [panelKey, expectedColor] of panelDefaults) {
         const defaults = getPanelEditorConfig(env.db, panelKey);
         assert.equal(defaults.title, '{{content_title}}');
         assert.equal(defaults.description, '{{social_status}} · {{channel_name}}');
-        assert.equal(defaults.colorHex, '#FF0000');
+        assert.equal(defaults.colorHex, expectedColor);
       }
 
       env.db.prepare(`
@@ -1749,6 +1753,14 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       assert.equal(getPanelEditorConfig(env.db, 'social_update').description,
         '{{social_status}} · {{channel_name}}');
       assert.equal(getPanelEditorConfig(env.db, 'social_update').colorHex, '#FF0000');
+
+      env.db.prepare(`
+        INSERT INTO panel_editor_configs
+          (panel_key, title, description, color_hex, updated_by, updated_at)
+        VALUES ('social_update_twitch', '{{content_title}}',
+          '{{social_status}} · {{channel_name}}', '#FF0000', ?, ?)
+      `).run(managerId, new Date().toISOString());
+      assert.equal(getPanelEditorConfig(env.db, 'social_update_twitch').colorHex, '#9146FF');
 
       env.db.prepare(`
         UPDATE panel_editor_configs SET title = ?, color_hex = ?
@@ -1840,6 +1852,7 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       const preview = await renderPanelPayload(env.db, 'social_update_twitch', env.client);
       assert.equal(preview.flags, require('discord.js').MessageFlags.IsComponentsV2);
       assert.deepEqual(preview.embeds, []);
+      assert.equal(preview.components[0].toJSON().accent_color, 0x9146FF);
       assert.match(JSON.stringify(preview), /is now live on Twitch/);
       assert.match(JSON.stringify(preview), /Greenville/);
       assert.match(JSON.stringify(preview), /GV GR Support/);
