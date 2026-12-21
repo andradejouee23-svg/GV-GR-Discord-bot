@@ -3,13 +3,16 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { ButtonStyle, MessageFlags } = require('discord.js');
 const { createDatabase } = require('../src/database');
 const economy = require('../src/commands/economy');
 const { certificationEmbed } = require('../src/commands/applications');
+const { handleVehicleButton } = require('../src/commands/vehicles');
 const {
   handleInsuranceButton,
   handleInsuranceModal,
   insuranceItemId,
+  postInsurancePurchaseNotice,
   processInsuranceBilling,
 } = require('../src/commands/insurance');
 const { setConfigValue } = require('../src/utils/discord');
@@ -59,6 +62,54 @@ function fakeClient() {
     client: { channels: { fetch: async () => channel } },
   };
 }
+
+test('public insurance notice lets any member open their status and the standard shop confirmation', async (t) => {
+  const db = createStore(t);
+  purchaseMembership(db, 'notice-owner');
+  setConfigValue(db, 'INSURANCE_NOTIFICATION_CHANNEL_ID', noticeChannelId);
+  const { client, sent } = fakeClient();
+  await postInsurancePurchaseNotice({
+    guildId,
+    user: { id: 'notice-owner' },
+    client,
+  }, { db });
+
+  const containerComponents = sent[0].components[0].components;
+  const buttons = containerComponents.flatMap((component) => component.components ?? [])
+    .filter((component) => component.data?.custom_id);
+  assert.deepEqual(buttons.map((button) => button.data.custom_id), [
+    'gv:vehicle:mine',
+    `gv:economy:shop:buy:${insuranceItemId}`,
+  ]);
+  assert.deepEqual(buttons.map((button) => button.data.style), [
+    ButtonStyle.Secondary,
+    ButtonStyle.Primary,
+  ]);
+
+  let statusPanel;
+  await handleVehicleButton({
+    customId: buttons[0].data.custom_id,
+    user: { id: 'another-member' },
+    reply: async (payload) => { statusPanel = payload; return payload; },
+  }, { db });
+  assert.equal(statusPanel.ephemeral, true);
+  assert.match(statusPanel.embeds[0].data.title, /My Vehicle Registration Status/);
+  assert.match(statusPanel.embeds[0].data.fields.find((field) => field.name === 'Vehicle Insurance').value, /Not active/);
+
+  economy.ensureEconomyAccount(db, 'another-member');
+  db.prepare('UPDATE economy_accounts SET wallet_balance = 1000 WHERE user_id = ?').run('another-member');
+  let confirmation;
+  await economy.handleEconomyButton({
+    customId: buttons[1].data.custom_id,
+    user: { id: 'another-member' },
+    reply: async (payload) => { confirmation = payload; return payload; },
+  }, { db });
+  assert.equal(confirmation.flags, MessageFlags.IsComponentsV2);
+  const confirmationButtons = confirmation.components[0].components
+    .flatMap((component) => component.components ?? [])
+    .filter((component) => component.data?.custom_id);
+  assert.deepEqual(confirmationButtons.map((button) => button.data.label), ['Confirm Purchase', 'Cancel']);
+});
 
 test('insurance shop purchase starts coverage and its staff order is automatically fulfilled', async (t) => {
   const db = createStore(t);

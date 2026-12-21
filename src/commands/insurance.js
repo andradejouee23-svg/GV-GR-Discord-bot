@@ -85,6 +85,13 @@ function insuranceNoticePayload(db, membership, status, includeActions = false) 
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`**${field.name}**\n${field.value}`.slice(0, 4000)));
   }
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('gv:vehicle:mine').setLabel('My Vehicle Status')
+      .setEmoji('🚘').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`gv:economy:shop:buy:${insuranceItemId}`).setLabel('Buy Again')
+      .setEmoji('🛒').setStyle(ButtonStyle.Primary),
+  ));
   if (includeActions) {
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent('Choose Pay to renew now, or Request Extension for private staff review.'));
