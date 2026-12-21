@@ -800,7 +800,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE TABLE IF NOT EXISTS social_channels (
       channel_key TEXT PRIMARY KEY,
       guild_id TEXT NOT NULL,
-      platform TEXT NOT NULL CHECK(platform IN ('youtube', 'tiktok')),
+      platform TEXT NOT NULL CHECK(platform IN ('youtube', 'tiktok', 'twitch')),
       channel_url TEXT NOT NULL,
       channel_name TEXT NOT NULL,
       author_avatar_url TEXT NOT NULL DEFAULT '',
@@ -838,6 +838,29 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       amount INTEGER NOT NULL CHECK(amount >= 0),
       liked_at TEXT NOT NULL,
       PRIMARY KEY (guild_id, content_key, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS tiktok_oauth_states (
+      state TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      channel_key TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS tiktok_oauth_tokens (
+      channel_key TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      open_id TEXT NOT NULL,
+      display_name TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      access_token_encrypted TEXT NOT NULL,
+      refresh_token_encrypted TEXT NOT NULL,
+      access_expires_at TEXT NOT NULL,
+      refresh_expires_at TEXT,
+      authorized_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS panel_review_settings (
@@ -1227,6 +1250,44 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       CREATE UNIQUE INDEX IF NOT EXISTS social_update_history_content_key
         ON social_update_history(guild_id, content_key) WHERE content_key IS NOT NULL;
     `);
+  }
+  const socialChannelSchema = db.prepare(`
+    SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'social_channels'
+  `).get()?.sql ?? '';
+  if (!socialChannelSchema.includes("'twitch'")) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE social_channels RENAME TO social_channels_previous');
+      db.exec(`
+        CREATE TABLE social_channels (
+          channel_key TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL,
+          platform TEXT NOT NULL CHECK(platform IN ('youtube', 'tiktok', 'twitch')),
+          channel_url TEXT NOT NULL,
+          channel_name TEXT NOT NULL,
+          author_avatar_url TEXT NOT NULL DEFAULT '',
+          destination_channel_id TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+          last_content_id TEXT,
+          last_content_url TEXT,
+          last_checked_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO social_channels (
+          channel_key, guild_id, platform, channel_url, channel_name, author_avatar_url,
+          destination_channel_id, enabled, last_content_id, last_content_url,
+          last_checked_at, created_at, updated_at
+        )
+        SELECT
+          channel_key, guild_id, platform, channel_url, channel_name, author_avatar_url,
+          destination_channel_id, enabled, last_content_id, last_content_url,
+          last_checked_at, created_at, updated_at
+        FROM social_channels_previous;
+        DROP TABLE social_channels_previous;
+        CREATE INDEX social_channels_guild_enabled
+          ON social_channels(guild_id, enabled, last_checked_at);
+      `);
+    })();
   }
   const testingQuestionColumns = new Set(db.pragma('table_info(testing_panel_questions)').map((column) => column.name));
   if (!testingQuestionColumns.has('image_url')) {

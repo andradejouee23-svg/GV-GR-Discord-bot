@@ -32,8 +32,11 @@ test('management-only top-level commands are registered after player-facing comm
 });
 
 test('social add command places required options before optional options', () => {
-  const socialAdd = commands.find((command) => command.name === 'social')
-    .options.find((option) => option.name === 'add');
+  const social = commands.find((command) => command.name === 'social');
+  const socialAdd = social.options.find((option) => option.name === 'add');
+  assert.ok(social.options.some((option) => option.name === 'connect-tiktok'));
+  assert.deepEqual(socialAdd.options[0].choices.map((choice) => choice.value),
+    ['youtube', 'tiktok', 'twitch']);
   assert.deepEqual(socialAdd.options.map((option) => Boolean(option.required)), [
     true, true, true, true, false,
   ]);

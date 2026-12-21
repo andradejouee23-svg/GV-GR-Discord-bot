@@ -1786,6 +1786,42 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       assert.equal(getConfigValue(env.db, 'SOCIAL_YOUTUBE_LIKE_REPLY'),
         'Thanks for supporting GV GR on YouTube!');
     });
+
+    test('Twitch has its own purple panel editor and like-reply setting', async (t) => {
+      const env = setup(t);
+      const preview = await renderPanelPayload(env.db, 'social_update_twitch', env.client);
+      assert.equal(preview.embeds[0].data.color, 0x9146FF);
+      assert.match(JSON.stringify(preview), /is now live on Twitch/);
+      assert.match(JSON.stringify(preview), /Greenville/);
+
+      let opened;
+      await openPanelEditorForPanel({
+        user: { id: managerId },
+        guild: env.guild,
+        guildId: config.SERVER_ID,
+        reply: async (payload) => { opened = payload; return payload; },
+      }, { db: env.db }, 'social_update_twitch');
+      const likeButton = opened.components.flatMap((row) => row.components)
+        .find((button) => button.data.custom_id.includes(':social_like:'));
+      assert.ok(likeButton);
+      const modal = await handlePanelEditorButton(managerInteraction(env, {
+        customId: likeButton.data.custom_id,
+        showModal: async (payload) => payload,
+      }), { db: env.db });
+      assert.match(modal.data.title, /Twitch Like Reward/);
+      await handlePanelEditorModal(managerInteraction(env, {
+        customId: modal.data.custom_id,
+        fields: {
+          getTextInputValue: (key) => ({
+            reward: '200',
+            reply: 'Thanks for sending GV GR some love!',
+          }[key]),
+        },
+        update: async (payload) => payload,
+      }), { db: env.db });
+      assert.equal(getConfigValue(env.db, 'SOCIAL_TWITCH_LIKE_REPLY'),
+        'Thanks for sending GV GR some love!');
+    });
     await handlePanelEditorChannelSelect(channelInteraction, { db: env.db });
     const saveButton = preview.components.flatMap((row) => row.components)
       .find((button) => button.data.custom_id.startsWith('gv:panel_editor:save:'));

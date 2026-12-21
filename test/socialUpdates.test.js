@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync } = require('node:fs');
+const Database = require('better-sqlite3');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -9,6 +10,7 @@ const {
   fetchTikTokLatest,
   fetchYouTubeLatest,
   handleSocialLikeButton,
+  handleSocialCommand,
   handleSocialOpenButton,
   handleSocialManagementModal,
   processSocialUpdates,
@@ -17,6 +19,10 @@ const {
   socialUpdatePayload,
 } = require('../src/commands/socialUpdates');
 const { setConfigValue } = require('../src/utils/discord');
+const {
+  completeTikTokAuthorization,
+  createTikTokAuthorizationUrl,
+} = require('../src/services/tiktokDisplayApi');
 
 const guildId = '1551269087492047058';
 const destinationChannelId = '1666064708795306158';
@@ -30,6 +36,50 @@ function createStore(t) {
   });
   return db;
 }
+
+test('social channel migration preserves existing channels and enables Twitch', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-twitch-migration-'));
+  const filename = path.join(directory, 'social.sqlite');
+  let db;
+  t.after(() => {
+    if (db?.open) db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const legacyDb = new Database(filename);
+  legacyDb.exec(`
+    CREATE TABLE social_channels (
+      channel_key TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      platform TEXT NOT NULL CHECK(platform IN ('youtube', 'tiktok')),
+      channel_url TEXT NOT NULL,
+      channel_name TEXT NOT NULL,
+      author_avatar_url TEXT NOT NULL DEFAULT '',
+      destination_channel_id TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+      last_content_id TEXT,
+      last_content_url TEXT,
+      last_checked_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO social_channels
+      (channel_key, guild_id, platform, channel_url, channel_name,
+       destination_channel_id, created_at, updated_at)
+    VALUES ('legacy-channel', '${guildId}', 'youtube',
+      'https://www.youtube.com/channel/UC123456789012345678901', 'Legacy Creator',
+      '${destinationChannelId}', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z');
+  `);
+  legacyDb.close();
+
+  db = createDatabase(filename);
+  assert.equal(db.prepare('SELECT channel_name FROM social_channels WHERE channel_key = ?')
+    .get('legacy-channel').channel_name, 'Legacy Creator');
+  const twitchKey = addSocialChannel(
+    db, guildId, 'twitch', 'https://www.twitch.tv/gvgr', 'GV GR Twitch', destinationChannelId,
+  );
+  assert.equal(db.prepare('SELECT platform FROM social_channels WHERE channel_key = ?')
+    .get(twitchKey).platform, 'twitch');
+});
 
 test('social update history adds its content key before creating the index on legacy databases', (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-social-migration-'));
@@ -101,6 +151,9 @@ test('social update payload renders author, title, thumbnail, counts, and link',
     assert.match(serialized, /▱▱▱▱▱▱▱▱▱▱ 0 likes/);
     assert.match(serialized, /Like Video • \+\$150/);
     assert.doesNotMatch(serialized, /Viewer\/Play count|Follower count/);
+    const embed = payload.embeds[0].toJSON();
+    assert.equal(embed.author.name, 'TikTok • TikTok Creator');
+    assert.equal(embed.author.icon_url, 'https://cdn.example.com/tiktok-avatar.png');
   });
 
   test('TikTok like grants $150 once and refreshes progress', async (t) => {
@@ -133,10 +186,14 @@ test('social update payload renders author, title, thumbnail, counts, and link',
       deferReply: async () => { interaction.deferred = true; },
       editReply: async (payload) => { reply = payload; return payload; },
       reply: async (payload) => { reply = payload; return payload; },
-      message: { edit: async (payload) => { editedPanel = payload; return payload; } },
+      message: {
+        flags: { has: () => true },
+        edit: async (payload) => { editedPanel = payload; return payload; },
+      },
     };
     await handleSocialLikeButton(interaction, { db });
     assert.match(reply.content, /Thanks for liking! \$150 added/);
+    assert.equal(editedPanel.flags, require('discord.js').MessageFlags.IsComponentsV2);
     assert.match(JSON.stringify(editedPanel), /▰▱▱▱▱▱▱▱▱▱ 1 likes/);
     assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
       .get('liker-id').wallet_balance, 150);
@@ -164,13 +221,11 @@ test('social update payload renders author, title, thumbnail, counts, and link',
   assert.match(serialized, /"url":"https:\/\/www\.youtube\.com\/watch\?v=video-id"/);
   assert.match(serialized, /Like Video • \+\$150/);
   assert.match(serialized, /GV GR like support/);
-  const componentData = payload.components[0].toJSON().components;
-  const authorSection = componentData.find((component) => component.type === 9);
-  assert.equal(authorSection.accessory.type, 11);
-  assert.equal(authorSection.accessory.media.url, 'https://cdn.example.com/avatar.png');
-  const galleries = componentData.filter((component) => component.type === 12);
-  assert.equal(galleries.length, 1);
-  assert.doesNotMatch(JSON.stringify(galleries), /avatar\.png/);
+  const embed = payload.embeds[0].toJSON();
+  assert.equal(embed.author.name, 'YouTube • GV GR Creator');
+  assert.equal(embed.author.icon_url, 'https://cdn.example.com/avatar.png');
+  assert.equal(embed.image.url, 'https://cdn.example.com/thumbnail.png');
+  assert.doesNotMatch(JSON.stringify(embed.image), /avatar\.png/);
   assert.doesNotMatch(serialized, /gv:social:open:youtube:/);
 });
 
@@ -198,6 +253,125 @@ test('legacy YouTube open buttons still return a direct link reply', async (t) =
   assert.equal(reply.components[0].components[0].data.style, 5);
   assert.equal(reply.components[0].components[0].data.url,
     'https://www.youtube.com/watch?v=youtube-open');
+});
+
+test('Twitch live panels use the separate purple template and a heart support counter', (t) => {
+  const db = createStore(t);
+  const payload = socialUpdatePayload(db, {
+    platform: 'twitch',
+    guildId,
+    contentId: 'twitch-live-123',
+    contentUrl: 'https://www.twitch.tv/gvgr',
+    contentTitle: 'Greenville Roleplay',
+    authorName: 'GV GR',
+    authorAvatar: 'https://cdn.example.com/twitch-avatar.png',
+    thumbnailUrl: 'https://cdn.example.com/twitch-live.png',
+    viewerCount: 42,
+    gameName: 'Greenville',
+    contentType: 'live',
+  });
+  const serialized = JSON.stringify(payload);
+  const embed = payload.embeds[0].toJSON();
+
+  assert.equal(embed.color, 0x9146FF);
+  assert.equal(embed.author.name, 'Twitch • GV GR');
+  assert.equal(embed.title, 'GV GR is now live on Twitch!');
+  assert.match(embed.description, /Greenville/);
+  assert.match(serialized, /💜 .*♡.* ✦ 0 likes/);
+  assert.match(serialized, /Send Love • \+\$150/);
+  assert.match(serialized, /"url":"https:\/\/www\.twitch\.tv\/gvgr"/);
+});
+
+test('Twitch polling posts a live event to the configured Discord destination', async (t) => {
+  const db = createStore(t);
+  const channelUrl = 'https://www.twitch.tv/gvgr';
+  addSocialChannel(db, guildId, 'twitch', channelUrl, 'GV GR Twitch', destinationChannelId);
+  const originalClientId = process.env.TWITCH_CLIENT_ID;
+  const originalClientSecret = process.env.TWITCH_CLIENT_SECRET;
+  const originalFetch = global.fetch;
+  process.env.TWITCH_CLIENT_ID = 'social-poll-test-client';
+  process.env.TWITCH_CLIENT_SECRET = 'social-poll-test-secret';
+  let live = true;
+  let archiveCreatedAt = '2026-12-20T22:00:00Z';
+  global.fetch = async (url) => {
+    const requestUrl = new URL(String(url));
+    if (requestUrl.hostname === 'id.twitch.tv') {
+      return { ok: true, status: 200, json: async () => ({ access_token: 'social-app-token', expires_in: 3600 }) };
+    }
+    if (requestUrl.pathname === '/helix/users') {
+      return { ok: true, status: 200, json: async () => ({ data: [{
+        id: 'broadcaster-social',
+        login: 'gvgr',
+        display_name: 'GV GR',
+        profile_image_url: 'https://cdn.example.com/twitch-avatar.png',
+      }] }) };
+    }
+    if (requestUrl.pathname === '/helix/streams') {
+      return { ok: true, status: 200, json: async () => ({ data: live ? [{
+        id: 'stream-social',
+        title: 'Greenville Live',
+        game_name: 'Greenville',
+        viewer_count: 7,
+        started_at: '2026-12-20T23:00:00Z',
+        thumbnail_url: 'https://cdn.example.com/{width}x{height}.jpg',
+      }] : [] }) };
+    }
+    if (requestUrl.pathname === '/helix/videos') {
+      return { ok: true, status: 200, json: async () => ({ data: [{
+        id: 'archive-social',
+        title: 'Greenville Archive',
+        url: 'https://www.twitch.tv/videos/archive-social',
+        created_at: archiveCreatedAt,
+        view_count: 100,
+      }] }) };
+    }
+    throw new Error(`Unexpected Twitch request: ${requestUrl}`);
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalClientId === undefined) delete process.env.TWITCH_CLIENT_ID;
+    else process.env.TWITCH_CLIENT_ID = originalClientId;
+    if (originalClientSecret === undefined) delete process.env.TWITCH_CLIENT_SECRET;
+    else process.env.TWITCH_CLIENT_SECRET = originalClientSecret;
+  });
+
+  const sent = [];
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: destinationChannelId,
+        isTextBased: () => true,
+        send: async (payload) => {
+          sent.push(payload);
+          return { id: 'twitch-live-panel' };
+        },
+      }),
+    },
+  };
+
+  const result = await processSocialUpdates(client, db);
+  const history = db.prepare(`
+    SELECT content_id, content_json FROM social_update_history
+    WHERE guild_id = ? AND channel_key = ?
+  `).get(guildId, db.prepare('SELECT channel_key FROM social_channels WHERE channel_url = ?')
+    .get(channelUrl).channel_key);
+
+  assert.deepEqual(result, { posted: 1, failed: 0 });
+  assert.equal(sent.length, 1);
+  assert.match(JSON.stringify(sent[0]), /GV GR is now live on Twitch!/);
+  assert.equal(history.content_id, 'stream-social');
+  assert.equal(JSON.parse(history.content_json).gameName, 'Greenville');
+
+  live = false;
+  const staleArchiveResult = await processSocialUpdates(client, db);
+  assert.deepEqual(staleArchiveResult, { posted: 0, failed: 0 });
+  assert.equal(sent.length, 1);
+
+  archiveCreatedAt = '2026-12-20T23:01:00Z';
+  const newArchiveResult = await processSocialUpdates(client, db);
+  assert.deepEqual(newArchiveResult, { posted: 1, failed: 0 });
+  assert.equal(sent.length, 2);
+  assert.match(JSON.stringify(sent[1]), /posted a new video on Twitch!/);
 });
 
 test('YouTube likes use the configured one-time reward and update the panel counter', async (t) => {
@@ -376,6 +550,41 @@ test('YouTube live status falls back to the public watch page', async (t) => {
   t.after(() => { global.fetch = originalFetch; });
   const update = await fetchYouTubeLatest('https://www.youtube.com/channel/UC123456789012345678901');
   assert.equal(update.contentType, 'live');
+});
+
+test('YouTube LIVE is checked before video metadata and API lookups', async (t) => {
+  const originalFetch = global.fetch;
+  const originalApiKey = process.env.YOUTUBE_API_KEY;
+  process.env.YOUTUBE_API_KEY = 'test-key';
+  const requests = [];
+  global.fetch = async (url) => {
+    const requestUrl = String(url);
+    requests.push(requestUrl);
+    if (requestUrl.includes('/feeds/videos.xml')) {
+      return {
+        ok: true,
+        text: async () => '<feed><entry><yt:videoId>priority-live</yt:videoId><title>Live Now</title><author><name>Creator</name></author><published>2026-12-20T23:00:00Z</published></entry></feed>',
+      };
+    }
+    if (requestUrl.includes('watch?v=priority-live')) {
+      return { ok: true, text: async () => '{"isLiveContent":true}' };
+    }
+    throw new Error(`Unexpected request before LIVE report: ${requestUrl}`);
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.YOUTUBE_API_KEY;
+    else process.env.YOUTUBE_API_KEY = originalApiKey;
+  });
+
+  const update = await fetchYouTubeLatest(
+    'https://www.youtube.com/channel/UC123456789012345678901',
+  );
+
+  assert.equal(update.contentType, 'live');
+  assert.deepEqual(requests.map((url) => (
+    url.includes('/feeds/videos.xml') ? 'feed' : 'live-status'
+  )), ['feed', 'live-status']);
 });
 
 test('YouTube livestream transition posts one LIVE panel for the existing video', async (t) => {
@@ -743,6 +952,147 @@ test('social channel registration accepts mobile YouTube channel URLs', (t) => {
     .get(guildId).channel_url, channelUrl);
 });
 
+test('/social connect-tiktok creates an ephemeral official authorization link', async (t) => {
+  const db = createStore(t);
+  const roleId = '1666064708795306158';
+  const channelKey = addSocialChannel(
+    db,
+    guildId,
+    'tiktok',
+    'https://www.tiktok.com/@gvgr',
+    'GV GR',
+    destinationChannelId,
+  );
+  const keys = {
+    TIKTOK_CLIENT_KEY: process.env.TIKTOK_CLIENT_KEY,
+    TIKTOK_CLIENT_SECRET: process.env.TIKTOK_CLIENT_SECRET,
+    TIKTOK_REDIRECT_URI: process.env.TIKTOK_REDIRECT_URI,
+    TIKTOK_TOKEN_ENCRYPTION_KEY: process.env.TIKTOK_TOKEN_ENCRYPTION_KEY,
+  };
+  Object.assign(process.env, {
+    TIKTOK_CLIENT_KEY: 'test-client-key',
+    TIKTOK_CLIENT_SECRET: 'test-client-secret',
+    TIKTOK_REDIRECT_URI: 'https://bot.example.com/tiktok/oauth/callback',
+    TIKTOK_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+  });
+  t.after(() => {
+    for (const [key, value] of Object.entries(keys)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  setConfigValue(db, 'role_management', [roleId]);
+  let reply;
+  await handleSocialCommand({
+    commandName: 'social',
+    guildId,
+    user: { id: 'manager-id' },
+    member: { roles: { cache: new Map([[roleId, {}]]) } },
+    options: {
+      getSubcommand: () => 'connect-tiktok',
+      getString: (name) => (name === 'channel-key' ? channelKey : null),
+    },
+    reply: async (payload) => { reply = payload; return payload; },
+  }, { db });
+
+  assert.equal(reply.ephemeral, true);
+  assert.equal(reply.components[0].components[0].data.label, 'Authorize TikTok');
+  const authUrl = new URL(reply.components[0].components[0].data.url);
+  assert.equal(authUrl.searchParams.get('scope'), 'user.info.basic,video.list');
+  assert.equal(db.prepare('SELECT user_id FROM tiktok_oauth_states WHERE state = ?')
+    .get(authUrl.searchParams.get('state')).user_id, 'manager-id');
+  assert.equal(db.prepare('SELECT channel_key FROM tiktok_oauth_states WHERE state = ?')
+    .get(authUrl.searchParams.get('state')).channel_key, channelKey);
+});
+
+test('authorized TikTok API videos still post when public profile scraping is blocked', async (t) => {
+  const db = createStore(t);
+  const channelKey = addSocialChannel(
+    db,
+    guildId,
+    'tiktok',
+    'https://www.tiktok.com/@gvgr',
+    'GV GR',
+    destinationChannelId,
+  );
+  const envKeys = {
+    TIKTOK_CLIENT_KEY: process.env.TIKTOK_CLIENT_KEY,
+    TIKTOK_CLIENT_SECRET: process.env.TIKTOK_CLIENT_SECRET,
+    TIKTOK_REDIRECT_URI: process.env.TIKTOK_REDIRECT_URI,
+    TIKTOK_TOKEN_ENCRYPTION_KEY: process.env.TIKTOK_TOKEN_ENCRYPTION_KEY,
+  };
+  Object.assign(process.env, {
+    TIKTOK_CLIENT_KEY: 'test-client-key',
+    TIKTOK_CLIENT_SECRET: 'test-client-secret',
+    TIKTOK_REDIRECT_URI: 'https://bot.example.com/tiktok/oauth/callback',
+    TIKTOK_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+  });
+  const authNow = new Date();
+  const authUrl = new URL(createTikTokAuthorizationUrl(
+    db, guildId, 'manager-id', channelKey, { now: authNow },
+  ));
+  await completeTikTokAuthorization(db, {
+    state: authUrl.searchParams.get('state'),
+    code: 'authorization-code',
+    now: authNow,
+    fetchImpl: async (url) => (String(url).includes('/oauth/token/')
+      ? {
+        ok: true,
+        json: async () => ({ data: {
+          access_token: 'authorized-access-token',
+          refresh_token: 'authorized-refresh-token',
+          open_id: 'authorized-open-id',
+          expires_in: 86_400,
+          refresh_expires_in: 31_536_000,
+        } }),
+      }
+      : {
+        ok: true,
+        json: async () => ({ data: { user: { open_id: 'authorized-open-id', display_name: 'GV GR' } } }),
+      }),
+  });
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    if (String(url).includes('/video/list/')) {
+      return {
+        ok: true,
+        json: async () => ({ data: { videos: [{
+          id: 'api-video-123',
+          title: 'Found through official API',
+          create_time: 1_798_100_000,
+          share_url: 'https://www.tiktok.com/@gvgr/video/api-video-123',
+        }] } }),
+      };
+    }
+    if (String(url) === 'https://www.tiktok.com/@gvgr') {
+      return { ok: false, status: 403, text: async () => '' };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    for (const [key, value] of Object.entries(envKeys)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const sent = [];
+  const client = {
+    channels: {
+      fetch: async () => ({
+        id: destinationChannelId,
+        isTextBased: () => true,
+        send: async (payload) => { sent.push(payload); return { id: 'api-video-message' }; },
+      }),
+    },
+  };
+
+  const result = await processSocialUpdates(client, db);
+  assert.equal(result.posted, 1);
+  assert.equal(result.failed, 0);
+  assert.match(JSON.stringify(sent[0]), /Found through official API/);
+});
+
 test('social channel management saves a channel and exposes editor controls', async (t) => {
   const db = createStore(t);
   setConfigValue(db, 'role_management', ['1666064708795306158']);
@@ -766,9 +1116,28 @@ test('social channel management saves a channel and exposes editor controls', as
   assert.match(reply.content, /YouTube channel added/);
   assert.equal(db.prepare('SELECT author_avatar_url FROM social_channels WHERE guild_id = ?')
     .get(guildId).author_avatar_url, 'https://cdn.example.com/channel-avatar.png');
+  await handleSocialManagementModal({
+    customId: 'mgmt:social:modal:add:twitch',
+    guildId,
+    user: { id: 'manager-id' },
+    member: { roles: { cache: new Map([['1666064708795306158', {}]]) } },
+    fields: {
+      getTextInputValue: (key) => ({
+        'channel-url': 'https://www.twitch.tv/gvgr',
+        'channel-name': 'GV GR Twitch',
+        'destination-channel': destinationChannelId,
+        'channel-id': '',
+        'avatar-url': '',
+      }[key]),
+    },
+    reply: async (payload) => { reply = payload; return payload; },
+  }, { db });
+  assert.match(reply.content, /Twitch channel added/);
   const dashboard = socialDashboardPayload(db, guildId);
   assert.match(JSON.stringify(dashboard), /GV GR Creator/);
   assert.match(JSON.stringify(dashboard), /mgmt:social:editor:youtube/);
   assert.match(JSON.stringify(dashboard), /mgmt:social:editor:tiktok/);
+  assert.match(JSON.stringify(dashboard), /mgmt:social:add:twitch/);
+  assert.match(JSON.stringify(dashboard), /mgmt:social:editor:twitch/);
   assert.match(JSON.stringify(dashboard), /mgmt:social:remove:/);
 });

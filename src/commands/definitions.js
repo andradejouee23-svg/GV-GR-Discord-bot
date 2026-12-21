@@ -444,15 +444,18 @@ const commandBuilders = [
       .addBooleanOption((option) => option.setName('confirm').setDescription('Confirm the restart').setRequired(true))),
   new SlashCommandBuilder()
     .setName('social')
-    .setDescription('Manage YouTube and TikTok social update channels.')
+    .setDescription('Manage YouTube, TikTok, and Twitch social update channels.')
     .addSubcommand((subcommand) => subcommand.setName('panel').setDescription('Open the social update channel management panel.'))
     .addSubcommand((subcommand) => subcommand.setName('list').setDescription('List configured social update channels.'))
+    .addSubcommand((subcommand) => subcommand.setName('connect-tiktok').setDescription('Authorize a configured TikTok channel using the official API.')
+      .addStringOption((option) => option.setName('channel-key').setDescription('TikTok channel key shown by /social list').setRequired(true).setMaxLength(32)))
     .addSubcommand((subcommand) => subcommand.setName('remove').setDescription('Remove a configured social channel.')
       .addStringOption((option) => option.setName('channel-key').setDescription('Channel key shown by /social list').setRequired(true).setMaxLength(32)))
-    .addSubcommand((subcommand) => subcommand.setName('add').setDescription('Add a YouTube or TikTok channel.')
+    .addSubcommand((subcommand) => subcommand.setName('add').setDescription('Add a YouTube, TikTok, or Twitch channel.')
       .addStringOption((option) => option.setName('platform').setDescription('Platform').setRequired(true).addChoices(
         { name: 'YouTube', value: 'youtube' },
         { name: 'TikTok', value: 'tiktok' },
+        { name: 'Twitch', value: 'twitch' },
       ))
       .addStringOption((option) => option.setName('url').setDescription('Channel or profile URL').setRequired(true).setMaxLength(512))
       .addStringOption((option) => option.setName('name').setDescription('Display name').setRequired(true).setMaxLength(100))

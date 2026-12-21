@@ -74,6 +74,7 @@ const { handleSalaryCommand } = require('./commands/salaries');
 const { processTownJobsSalaries } = require('./services/economySalaries');
 const { handleSafetyCommand, submitReport } = require('./commands/safety');
 const { handleStaffCommand } = require('./commands/staff');
+const { createTikTokOAuthServer } = require('./services/tiktokDisplayApi');
 const {
   handlePoliceModal,
   handlePoliceUserSelect,
@@ -120,6 +121,7 @@ function requireSetup() {
 
 if (requireSetup()) {
   const db = createDatabase(config.DATABASE_PATH);
+  const tiktokOAuthServer = createTikTokOAuthServer(db);
   const storageVerification = db._gvStorageVerification;
   console.log(`SQLite storage: ${storageVerification.databasePath}`);
   console.log(`SQLite verification: ${storageVerification.quickCheck}; ${storageVerification.tableCount} tables; persistentVolume=${storageVerification.persistentVolume}`);
@@ -183,6 +185,9 @@ if (requireSetup()) {
       if (giveawayTaskTimer) clearInterval(giveawayTaskTimer);
       if (connectFourTimerTask) clearInterval(connectFourTimerTask);
       if (socialTaskTimer) clearInterval(socialTaskTimer);
+      if (tiktokOAuthServer?.listening) {
+        await new Promise((resolve) => tiktokOAuthServer.close(resolve));
+      }
       client.destroy();
       db.close();
     } catch (error) {

@@ -10,14 +10,23 @@ function getSocialLikeReward(db) {
 }
 
 function socialLikeReplyKey(platform) {
-  return platform === 'youtube' ? 'SOCIAL_YOUTUBE_LIKE_REPLY' : 'SOCIAL_TIKTOK_LIKE_REPLY';
+  return {
+    youtube: 'SOCIAL_YOUTUBE_LIKE_REPLY',
+    tiktok: 'SOCIAL_TIKTOK_LIKE_REPLY',
+    twitch: 'SOCIAL_TWITCH_LIKE_REPLY',
+  }[platform] ?? 'SOCIAL_TIKTOK_LIKE_REPLY';
 }
 
 function getSocialLikeReply(db, platform, reward = getSocialLikeReward(db)) {
   const savedReply = getConfigValue(db, socialLikeReplyKey(platform));
   if (typeof savedReply === 'string' && savedReply.trim()) return savedReply.trim();
-  const platformName = platform === 'youtube' ? 'YouTube' : 'TikTok';
-  return `Thanks for liking this ${platformName} video! Your $${reward} reward was added.`;
+  const platformName = {
+    youtube: 'YouTube',
+    tiktok: 'TikTok',
+    twitch: 'Twitch',
+  }[platform] ?? 'TikTok';
+  const contentType = platform === 'twitch' ? 'stream' : 'video';
+  return `Thanks for liking this ${platformName} ${contentType}! Your $${reward} reward was added.`;
 }
 
 module.exports = {

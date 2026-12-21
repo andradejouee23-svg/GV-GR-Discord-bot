@@ -84,6 +84,14 @@ const panelDefinitions = {
   role_gate_denied: { label: 'Role Gate Denied', title: '🔒 Role Required', description: '{{member}}, you need the **{{required_role}}** role to use this action.', color: '#E04B4B', buttonPosition: 'inside' },
   social_update: { label: 'Social Update', title: '{{content_title}}', description: '{{author_name}} • {{content_type}}', color: '#4388D1', buttonPosition: 'inside', buttonDividerEnabled: true },
   social_update_tiktok: { label: 'TikTok Social Update', title: '{{content_title}}', description: '{{author_name}} • {{content_type}}', color: '#FE2C55', buttonPosition: 'inside', buttonDividerEnabled: true },
+  social_update_twitch: {
+    label: 'Twitch Social Update',
+    title: '{{author_name}} {{twitch_status}}',
+    description: '**{{content_title}}**\n{{game_name}}\n{{viewer_count}} watching\n{{social_like_progress}}',
+    color: '#9146FF',
+    buttonPosition: 'inside',
+    buttonDividerEnabled: true,
+  },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
 };
 const reactionGatePanelKeys = new Set([
@@ -132,6 +140,7 @@ const panelTemplateVariableGuide = {
   role_gate_denied: ['{{required_role}} — required role name', '{{required_role_id}} — required role ID', '{{action_name}} — protected action'],
   social_update: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{viewer_count}} — viewer/play count', '{{like_count}} — YouTube like count', '{{follower_count}} — follower/subscriber count', '{{social_like_progress}} — ten-step GV GR like-support meter', '{{social_like_count}} — unique in-bot likes', '{{platform}} — YouTube or TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
   social_update_tiktok: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{social_like_progress}} — ten-step GV GR like-support meter', '{{social_like_count}} — unique in-bot likes', '{{platform}} — TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
+  social_update_twitch: ['{{author_name}} — Twitch channel display name', '{{author_avatar}} — Twitch profile picture URL', '{{content_title}} — stream or video title', '{{thumbnail_url}} — stream/video thumbnail URL', '{{viewer_count}} — current viewers or video views', '{{game_name}} — live category/game', '{{twitch_status}} — live or new-video announcement text', '{{social_like_progress}} — decorative Twitch-heart support counter', '{{social_like_count}} — unique in-bot likes', '{{content_url}} — Twitch channel or video link', '{{content_type}} — LIVE or NEW VIDEO', '{{published_at}} — stream start or video publish time'],
 };
 const commonPanelVariables = [
   '{{member}} — member mention',
@@ -200,6 +209,8 @@ function panelVariables(variables = {}) {
     content_url: '',
     content_type: '',
     published_at: '',
+    game_name: '',
+    twitch_status: '',
     social_like_count: '0',
     social_like_progress: '▱▱▱▱▱▱▱▱▱▱ 0 likes',
     server_name: '',
@@ -542,7 +553,7 @@ function editorButtons(draft) {
       .setEmoji('🔒')
       .setStyle(ButtonStyle.Secondary));
   }
-  if (draft.panel_key === 'social_update' || draft.panel_key === 'social_update_tiktok') {
+  if (['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
     extraButtons.push(new ButtonBuilder()
       .setCustomId(`gv:panel_editor:social_like:${draft.draft_id}`)
       .setLabel('Edit Like Reward & Reply')
@@ -654,12 +665,15 @@ function roleGateModal(db, draft) {
 }
 
 function socialLikeModal(db, draft) {
-  const platform = draft.panel_key === 'social_update' ? 'youtube' : 'tiktok';
+  const platform = draft.panel_key === 'social_update'
+    ? 'youtube'
+    : draft.panel_key === 'social_update_tiktok' ? 'tiktok' : 'twitch';
+  const platformName = platform === 'youtube' ? 'YouTube' : platform === 'tiktok' ? 'TikTok' : 'Twitch';
   const reward = getSocialLikeReward(db);
   const reply = getSocialLikeReply(db, platform, reward);
   return new ModalBuilder()
     .setCustomId(`gv:panel_editor:modal:social_like:${draft.draft_id}`)
-    .setTitle(`${platform === 'youtube' ? 'YouTube' : 'TikTok'} Like Reward`)
+    .setTitle(`${platformName} Like Reward`)
     .addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
@@ -782,6 +796,8 @@ function editorPreview(draft) {
     platform: 'YouTube',
     content_url: 'https://www.youtube.com/watch?v=preview',
     content_type: 'LIVE',
+    game_name: 'Greenville',
+    twitch_status: 'is now live on Twitch!',
     published_at: 'Just now',
     social_like_count: '12',
     social_like_progress: '▰▰▰▰▰▰▰▰▰▰ 12 likes',
@@ -1115,17 +1131,13 @@ async function renderPanelPayload(db, key, client, variables = {}) {
     embed = makeEmbed(config.EMBED_COLORS.info, '📝 GV GR • FORMS', 'Player reports, vehicle registration, and RP session forms. Customize this forms information panel through the editor.');
     components = [];
   } else if (key === 'role_gate_denied') {
-    embed = makeEmbed(
-      config.EMBED_COLORS.warning,
-      panelDefinitions[key].title,
-      panelDefinitions[key].description,
-    );
+    embed = renderPanelEmbed(db, key, runtimeVariables);
     components = [];
-  } else if (key === 'social_update' || key === 'social_update_tiktok') {
+  } else if (['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(key)) {
     return require('./socialUpdates').socialUpdatePreviewPayload(
       db,
       runtimeVariables,
-      key === 'social_update_tiktok' ? 'tiktok' : 'youtube',
+      key === 'social_update_tiktok' ? 'tiktok' : key === 'social_update_twitch' ? 'twitch' : 'youtube',
     );
   } else if (key === 'giveaway') {
     return require('./giveaways').giveawayPayload(db, {
@@ -1445,7 +1457,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     return interaction.showModal(roleGateModal(ctx.db, draft));
   }
   if (match[1] === 'social_like') {
-    if (!['social_update', 'social_update_tiktok'].includes(draft.panel_key)) {
+    if (!['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
       return interaction.reply({ content: 'This action is only available for social update panels.', ephemeral: true });
     }
     return interaction.showModal(socialLikeModal(ctx.db, draft));
@@ -1826,7 +1838,7 @@ async function handlePanelEditorModal(interaction, ctx) {
     });
   }
   if (match[1] === 'social_like') {
-    if (!['social_update', 'social_update_tiktok'].includes(draft.panel_key)) {
+    if (!['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
       return interaction.reply({ content: 'This action is only available for social update panels.', ephemeral: true });
     }
     const rawReward = interaction.fields.getTextInputValue('reward').trim();
@@ -1838,7 +1850,9 @@ async function handlePanelEditorModal(interaction, ctx) {
     if (!reply || reply.length > 500) {
       return interaction.reply({ content: 'Enter a thank-you reply of 1 to 500 characters.', ephemeral: true });
     }
-    const platform = draft.panel_key === 'social_update' ? 'youtube' : 'tiktok';
+    const platform = draft.panel_key === 'social_update'
+      ? 'youtube'
+      : draft.panel_key === 'social_update_tiktok' ? 'tiktok' : 'twitch';
     setConfigValue(ctx.db, 'SOCIAL_LIKE_REWARD', reward);
     setConfigValue(ctx.db, socialLikeReplyKey(platform), reply);
     return interaction.update(editorPreview(draft));

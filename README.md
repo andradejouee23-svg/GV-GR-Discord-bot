@@ -115,13 +115,31 @@ npm test
 
 ### Railway Deployment (24/7)
 
-Create one Railway service from this repository and run it as a long-lived worker. Use `npm ci` to install dependencies and `npm start` as the start command. This bot does not serve an HTTP port, so it does not need a public domain. Set these service variables in Railway (do not commit them):
+Create one Railway service from this repository and run it as a long-lived worker. Use `npm ci` to install dependencies and `npm start` as the start command. When Railway provides `PORT`, the bot serves `/health` and the TikTok OAuth callback on that port. A public Railway domain is needed only if you enable TikTok OAuth. Set these service variables in Railway (do not commit secrets):
 
 - `DISCORD_TOKEN`
 - `DISCORD_CLIENT_ID`
 - `DATABASE_PATH=/data/database.sqlite`
+- `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` (optional; required for Twitch live/VOD monitoring)
 
 Attach a Railway volume mounted at `/data` so the SQLite database survives redeploys. Keep exactly one replica; SQLite is local to that volume and this bot is not designed for multiple concurrent replicas. Set the service restart policy to keep the worker running (choose **Always** if Railway offers that option).
+
+To enable authorized TikTok upload detection:
+
+1. Sign in at [TikTok for Developers](https://developers.tiktok.com/), open **Manage apps**, and choose **Connect an app**. Add the **Login Kit** and **TikTok API** products to the app.
+2. In the app's scopes, request `user.info.basic` and `video.list`. TikTok requires the app/products and scopes to be approved before public video access works.
+3. Add a public Railway domain. In the app's Login Kit settings, register this exact redirect URI: `https://<your-railway-domain>/tiktok/oauth/callback`. Replace the placeholder with your real Railway domain; it must match exactly.
+4. In the app's **Credentials** section, copy **Client key** and **Client secret**. Use those—not the separate App ID—as the TikTok credentials.
+5. Add these variables to the Railway service:
+   - `TIKTOK_CLIENT_KEY` — the TikTok app's Client key.
+   - `TIKTOK_CLIENT_SECRET` — the TikTok app's Client secret.
+   - `TIKTOK_REDIRECT_URI` — the exact HTTPS callback URI from step 3.
+   - `TIKTOK_TOKEN_ENCRYPTION_KEY` — generate a base64-encoded 32-byte key locally with `openssl rand -base64 32`. Keep it private and unchanged; changing it requires TikTok accounts to reconnect.
+6. Redeploy. In Discord, run `/social list` to find the TikTok channel key, then `/social connect-tiktok channel-key:<key>`. Follow the private authorization link and approve the TikTok account that owns the configured channel.
+
+The bot stores refreshed OAuth tokens encrypted in the persistent database. Never paste the Client secret, encryption key, or tokens into Discord or commit them. The official Display API supplies recent public videos; TikTok's documented API does not include LIVE detection, so LIVE remains best-effort through the public-page check/manual post action.
+
+For Twitch, register an app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps) and add its Client ID and Client Secret as `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` in Railway. The bot obtains and caches an app access token itself; public stream and archive checks do not require the broadcaster to authorize a Twitch account or a public callback domain. Add the channel from `/social` or `/social add` with its `https://www.twitch.tv/<channel>` URL. The worker checks for LIVE streams and the newest archive every 30 seconds. This uses polling, not Twitch EventSub webhooks.
 
 In the Discord Developer Portal, enable **Server Members Intent** and **Presence Intent** under **Bot → Privileged Gateway Intents**, then restart/redeploy. Server Members is used for role checks and salary eligibility; Presence is used for the online-staff count. If logs say **Used disallowed intents**, one or both toggles are still off or the bot was not restarted after enabling them. On a successful deploy, logs should show the bot connected and slash commands registered. Keep the Railway deployment logs open for any missing-variable, login, or database-path errors.
 
@@ -156,7 +174,7 @@ Salary management can also use `/salary set` to change a configured amount, `/sa
 - `/report` opens the player report form. Players can use `/ticket mine` and `/ticket pay` or pay with the button on a public citation; `/vehicle mine` shows active vehicle registrations.
 - `/applications status` shows private certification status. Police/Management can use `/applications verify member:<member>`.
 - `/member-count` posts a public panel with the current server member count.
-- `/social` manages YouTube and TikTok update channels. Management can add channel/profile URLs, optional profile images, and destination Discord channels, manually post an update, open separate YouTube and TikTok Panel Editors, and remove configured channels. YouTube uploads/live broadcasts and TikTok profile metadata are checked every 30 seconds; Discord posts as soon as a new upload is visible through the platform's public feed/page, though platform-side publishing delays may take longer. A stream that changes from a video to LIVE gets a separate LIVE panel. Creator avatars appear as small thumbnails beside the platform/author label; the video thumbnail remains the large image. Set `YOUTUBE_API_KEY` for live/view/like/subscriber counts. YouTube videos have a direct link button beside the GV GR like-support button. Both platforms count one in-bot like per member per video and can award the configured wallet reward once; the YouTube and TikTok thank-you replies are editable separately from each Panel Editor's **Edit Like Reward & Reply** control. The shared reward defaults to $150. These are in-bot likes, not likes submitted to YouTube or TikTok. Each YouTube panel refreshes its YouTube counters once, one hour after posting, even if a newer upload appears first. TikTok does not provide a public channel feed without OAuth/API access, so manual posting remains available; active LIVE sessions are posted as separate panels. TikTok panels intentionally omit public view/like/follower counters. Both social Panel Editors support `{{social_like_progress}}` and `{{social_like_count}}` variables.
+- `/social` manages YouTube, TikTok, and Twitch update channels. Management can add channel/profile URLs, optional profile images, and destination Discord channels, manually post an update, open separate platform Panel Editors, and remove configured channels. YouTube, TikTok, and Twitch checks run every 30 seconds; Discord posts as soon as an upload is visible through the platform's feed/API, though platform-side publishing delays may take longer. A stream that changes from a video to LIVE gets a separate LIVE panel. Creator avatars appear as small author icons beside the platform/author name; thumbnails remain the large image. Set `YOUTUBE_API_KEY` for YouTube live/view/like/subscriber counts. YouTube videos have a direct link button beside the GV GR like-support button. YouTube/TikTok videos and Twitch videos/streams support one in-bot like per member and can award the configured wallet reward once; replies are editable separately in each platform's Panel Editor. The shared reward defaults to $150. These are in-bot likes, not likes submitted to the streaming platforms. Each YouTube panel refreshes its YouTube counters once, one hour after posting, even if a newer upload appears first. With TikTok OAuth configured, the official Display API checks the authorized account's recent public videos; without OAuth, the public-page scraper remains best-effort. TikTok LIVE is still best-effort because the documented Display API has no LIVE endpoint. Twitch uses its own purple panel, checks for a public live stream before looking for the latest archive, and includes Twitch-heart support and `{{twitch_status}}` / `{{game_name}}` variables.
 - `/economy wallet`, `/economy work`, `/economy daily`, banking, shop, inventory, history, transactions, and leaderboard provide virtual-economy features. Player transfers require private confirmation. `/game blackjack|coinflip|roulette|chicken|dice|scratch|slots|mines|lucky-draw` opens the same games as the Economy Panel.
 - **Delivery Rush**, Blackjack, Coin Flip, Roulette, and Chicken Road use the shared Economy wallet and transaction ledger. Automatic cash drops post to the configured channel and record claims in the ledger.
 
@@ -182,7 +200,7 @@ Management-only commands are sent last in slash-command registration. Discord ma
 
 - `config.js`: Server ID, configurable staff/police/management/owner role IDs, channel IDs, and embed colors.
 - `src/commands/applications.js` and `src/commands/customPanels.js`: application certification workflows and safe custom panel builder.
-- `.env.example`: Names of the two required environment variables; copy it to `.env` for local Codespaces setup.
+- `.env.example`: Required Discord settings plus optional YouTube/TikTok API variables; copy it to `.env` for local setup.
 - `src/index.js`: Bot startup, slash-command registration, event routing, and clean shutdown.
 - `src/commands/definitions.js`: Slash-command definitions registered in your server.
 - `src/commands/clock.js`: Staff panel, clock buttons, status, activity, and leaderboard.

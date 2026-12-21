@@ -436,6 +436,10 @@ test('custom panel actions accept only supported features, enabled forms, and pa
     }, { db }, action);
     assert.equal(denied.ephemeral, true);
     assert.match(JSON.stringify(denied.components), /Role Required/);
+    assert.match(
+      JSON.stringify(denied.components),
+      /<@member-id>, you need the \*\*Central Role\*\* role to use this action\./,
+    );
 
     let allowed;
     await executeRoleGateAction({
