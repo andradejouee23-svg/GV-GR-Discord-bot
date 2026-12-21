@@ -498,6 +498,45 @@ test('Panel Editor offers both rating designs and saves the framed meter selecti
   `).get(config.SERVER_ID).display_style, 'bar');
 });
 
+test('YouTube Panel Editor saves the LIVE rating style and exposes Video Report templates', async (t) => {
+  const env = setup(t);
+  const youtubePreview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['social_update'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const layoutMenu = youtubePreview.components.flatMap((row) => row.components)
+    .find((component) => component.data.custom_id.startsWith('gv:panel_editor:layout:'));
+  const styleOptions = layoutMenu.toJSON().options;
+  assert.ok(styleOptions.some((option) => option.value === 'youtube_live_rating_green'));
+  assert.ok(styleOptions.some((option) => option.value === 'youtube_live_rating_regular'));
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: layoutMenu.data.custom_id,
+    values: ['youtube_live_rating_regular'],
+    deferUpdate: async () => {},
+    editReply: async (payload) => payload,
+  }), { db: env.db });
+  assert.equal(getConfigValue(env.db, 'SOCIAL_YOUTUBE_LIVE_RATING_STYLE'), 'regular');
+
+  assert.ok(panelDefinitions.video_report);
+  const reportPreview = await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['video_report'],
+    update: async (payload) => payload,
+  }), { db: env.db });
+  assert.match(reportPreview.embeds[0].data.title, /VIDEO ACHIEVEMENT/);
+  assert.match(reportPreview.embeds[0].data.description, /GV GR Creator \| Example new video/);
+  assert.match(reportPreview.embeds[0].data.footer.text, /GV GR VIDEO SUPPORT/);
+  const variables = reportPreview.embeds[0].data.fields
+    .flatMap((field) => field.value);
+  assert.match(variables.join('\n'), /\{\{subscriber_count\}\}/);
+
+  const reportPayload = await renderPanelPayload(env.db, 'video_report', env.client);
+  assert.equal(reportPayload.flags, MessageFlags.IsComponentsV2);
+  assert.match(JSON.stringify(reportPayload), /Subscriber count: 7,890/);
+  assert.match(JSON.stringify(reportPayload), /GV GR VIDEO SUPPORT/);
+});
+
 test('Panel Editor manages all Quick Start Session defaults and clears replaced values', async (t) => {
   const env = setup(t);
   const open = await handlePanelEditorSelect(managerInteraction(env, {
@@ -1714,6 +1753,10 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       }, { db: env.db }, 'social_update');
       assert.ok(opened);
       assert.match(JSON.stringify(opened), /Example new video/);
+      assert.match(JSON.stringify(opened), /Social update variables/);
+      assert.match(JSON.stringify(opened), /\{\{viewer_count\}\}.*example: 1,234/);
+      assert.match(JSON.stringify(opened), /\{\{follower_count\}\}.*example: 7,890/);
+      assert.match(JSON.stringify(opened), /\{\{published_at\}\}/);
       const payload = await renderPanelPayload(env.db, 'social_update', env.client);
       assert.match(JSON.stringify(payload), /GV GR Creator/);
       assert.match(JSON.stringify(payload), /Example new video/);
@@ -1853,6 +1896,7 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       assert.equal(preview.flags, require('discord.js').MessageFlags.IsComponentsV2);
       assert.deepEqual(preview.embeds, []);
       assert.equal(preview.components[0].toJSON().accent_color, 0x9146FF);
+      assert.match(JSON.stringify(preview), /"url":"https:\/\/www\.twitch\.tv\/gvgr"/);
       assert.match(JSON.stringify(preview), /is now live on Twitch/);
       assert.match(JSON.stringify(preview), /Greenville/);
       assert.match(JSON.stringify(preview), /GV GR Support/);
@@ -1864,6 +1908,9 @@ test('Panel Editor channel selection acknowledges before authorization and updat
         guildId: config.SERVER_ID,
         reply: async (payload) => { opened = payload; return payload; },
       }, { db: env.db }, 'social_update_twitch');
+      assert.match(JSON.stringify(opened), /Social update variables/);
+      assert.match(JSON.stringify(opened), /\{\{game_name\}\}.*Greenville/);
+      assert.match(JSON.stringify(opened), /\{\{content_url\}\}.*https:\/\/www\.twitch\.tv\/gvgr/);
       const likeButton = opened.components.flatMap((row) => row.components)
         .find((button) => button.data.custom_id.includes(':social_like:'));
       assert.ok(likeButton);

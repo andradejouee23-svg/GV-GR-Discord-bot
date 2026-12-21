@@ -20,7 +20,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
-const { validId } = require('../utils/discord');
+const { getConfigValue, validId } = require('../utils/discord');
 const {
   createTikTokAuthorizationUrl,
   fetchTikTokDisplayLatest,
@@ -86,11 +86,18 @@ function socialUpdateContentKey(contentId) {
   return createHash('sha256').update(String(contentId ?? '')).digest('hex').slice(0, 32);
 }
 
-function socialLikeProgress(count, platform = '') {
+function socialLikeProgress(count, platform = '', contentType = 'video', youtubeLiveStyle = 'live') {
   const safeCount = Number.isSafeInteger(count) && count >= 0 ? count : 0;
   if (platform === 'twitch') {
     const filled = Math.min(5, safeCount);
     return `💜 ${'💜'.repeat(filled)}${'♡'.repeat(5 - filled)} ✦ ${safeCount.toLocaleString('en-US')} likes`;
+  }
+  if (platform === 'youtube' && contentType === 'live' && youtubeLiveStyle !== 'regular') {
+    const goal = 10;
+    const filled = Math.min(goal, safeCount);
+    const bar = `${'🟩'.repeat(filled)}${'⬜'.repeat(goal - filled)}`;
+    const reached = safeCount >= goal;
+    return `💚 LIVE LIKE METER ╞${bar}╡ ${safeCount.toLocaleString('en-US')}/${goal} likes${reached ? ' • 🏁 GOAL REACHED!' : ''}`;
   }
   const filled = Math.min(10, safeCount);
   return `${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)} ${safeCount.toLocaleString('en-US')} likes`;
@@ -118,6 +125,26 @@ function youtubeChannelId(url) {
   return match?.[1] ?? null;
 }
 
+function youtubeVideoId(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return null;
+    const hostname = parsed.hostname.toLowerCase();
+    if (['youtu.be', 'www.youtu.be'].includes(hostname)) {
+      return parsed.pathname.split('/').filter(Boolean)[0]?.match(/^[A-Za-z0-9_-]{11}$/)?.[0] ?? null;
+    }
+    if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com'].includes(hostname)) {
+      return null;
+    }
+    const id = parsed.pathname === '/watch'
+      ? parsed.searchParams.get('v')
+      : parsed.pathname.match(/^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})(?:\/|$)/)?.[1];
+    return id?.match(/^[A-Za-z0-9_-]{11}$/)?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveYouTubeChannelId(url) {
   const direct = youtubeChannelId(url);
   if (direct) return direct;
@@ -137,9 +164,9 @@ async function youtubeApiJson(url, operation) {
   return response.json();
 }
 
-async function fetchYouTubeChannelMetadata(channelId, youtubeApiKey) {
+async function fetchYouTubeChannelMetadata(channelId, youtubeApiKey, { forceRefresh = false } = {}) {
   const cached = youtubeChannelMetadataCache.get(channelId);
-  if (cached && Date.now() - cached.cachedAt < youtubeChannelMetadataCacheMs) return cached.value;
+  if (!forceRefresh && cached && Date.now() - cached.cachedAt < youtubeChannelMetadataCacheMs) return cached.value;
 
   const data = await youtubeApiJson(
     `https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&id=${encodeURIComponent(channelId)}&key=${encodeURIComponent(youtubeApiKey)}`,
@@ -223,18 +250,21 @@ function parseYouTubeFeed(xml) {
   };
 }
 
-async function fetchYouTubeStats(videoId, channelId) {
+async function fetchYouTubeStats(videoId, channelId, { forceRefresh = false } = {}) {
   const youtubeApiKey = process.env.YOUTUBE_API_KEY;
   if (!youtubeApiKey) return {};
   const cached = youtubeStatsCache.get(videoId);
-  if (cached && Date.now() - cached.cachedAt < youtubeStatsCacheMs) return cached.value;
+  if (!forceRefresh && cached && Date.now() - cached.cachedAt < youtubeStatsCacheMs) return cached.value;
   const videoData = await youtubeApiJson(
     `https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet,liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(youtubeApiKey)}`,
     'videos',
   );
   const video = videoData.items?.[0];
   if (!video) return {};
-  const channel = await fetchYouTubeChannelMetadata(channelId, youtubeApiKey);
+  const sourceChannelId = video.snippet?.channelId || channelId;
+  const channel = sourceChannelId
+    ? await fetchYouTubeChannelMetadata(sourceChannelId, youtubeApiKey, { forceRefresh })
+    : {};
 
   const live = video.snippet?.liveBroadcastContent === 'live';
   const value = {
@@ -243,9 +273,22 @@ async function fetchYouTubeStats(videoId, channelId) {
       ? video.liveStreamingDetails?.concurrentViewers
       : video.statistics?.viewCount),
     likeCount: parseCount(video.statistics?.likeCount),
-    followerCount: channel.followerCount,
-    authorAvatar: channel.authorAvatar,
+    followerCount: channel.followerCount ?? null,
   };
+  const authorAvatar = channel.authorAvatar;
+  const authorName = video.snippet?.channelTitle || channel.authorName;
+  const contentTitle = video.snippet?.title;
+  const thumbnailUrl = video.snippet?.thumbnails?.maxres?.url
+      ?? video.snippet?.thumbnails?.high?.url
+      ?? video.snippet?.thumbnails?.medium?.url
+      ?? video.snippet?.thumbnails?.default?.url
+      ?? '';
+  if (authorAvatar) value.authorAvatar = authorAvatar;
+  if (authorName) value.authorName = authorName;
+  if (contentTitle) value.contentTitle = contentTitle;
+  if (thumbnailUrl) value.thumbnailUrl = thumbnailUrl;
+  if (video.snippet?.publishedAt) value.publishedAt = video.snippet.publishedAt;
+  if (sourceChannelId) value.channelId = sourceChannelId;
   const now = Date.now();
   for (const [cachedVideoId, entry] of youtubeStatsCache) {
     if (now - entry.cachedAt >= youtubeStatsCacheMs) youtubeStatsCache.delete(cachedVideoId);
@@ -272,7 +315,7 @@ async function fetchYouTubeLiveStatus(videoUrl) {
   }
 }
 
-async function fetchYouTubeLatest(channelUrl, authorAvatarUrl = '') {
+async function fetchYouTubeLatest(channelUrl, authorAvatarUrl = '', { forceRefreshStats = false } = {}) {
   const channelId = await resolveYouTubeChannelId(channelUrl);
   let update;
   let usedYouTubeApi = false;
@@ -294,15 +337,7 @@ async function fetchYouTubeLatest(channelUrl, authorAvatarUrl = '') {
   }
   if (!update) throw new Error('YouTube returned no readable latest upload.');
   const liveStatus = await fetchYouTubeLiveStatus(update.contentUrl);
-  if (liveStatus === 'live') {
-    return {
-      ...update,
-      contentType: 'live',
-      platform: 'youtube',
-      authorAvatar: authorAvatarUrl || update.authorAvatar || '',
-    };
-  }
-  if (!usedYouTubeApi || !update.authorName || !update.thumbnailUrl) {
+  if (liveStatus !== 'live' && (!usedYouTubeApi || !update.authorName || !update.thumbnailUrl)) {
     const oembedResponse = await fetchWithTimeout(
       `https://www.youtube.com/oembed?url=${encodeURIComponent(update.contentUrl)}&format=json`,
     );
@@ -314,14 +349,65 @@ async function fetchYouTubeLatest(channelUrl, authorAvatarUrl = '') {
     }
   }
   try {
-    Object.assign(update, await fetchYouTubeStats(update.contentId, channelId));
+    Object.assign(update, await fetchYouTubeStats(update.contentId, channelId, {
+      forceRefresh: forceRefreshStats,
+    }));
   } catch (error) {
     console.error(`YouTube count lookup failed for ${channelId}:`, error.message);
+    if (forceRefreshStats) update.statsUnavailableReason = error.message;
+  }
+  if (forceRefreshStats && !process.env.YOUTUBE_API_KEY) {
+    update.statsUnavailableReason = 'YOUTUBE_API_KEY is not configured.';
+  }
+  return {
+    ...update,
+    ...(liveStatus === 'live' ? { contentType: 'live' } : {}),
+    platform: 'youtube',
+    authorAvatar: authorAvatarUrl || update.authorAvatar || '',
+    viewerCount: update.viewerCount ?? null,
+    likeCount: update.likeCount ?? null,
+    followerCount: update.followerCount ?? null,
+  };
+}
+
+async function fetchYouTubeVideoByUrl(videoUrl) {
+  const contentId = youtubeVideoId(videoUrl);
+  if (!contentId) {
+    throw new Error('Enter a secure YouTube video URL, such as https://youtu.be/VIDEO_ID.');
+  }
+  const contentUrl = `https://www.youtube.com/watch?v=${contentId}`;
+  const update = {
+    contentId,
+    contentUrl,
+    contentType: 'video',
+  };
+  if (process.env.YOUTUBE_API_KEY) {
+    Object.assign(update, await fetchYouTubeStats(contentId, '', { forceRefresh: true }));
+  } else {
+    update.statsUnavailableReason = 'YOUTUBE_API_KEY is not configured.';
+  }
+  if (!update.contentTitle || !update.authorName || !update.thumbnailUrl) {
+    const response = await fetchWithTimeout(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(contentUrl)}&format=json`,
+    );
+    if (!response.ok) throw new Error(`YouTube video details returned ${response.status}.`);
+    const oembed = await response.json();
+    update.contentTitle ||= oembed.title || '';
+    update.authorName ||= oembed.author_name || '';
+    update.thumbnailUrl ||= oembed.thumbnail_url || '';
+  }
+  if (!update.contentTitle) throw new Error('YouTube did not return a title for this video.');
+  if (!update.contentType) {
+    update.contentType = await fetchYouTubeLiveStatus(contentUrl) || 'video';
   }
   return {
     ...update,
     platform: 'youtube',
-    authorAvatar: authorAvatarUrl || update.authorAvatar || '',
+    authorAvatar: update.authorAvatar || '',
+    viewerCount: update.viewerCount ?? null,
+    likeCount: update.likeCount ?? null,
+    followerCount: update.followerCount ?? null,
+    publishedAt: update.publishedAt || '',
   };
 }
 
@@ -565,7 +651,9 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
   const { getPanelEditorConfig, interpolatePanelText } = require('./panelEditor');
   const isTikTok = update.platform === 'tiktok';
   const isTwitch = update.platform === 'twitch';
-  const panelKey = isTwitch ? 'social_update_twitch'
+  const isYouTubeLive = update.platform === 'youtube' && update.contentType === 'live';
+  const isVideoReport = update.panelKey === 'video_report';
+  const panelKey = isVideoReport ? 'video_report' : isTwitch ? 'social_update_twitch'
     : isTikTok ? 'social_update_tiktok' : 'social_update';
   const panel = getPanelEditorConfig(db, panelKey);
   const contentKey = socialUpdateContentKey(update.eventId ?? update.contentId);
@@ -584,19 +672,27 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
     viewer_count: formatCount(update.viewerCount),
     like_count: formatCount(update.likeCount),
     follower_count: formatCount(update.followerCount),
+    subscriber_count: formatCount(update.followerCount),
     platform: platformName,
     content_url: update.contentUrl,
     content_type: update.contentType === 'live' ? 'LIVE' : 'NEW VIDEO',
     published_at: update.publishedAt || 'Just now',
     game_name: update.gameName || '',
-    social_status: update.contentType === 'live'
+    social_status: isVideoReport ? '' : update.contentType === 'live'
       ? `GV GR is now live on ${platformName}`
       : 'GV GR New Video',
     twitch_status: update.contentType === 'live'
       ? `is now live on ${platformName}!`
       : `posted a new video on ${platformName}!`,
     social_like_count: communityLikeCount.toLocaleString('en-US'),
-    social_like_progress: socialLikeProgress(communityLikeCount, update.platform),
+    social_like_progress: isVideoReport
+      ? '💚 GV GR VIDEO SUPPORT ╞🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩╡ COMPLETE'
+      : socialLikeProgress(
+        communityLikeCount,
+        update.platform,
+        update.contentType,
+        getConfigValue(db, 'SOCIAL_YOUTUBE_LIVE_RATING_STYLE'),
+      ),
   };
   const title = (interpolatePanelText(panel.title, variables)
     || variables.content_title).slice(0, 256);
@@ -615,7 +711,11 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
     .setTitle(title.slice(0, 256))
     .setDescription(description || ' ');
   if (variables.thumbnail_url) embed.setImage(variables.thumbnail_url);
-  const statsText = isTwitch
+  const statsText = isVideoReport
+    ? `Viewer count: ${variables.viewer_count}\n`
+      + `Like count: ${variables.like_count}\n`
+      + `Subscriber count: ${variables.subscriber_count}`
+    : isTwitch
     ? update.contentType === 'live'
       ? `🎮 ${variables.game_name || 'Live on Twitch'}\n👀 ${variables.viewer_count} watching`
       : `▶️ ${variables.viewer_count} views`
@@ -623,7 +723,8 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
       : `Viewer/Play count: ${variables.viewer_count}\n`
         + `Like count: ${variables.like_count}\n`
         + `Follower count: ${variables.follower_count}`;
-  const supportText = `${isTwitch ? '**GV GR Support**' : '**GV GR like support**'}\n${variables.social_like_progress}`;
+  const supportText = isVideoReport ? '' : `${isTwitch ? '**GV GR Support**'
+    : isYouTubeLive ? '**💚 YouTube LIVE Like Rating**' : '**GV GR like support**'}\n${variables.social_like_progress}`;
   const ratingText = [statsText, supportText, footer ? `-# ${footer.slice(0, 2048)}` : '']
     .filter(Boolean)
     .join('\n');
@@ -636,13 +737,18 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
     .setURL(variables.content_url);
   if (panel.buttonLabels[0]?.emoji) linkButton.setEmoji(panel.buttonLabels[0].emoji);
   const actionButtons = [linkButton];
-  if (update.contentType !== 'live' || isTwitch) {
-    const likeButtonSettings = getSocialLikeButtonSettings(db, update.platform);
+  const supportsLikes = update.contentType !== 'live' || isYouTubeLive || isTwitch;
+  if (supportsLikes) {
+    const likeButtonSettings = getSocialLikeButtonSettings(
+      db, update.platform, isYouTubeLive ? '💚' : undefined,
+    );
     const likeButton = new ButtonBuilder()
       .setCustomId(`gv:social:like:${contentKey}`)
       .setEmoji(likeButtonSettings.emoji)
-      .setStyle(ButtonStyle.Primary);
-    if (likeButtonSettings.label) likeButton.setLabel(likeButtonSettings.label);
+      .setStyle(isYouTubeLive ? ButtonStyle.Success : ButtonStyle.Primary);
+    if (likeButtonSettings.label || isYouTubeLive) {
+      likeButton.setLabel(likeButtonSettings.label || 'Like LIVE');
+    }
     actionButtons.push(likeButton);
   }
   const actionRow = new ActionRowBuilder().addComponents(actionButtons);
@@ -684,7 +790,7 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
   };
 }
 
-function socialUpdatePreviewPayload(db, variables = {}, platform = 'youtube') {
+function socialUpdatePreviewPayload(db, variables = {}, platform = 'youtube', panelKey = null) {
   const contentUrl = platform === 'twitch'
     ? 'https://www.twitch.tv/gvgr'
     : 'https://www.youtube.com/watch?v=preview';
@@ -705,6 +811,7 @@ function socialUpdatePreviewPayload(db, variables = {}, platform = 'youtube') {
     gameName: variables.game_name || 'Greenville',
     contentType: isLivePreview ? 'live' : 'video',
     publishedAt: new Date().toISOString(),
+    ...(panelKey ? { panelKey } : {}),
   });
 }
 
@@ -715,11 +822,12 @@ async function postSocialUpdate(client, db, channel, update) {
   }
 
   const likeReward = getSocialLikeReward(db);
-  const supportsLikes = update.contentType !== 'live' || update.platform === 'twitch';
+  const supportsLikes = update.contentType !== 'live'
+    || update.platform === 'youtube' || update.platform === 'twitch';
   const savedUpdate = !supportsLikes ? update : {
     ...update,
     likeReward,
-    likeReply: getSocialLikeReply(db, update.platform, likeReward),
+    likeReply: getSocialLikeReply(db, update.platform, likeReward, update.contentType),
   };
   const eventId = savedUpdate.eventId ?? savedUpdate.contentId;
   const message = await destination.send(socialUpdatePayload(db, {
@@ -878,7 +986,7 @@ async function handleSocialLikeButton(interaction, ctx) {
     });
   }
   if (result.alreadyLiked) {
-    return interaction.editReply({ content: 'You already liked this video.' });
+    return interaction.editReply({ content: 'You already liked this update.' });
   }
   try {
     await interaction.message.edit(socialUpdatePayload(ctx.db, {
@@ -890,7 +998,8 @@ async function handleSocialLikeButton(interaction, ctx) {
   } catch (error) {
     console.error(`Could not refresh ${update.platform} like progress ${contentKey}:`, error);
   }
-  const reply = update.likeReply || getSocialLikeReply(ctx.db, update.platform, reward);
+  const reply = update.likeReply
+    || getSocialLikeReply(ctx.db, update.platform, reward, update.contentType);
   return interaction.editReply({
     content: `${reply}\n**Wallet:** ${result.walletAfter.toLocaleString('en-US')} Dollars`,
   });
@@ -1106,13 +1215,18 @@ function socialDashboardPayload(db, guildId) {
       new ButtonBuilder().setCustomId('mgmt:social:list').setLabel('Refresh Channel List').setEmoji('🔄').setStyle(ButtonStyle.Secondary),
     ),
   ];
-  for (const channel of channels.slice(0, 3)) {
-    components.push(new ActionRowBuilder().addComponents(
+  const removableChannels = channels.slice(0, 15);
+  for (let index = 0; index < removableChannels.length; index += 5) {
+    const removeButtons = removableChannels.slice(index, index + 5).map((channel) => (
       new ButtonBuilder()
         .setCustomId(`mgmt:social:remove:${channel.channel_key}`)
         .setLabel(`Remove ${channel.channel_name}`.slice(0, 80))
-        .setStyle(ButtonStyle.Danger),
+        .setStyle(ButtonStyle.Danger)
     ));
+    components.push(new ActionRowBuilder().addComponents(...removeButtons));
+  }
+  if (channels.length > removableChannels.length) {
+    embed.description += '\n\nMore than 15 channels are configured. Remove additional ones with `/social remove channel-key` (key: `/social list`).';
   }
   return {
     embeds: [embed],
@@ -1281,11 +1395,47 @@ async function handleSocialCommand(interaction, ctx) {
   return interaction.reply({ content: 'This social command is not available.', ephemeral: true });
 }
 
+async function handleVideoReportCommand(interaction, ctx) {
+  if (interaction.commandName !== 'video-report') return null;
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  const channelKey = interaction.options.getString('channel-key', true);
+  const channel = ctx.db.prepare(`
+    SELECT * FROM social_channels
+    WHERE guild_id = ? AND channel_key = ? AND platform = 'youtube'
+  `).get(interaction.guildId, channelKey);
+  if (!channel) {
+    return interaction.reply({
+      content: 'That YouTube channel was not found. Check the key with `/social list`.',
+      ephemeral: true,
+    });
+  }
+  await interaction.deferReply({ ephemeral: true });
+  try {
+    const videoUrl = interaction.options.getString('video-url');
+    const update = videoUrl
+      ? await fetchYouTubeVideoByUrl(videoUrl)
+      : await fetchYouTubeLatest(channel.channel_url, channel.author_avatar_url, { forceRefreshStats: true });
+    update.authorAvatar ||= channel.author_avatar_url || '';
+    update.eventId = `${update.contentId}:report:${randomUUID()}`;
+    update.panelKey = 'video_report';
+    await postSocialUpdate(interaction.client, ctx.db, channel, update);
+    const warning = update.statsUnavailableReason
+      ? ` Counts may show as unavailable: ${update.statsUnavailableReason}`
+      : '';
+    return interaction.editReply({ content: `YouTube Video Report posted to <#${channel.destination_channel_id}>.${warning}` });
+  } catch (error) {
+    console.error(`Could not create YouTube Video Report for ${channel.channel_name}:`, error);
+    return interaction.editReply({ content: `I could not create the Video Report: ${error.message}` });
+  }
+}
+
 module.exports = {
   addSocialChannel,
   fetchTikTokLatest,
   fetchYouTubeLatest,
+  fetchYouTubeVideoByUrl,
   handleSocialCommand,
+  handleVideoReportCommand,
   handleSocialLikeButton,
   handleSocialOpenButton,
   handleSocialManagementButton,

@@ -9,8 +9,10 @@ const {
   addSocialChannel,
   fetchTikTokLatest,
   fetchYouTubeLatest,
+  fetchYouTubeVideoByUrl,
   handleSocialLikeButton,
   handleSocialCommand,
+  handleVideoReportCommand,
   handleSocialOpenButton,
   handleSocialManagementModal,
   processSocialUpdates,
@@ -331,6 +333,7 @@ test('social panels share the divider layout and Twitch uses purple with one hea
   assert.match(componentText[0], /## Greenville Roleplay/);
   assert.match(componentText[1], /GV GR is now live on Twitch · GV GR/);
   assert.match(componentText[2], /🎮 Greenville/);
+  assert.match(componentText[2], /👀 42 watching/);
   assert.match(componentText[2], /GV GR Support/);
   assert.equal((serialized.match(/💜 .*♡.* ✦ 0 likes/g) ?? []).length, 1);
   assert.match(serialized, /https:\/\/cdn\.example\.com\/twitch-live\.png/);
@@ -339,6 +342,8 @@ test('social panels share the divider layout and Twitch uses purple with one hea
   const likeButton = findSocialLikeButton(payload);
   assert.equal(likeButton.data.label, undefined);
   assert.equal(likeButton.data.emoji.name, '💜');
+  assert.equal(likeButton.data.style, require('discord.js').ButtonStyle.Primary);
+  assert.doesNotMatch(serialized, /LIVE LIKE METER/);
   assert.match(serialized, /"url":"https:\/\/www\.twitch\.tv\/gvgr"/);
 });
 
@@ -578,6 +583,185 @@ test('YouTube likes use the configured one-time reward and update the panel coun
   assert.match(JSON.stringify(editedPanel), /1 likes/);
 });
 
+test('YouTube LIVE uses a green one-time like button and a capped live-only rating meter', async (t) => {
+  const db = createStore(t);
+  const contentId = 'youtube-live-like-123';
+  const contentKey = socialUpdateContentKey(contentId);
+  const update = {
+    platform: 'youtube',
+    contentId,
+    contentUrl: `https://www.youtube.com/watch?v=${contentId}`,
+    contentTitle: 'YouTube LIVE Like Reward',
+    authorName: 'GV GR',
+    contentType: 'live',
+  };
+  const initialPayload = socialUpdatePayload(db, update);
+  const initialLikeButton = findSocialLikeButton(initialPayload);
+  assert.equal(initialLikeButton.data.style, require('discord.js').ButtonStyle.Success);
+  assert.equal(initialLikeButton.data.label, 'Like LIVE');
+  assert.equal(initialLikeButton.data.emoji.name, '💚');
+  assert.match(JSON.stringify(initialPayload), /💚 LIVE LIKE METER ╞⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜╡ 0\/10 likes/);
+  setConfigValue(db, 'SOCIAL_YOUTUBE_LIKE_BUTTON_EMOJI', '🌱');
+  assert.equal(findSocialLikeButton(socialUpdatePayload(db, update)).data.emoji.name, '🌱');
+
+  const insertLike = db.prepare(`
+    INSERT INTO social_likes (guild_id, content_key, user_id, amount, liked_at)
+    VALUES (?, ?, ?, 0, ?)
+  `);
+  for (let index = 0; index < 10; index += 1) {
+    insertLike.run(guildId, contentKey, `existing-live-liker-${index}`, new Date().toISOString());
+  }
+  const reachedPayload = socialUpdatePayload(db, update);
+  assert.match(JSON.stringify(reachedPayload), /10\/10 likes • 🏁 GOAL REACHED!/);
+
+  db.prepare(`
+    INSERT INTO social_update_history
+      (guild_id, channel_key, content_id, content_url, content_key, content_json, posted_at)
+    VALUES (?, 'youtube-live', ?, ?, ?, ?, ?)
+  `).run(guildId, contentId, update.contentUrl, contentKey, JSON.stringify(update),
+    new Date().toISOString());
+  let reply;
+  let editedPanel;
+  const interaction = {
+    customId: `gv:social:like:${contentKey}`,
+    guildId,
+    user: { id: 'youtube-live-liker', username: 'YouTube LIVE Liker' },
+    deferReply: async () => { interaction.deferred = true; },
+    editReply: async (payload) => { reply = payload; return payload; },
+    message: {
+      flags: { has: () => true },
+      edit: async (payload) => { editedPanel = payload; return payload; },
+    },
+  };
+  await handleSocialLikeButton(interaction, { db });
+  assert.match(reply.content, /YouTube stream/);
+  assert.match(JSON.stringify(editedPanel), /11\/10 likes • 🏁 GOAL REACHED!/);
+  const wallet = db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
+    .get('youtube-live-liker').wallet_balance;
+  await handleSocialLikeButton(interaction, { db });
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?')
+    .get('youtube-live-liker').wallet_balance, wallet);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM social_likes WHERE guild_id = ? AND content_key = ?')
+    .get(guildId, contentKey).count, 11);
+});
+
+test('YouTube LIVE rating style can use the regular post meter without changing Twitch', (t) => {
+  const db = createStore(t);
+  setConfigValue(db, 'SOCIAL_YOUTUBE_LIVE_RATING_STYLE', 'regular');
+  const liveUpdate = {
+    platform: 'youtube',
+    contentId: 'youtube-live-regular-meter',
+    contentUrl: 'https://www.youtube.com/watch?v=abcdefghijk',
+    contentTitle: 'Live stream',
+    authorName: 'Creator',
+    contentType: 'live',
+  };
+  const youtube = JSON.stringify(socialUpdatePayload(db, liveUpdate));
+  const twitch = JSON.stringify(socialUpdatePayload(db, { ...liveUpdate, platform: 'twitch' }));
+  assert.match(youtube, /▱▱▱▱▱▱▱▱▱▱ 0 likes/);
+  assert.doesNotMatch(youtube, /LIVE LIKE METER/);
+  assert.match(twitch, /💜 .*♡.* ✦ 0 likes/);
+});
+
+test('YouTube Video Report posts latest uploads and supports an explicit video URL', async (t) => {
+  const db = createStore(t);
+  const managerRoleId = '1666064708795306158';
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
+  const channelKey = addSocialChannel(
+    db, guildId, 'youtube', channelUrl, 'Configured Creator', destinationChannelId,
+  );
+  db.prepare('INSERT INTO staff (user_id, username, role_name, first_seen_at) VALUES (?, ?, ?, ?)')
+    .run('manager-id', 'Manager', 'Admin', new Date().toISOString());
+  db.prepare('INSERT INTO staff_profiles (user_id, status, status_reason, updated_at) VALUES (?, ?, ?, ?)')
+    .run('manager-id', 'active', '', new Date().toISOString());
+  const originalFetch = global.fetch;
+  const originalApiKey = process.env.YOUTUBE_API_KEY;
+  delete process.env.YOUTUBE_API_KEY;
+  const sent = [];
+  global.fetch = async (url) => {
+    const requestUrl = String(url);
+    if (requestUrl.includes('/feeds/videos.xml')) {
+      return {
+        ok: true,
+        text: async () => `<feed><entry><yt:videoId>abcdefghijk</yt:videoId><title>Latest upload</title><author><name>Configured Creator</name></author><published>2026-01-02T03:04:05Z</published><media:thumbnail url="https://cdn.example.com/latest.png"/></entry></feed>`,
+      };
+    }
+    if (requestUrl.includes('/oembed')) {
+      return {
+        ok: true,
+        json: async () => ({
+          title: 'Latest upload',
+          author_name: 'Configured Creator',
+          thumbnail_url: 'https://cdn.example.com/latest.png',
+        }),
+      };
+    }
+    return { ok: true, text: async () => '<html></html>' };
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.YOUTUBE_API_KEY;
+    else process.env.YOUTUBE_API_KEY = originalApiKey;
+  });
+  const channel = {
+    id: destinationChannelId,
+    isTextBased: () => true,
+    send: async (payload) => {
+      sent.push(payload);
+      return { id: `video-report-${sent.length}` };
+    },
+  };
+  const makeInteraction = (videoUrl = null) => {
+    const interaction = {
+      commandName: 'video-report',
+      guildId,
+      user: { id: 'manager-id' },
+      member: { roles: { cache: new Map([[managerRoleId, {}]]) } },
+      guild: { ownerId: 'server-owner' },
+      client: { channels: { fetch: async () => channel } },
+      options: {
+        getString: (name) => ({
+          'channel-key': channelKey,
+          'video-url': videoUrl,
+        }[name]),
+      },
+      deferReply: async () => { interaction.deferred = true; },
+      reply: async (payload) => payload,
+      editReply: async (payload) => payload,
+    };
+    return interaction;
+  };
+
+  const response = await handleVideoReportCommand(makeInteraction(), { db });
+  assert.match(response.content, /Video Report posted/);
+  assert.match(response.content, /YOUTUBE_API_KEY is not configured/);
+  const latestText = sent[0].components[0].toJSON().components
+    .filter((component) => component.type === 10)
+    .map((component) => component.content)
+    .join('\n');
+  assert.match(latestText, /Configured Creator \| Latest upload/);
+  assert.match(latestText, /Viewer count: Unavailable/);
+  assert.match(latestText, /Subscriber count: Unavailable/);
+  assert.match(latestText, /GV GR VIDEO SUPPORT ╞🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩╡ COMPLETE/);
+  const saved = db.prepare(`
+    SELECT content_json FROM social_update_history WHERE guild_id = ? AND channel_key = ?
+  `).get(guildId, channelKey);
+  const savedUpdate = JSON.parse(saved.content_json);
+  assert.equal(savedUpdate.panelKey, 'video_report');
+  db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, footer_text, updated_by, updated_at)
+    VALUES ('video_report', '', 'test-manager', ?)
+    ON CONFLICT(panel_key) DO UPDATE SET footer_text = ''
+  `).run(new Date().toISOString());
+  assert.doesNotMatch(JSON.stringify(socialUpdatePayload(db, savedUpdate)), /GV GR VIDEO SUPPORT/);
+
+  const explicit = await fetchYouTubeVideoByUrl('https://youtu.be/zyxwvutsrqp');
+  assert.equal(explicit.contentId, 'zyxwvutsrqp');
+  assert.equal(explicit.contentTitle, 'Latest upload');
+  await assert.rejects(fetchYouTubeVideoByUrl('https://example.com/not-youtube'), /secure YouTube video URL/);
+});
+
 test('YouTube channel polling detects a latest upload and posts it once', async (t) => {
   const db = createStore(t);
   const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
@@ -727,7 +911,7 @@ test('YouTube live status falls back to the public watch page', async (t) => {
   assert.equal(update.contentType, 'live');
 });
 
-test('YouTube uploads playlist discovers new videos and LIVE is checked before statistics lookups', async (t) => {
+test('YouTube LIVE is confirmed before its viewer, like, and subscriber counts are fetched', async (t) => {
   const originalFetch = global.fetch;
   const originalApiKey = process.env.YOUTUBE_API_KEY;
   process.env.YOUTUBE_API_KEY = 'test-key';
@@ -761,7 +945,17 @@ test('YouTube uploads playlist discovers new videos and LIVE is checked before s
     if (requestUrl.includes('watch?v=priority-live')) {
       return { ok: true, text: async () => '{"isLiveContent":true}' };
     }
-    throw new Error(`Unexpected request before LIVE report: ${requestUrl}`);
+    if (requestUrl.includes('/youtube/v3/videos?')) {
+      return {
+        ok: true,
+        json: async () => ({ items: [{
+          snippet: { liveBroadcastContent: 'live' },
+          statistics: { viewCount: '900', likeCount: '70' },
+          liveStreamingDetails: { concurrentViewers: '123' },
+        }] }),
+      };
+    }
+    throw new Error(`Unexpected request while loading LIVE counts: ${requestUrl}`);
   };
   t.after(() => {
     global.fetch = originalFetch;
@@ -775,13 +969,15 @@ test('YouTube uploads playlist discovers new videos and LIVE is checked before s
 
   assert.equal(update.contentType, 'live');
   assert.equal(update.contentId, 'priority-live');
+  assert.equal(update.viewerCount, 123);
+  assert.equal(update.likeCount, 70);
+  assert.equal(update.followerCount, 100);
   assert.deepEqual(requests.map((url) => (
     url.includes('/youtube/v3/channels') ? 'channel-metadata'
       : url.includes('/youtube/v3/playlistItems') ? 'uploads-playlist'
         : url.includes('watch?v=priority-live') ? 'live-status'
-          : 'unexpected'
-  )), ['channel-metadata', 'uploads-playlist', 'live-status']);
-  assert.ok(!requests.some((url) => url.includes('/youtube/v3/videos')));
+          : url.includes('/youtube/v3/videos') ? 'live-counts' : 'unexpected'
+  )), ['channel-metadata', 'uploads-playlist', 'live-status', 'live-counts']);
 });
 
 test('YouTube falls back to the public feed when upload API discovery fails', async (t) => {
@@ -792,6 +988,9 @@ test('YouTube falls back to the public feed when upload API discovery fails', as
   global.fetch = async (url) => {
     const requestUrl = String(url);
     if (requestUrl.includes('/youtube/v3/channels')) {
+      return { ok: false, status: 403 };
+    }
+    if (requestUrl.includes('/youtube/v3/videos?')) {
       return { ok: false, status: 403 };
     }
     if (requestUrl.includes('/feeds/videos.xml')) {
@@ -814,6 +1013,9 @@ test('YouTube falls back to the public feed when upload API discovery fails', as
   const update = await fetchYouTubeLatest(channelUrl);
   assert.equal(update.contentId, 'rss-fallback');
   assert.equal(update.contentType, 'live');
+  assert.equal(update.viewerCount, null);
+  assert.equal(update.likeCount, null);
+  assert.equal(update.followerCount, null);
 });
 
 test('YouTube livestream transition posts one LIVE panel for the existing video', async (t) => {
@@ -855,6 +1057,9 @@ test('YouTube livestream transition posts one LIVE panel for the existing video'
   await processSocialUpdates(client, db);
   assert.equal(sent.length, 2);
   assert.match(JSON.stringify(sent[1]), /GV GR is now live on YouTube/);
+  const liveLikeButton = findSocialLikeButton(sent[1]);
+  assert.equal(liveLikeButton.data.style, require('discord.js').ButtonStyle.Success);
+  assert.equal(liveLikeButton.data.emoji.name, '💚');
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM social_update_history').get().count, 2);
 
   await processSocialUpdates(client, db);
@@ -1388,4 +1593,21 @@ test('social channel management saves a channel and exposes editor controls', as
   assert.match(JSON.stringify(dashboard), /mgmt:social:add:twitch/);
   assert.match(JSON.stringify(dashboard), /mgmt:social:editor:twitch/);
   assert.match(JSON.stringify(dashboard), /mgmt:social:remove:/);
+});
+
+test('social dashboard lays out removal buttons for four channels without dropping any', (t) => {
+  const db = createStore(t);
+  const channelKeys = [
+    addSocialChannel(db, guildId, 'youtube', 'https://www.youtube.com/channel/UC123456789012345678901', 'YouTube Creator', destinationChannelId),
+    addSocialChannel(db, guildId, 'tiktok', 'https://www.tiktok.com/@creator', 'TikTok Creator', destinationChannelId),
+    addSocialChannel(db, guildId, 'twitch', 'https://www.twitch.tv/gvgr', 'Twitch Creator', destinationChannelId),
+    addSocialChannel(db, guildId, 'youtube', 'https://www.youtube.com/channel/UC234567890123456789012', 'Second YouTube', destinationChannelId),
+  ];
+  const dashboard = socialDashboardPayload(db, guildId);
+  const actionRows = dashboard.components;
+  const removeIds = actionRows.flatMap((row) => row.components)
+    .map((button) => button.data.custom_id)
+    .filter((id) => id.startsWith('mgmt:social:remove:'));
+  assert.equal(actionRows.length, 3);
+  assert.deepEqual(new Set(removeIds), new Set(channelKeys.map((key) => `mgmt:social:remove:${key}`)));
 });

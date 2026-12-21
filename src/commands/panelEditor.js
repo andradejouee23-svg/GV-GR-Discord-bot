@@ -85,6 +85,15 @@ const panelDefinitions = {
   reaction_gate_denied: { label: 'Reaction Gate Not Reacted', title: '🔒 Reaction Required', description: '{{member}}, please react with {{required_reaction}} to [the required message]({{reaction_message_url}}) before viewing **{{destination_panel}}**. After reacting, press the panel button again.', color: '#E6B83F', buttonPosition: 'inside', buttonDividerEnabled: true },
   role_gate_denied: { label: 'Role Gate Denied', title: '🔒 Role Required', description: '{{member}}, you need the **{{required_role}}** role to use this action.', color: '#E04B4B', buttonPosition: 'inside' },
   social_update: { label: 'Social Update', title: '{{content_title}}', description: '{{social_status}} · {{channel_name}}', color: '#FF0000', buttonPosition: 'inside', buttonDividerEnabled: true },
+  video_report: {
+    label: 'YouTube Video Report',
+    title: '🏆 VIDEO ACHIEVEMENT',
+    description: '-# {{channel_name}} | {{content_title}}',
+    footerText: '{{social_like_progress}}',
+    color: '#FF0000',
+    buttonPosition: 'inside',
+    buttonDividerEnabled: true,
+  },
   social_update_tiktok: { label: 'TikTok Social Update', title: '{{content_title}}', description: '{{social_status}} · {{channel_name}}', color: '#FF0000', buttonPosition: 'inside', buttonDividerEnabled: true },
   social_update_twitch: {
     label: 'Twitch Social Update',
@@ -119,17 +128,18 @@ const socialTemplateVariables = [
   '{{author_avatar}} — creator profile picture URL',
   '{{content_title}} — video, post, or live-stream title',
   '{{thumbnail_url}} — video/post/live thumbnail URL',
-  '{{viewer_count}} — current viewers or video views when available',
-  '{{like_count}} — platform likes when available',
-  '{{follower_count}} — followers/subscribers when available',
-  '{{game_name}} — stream category/game when available',
+  '{{viewer_count}} — live viewers or video views (example: 1,234)',
+  '{{like_count}} — available video likes (example: 456; not provided for Twitch)',
+  '{{follower_count}} — available subscribers/followers (example: 7,890; hidden counts stay unavailable)',
+  '{{game_name}} — stream category or game (example: Greenville)',
   '{{twitch_status}} — live or new-video announcement text',
-  '{{social_like_progress}} — platform-styled GV GR like-support meter',
-  '{{social_like_count}} — unique in-bot likes',
+  '{{social_like_progress}} — GV GR like meter (YouTube LIVE style is selectable; Video Report defaults to a full bar and hides if removed)',
+  '{{social_like_count}} — unique in-bot likes (example: 12)',
+  '{{subscriber_count}} — YouTube channel subscribers (example: 7,890)',
   '{{platform}} — YouTube, TikTok, or Twitch',
-  '{{content_url}} — link to the post/video/live stream',
-  '{{content_type}} — LIVE or NEW VIDEO',
-  '{{published_at}} — publication or stream start time',
+  '{{content_url}} — post or stream link (Twitch example: https://www.twitch.tv/gvgr; YouTube example: https://www.youtube.com/watch?v=preview)',
+  '{{content_type}} — LIVE or NEW VIDEO (example: LIVE)',
+  '{{published_at}} — post time or stream start (example: Just now)',
 ];
 const panelTemplateVariableGuide = {
   economy: ['{{currency}} — economy currency name'],
@@ -160,6 +170,7 @@ const panelTemplateVariableGuide = {
   reaction_gate_denied: ['{{member}} — member mention', '{{required_reaction}} — exact required reaction', '{{reaction_message_url}} — clickable link to the required message', '{{destination_panel}} — destination custom panel name'],
   role_gate_denied: ['{{required_role}} — required role name', '{{required_role_id}} — required role ID', '{{action_name}} — protected action'],
   social_update: socialTemplateVariables,
+  video_report: socialTemplateVariables,
   social_update_tiktok: socialTemplateVariables,
   social_update_twitch: socialTemplateVariables,
 };
@@ -300,7 +311,7 @@ function getPanelEditorConfig(db, panelKey) {
       : row?.title ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_TITLE') : null) ?? defaults.title,
     description: useDefault('description', row?.description) ? defaults.description
       : row?.description ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_DESCRIPTION') : null) ?? defaults.description,
-    footerText: row?.footer_text ?? '',
+    footerText: row?.footer_text ?? defaults.footerText ?? '',
     authorText: row?.author_text ?? '',
     colorHex: legacySocialDefaultsMatch && legacySocialDefaults.color.includes(row?.color_hex)
       ? defaults.color
@@ -467,6 +478,11 @@ function createDraft(db, actorId, panelKey, now = new Date()) {
   if (reviewablePanelKeys.has(panelKey)) {
     data.reviewStyle = getPanelReviewSettings(db, config.SERVER_ID, panelKey).displayStyle;
   }
+  if (panelKey === 'social_update') {
+    data.liveRatingStyle = getConfigValue(db, 'SOCIAL_YOUTUBE_LIVE_RATING_STYLE') === 'regular'
+      ? 'regular'
+      : 'live';
+  }
   if (panelKey === 'session_quick_start') {
     data.headerImageUrl = data.imageUrl ?? '';
     data.headerImageAltText = data.headerImageAltText ?? '';
@@ -570,9 +586,14 @@ function baseEditorButtons(draft) {
 
 function panelLayoutMenu(draft) {
   const data = draft.data;
-  const ratingLabel = reviewablePanelKeys.has(draft.panel_key)
-    ? ` • Rating: ${data.reviewStyle === 'bar' ? 'framed meter' : 'classic stars'}`
-    : '';
+  const ratingLabel = [
+    reviewablePanelKeys.has(draft.panel_key)
+      ? `Rating: ${data.reviewStyle === 'bar' ? 'framed meter' : 'classic stars'}`
+      : '',
+    draft.panel_key === 'social_update'
+      ? `YouTube LIVE: ${data.liveRatingStyle === 'regular' ? 'regular' : 'green meter'}`
+      : '',
+  ].filter(Boolean).join(' • ');
   const options = [
     { label: 'Show divider after title', value: 'title_divider_on' },
     { label: 'Hide divider after title', value: 'title_divider_off' },
@@ -585,6 +606,12 @@ function panelLayoutMenu(draft) {
     options.push(
       { label: 'Rating design: Classic Stars', value: 'review_style_stars', default: data.reviewStyle !== 'bar' },
       { label: 'Rating design: Framed Meter', value: 'review_style_bar', default: data.reviewStyle === 'bar' },
+    );
+  }
+  if (draft.panel_key === 'social_update') {
+    options.push(
+      { label: 'YouTube LIVE rating: Green goal meter', value: 'youtube_live_rating_green', default: data.liveRatingStyle !== 'regular' },
+      { label: 'YouTube LIVE rating: Regular post meter', value: 'youtube_live_rating_regular', default: data.liveRatingStyle === 'regular' },
     );
   }
   return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
@@ -603,7 +630,7 @@ function editorButtons(draft) {
       .setEmoji('🔒')
       .setStyle(ButtonStyle.Secondary));
   }
-  if (['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
+  if (['social_update', 'video_report', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
     extraButtons.push(new ButtonBuilder()
       .setCustomId(`gv:panel_editor:social_like:${draft.draft_id}`)
       .setLabel('Edit Like Button & Reward')
@@ -715,7 +742,7 @@ function roleGateModal(db, draft) {
 }
 
 function socialLikeModal(db, draft) {
-  const platform = draft.panel_key === 'social_update'
+  const platform = ['social_update', 'video_report'].includes(draft.panel_key)
     ? 'youtube'
     : draft.panel_key === 'social_update_tiktok' ? 'tiktok' : 'twitch';
   const platformName = platform === 'youtube' ? 'YouTube' : platform === 'tiktok' ? 'TikTok' : 'Twitch';
@@ -848,7 +875,7 @@ function editorPreview(draft) {
     };
   }
   const color = parseHex(data.colorHex);
-  const isSocialPanel = ['social_update', 'social_update_tiktok', 'social_update_twitch']
+  const isSocialPanel = ['social_update', 'video_report', 'social_update_tiktok', 'social_update_twitch']
     .includes(data.panelKey);
   const socialPlatform = data.panelKey === 'social_update_twitch' ? 'Twitch'
     : data.panelKey === 'social_update_tiktok' ? 'TikTok' : 'YouTube';
@@ -870,8 +897,11 @@ function editorPreview(draft) {
     viewer_count: '1,234',
     like_count: '456',
     follower_count: '7,890',
+    subscriber_count: '7,890',
     platform: isSocialPanel ? socialPlatform : 'YouTube',
-    content_url: 'https://www.youtube.com/watch?v=preview',
+    content_url: socialPlatform === 'Twitch'
+      ? 'https://www.twitch.tv/gvgr'
+      : 'https://www.youtube.com/watch?v=preview',
     content_type: isSocialPanel && !liveSocialPreview ? 'NEW VIDEO' : 'LIVE',
     game_name: 'Greenville',
     social_status: liveSocialPreview ? `GV GR is now live on ${socialPlatform}` : 'GV GR New Video',
@@ -880,7 +910,11 @@ function editorPreview(draft) {
       : `posted a new video on ${socialPlatform}!`,
     published_at: 'Just now',
     social_like_count: '12',
-    social_like_progress: '▰▰▰▰▰▰▰▰▰▰ 12 likes',
+    social_like_progress: draft.panel_key === 'video_report'
+      ? '💚 GV GR VIDEO SUPPORT ╞🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩╡ COMPLETE'
+      : liveSocialPreview
+      ? '💜 💜💜♡♡♡ ✦ 2 likes'
+      : '▰▰▰▰▰▰▰▰▰▰ 12 likes',
     officer: '@Example Officer',
     officer_id: '234567890123456789',
     fine: '$500 Dollars',
@@ -929,10 +963,24 @@ function editorPreview(draft) {
   })));
   if (data.buttonLabels?.length && draft.panel_key !== 'welcome') embed.addFields({ name: 'Button labels', value: data.buttonLabels.map((button, index) => `${index + 1}. ${button.label || '(unchanged)'}`).join('\n').slice(0, 1000) });
   const templateVariables = panelTemplateVariableGuide[draft.panel_key] ?? [];
-  embed.addFields({
-    name: 'Supported template variables',
-    value: [...commonPanelVariables, ...templateVariables].join('\n').slice(0, 1024),
-  });
+  if (['social_update', 'video_report', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
+    const socialVariableGroups = [
+      templateVariables.slice(0, 9),
+      templateVariables.slice(9),
+    ].filter((group) => group.length);
+    embed.addFields(
+      { name: 'Common template variables', value: commonPanelVariables.join('\n').slice(0, 1024) },
+      ...socialVariableGroups.map((group, index) => ({
+        name: `Social update variables (${index + 1}/${socialVariableGroups.length})`,
+        value: group.join('\n'),
+      })),
+    );
+  } else {
+    embed.addFields({
+      name: 'Supported template variables',
+      value: [...commonPanelVariables, ...templateVariables].join('\n').slice(0, 1024),
+    });
+  }
   embed.addFields({
     name: 'Image layout',
     value: [
@@ -940,6 +988,9 @@ function editorPreview(draft) {
       `Image: ${data.headerImageUrl ? `${data.headerImagePosition === 'bottom' ? 'bottom' : 'top'}${data.headerImageAltText ? ' (alt text set)' : ''}` : 'none'}`,
       `Divider after image: ${data.imageDividerEnabled ? 'On' : 'Off'}`,
       `Divider before buttons: ${data.buttonDividerEnabled ? 'On' : 'Off'}`,
+      ...(draft.panel_key === 'social_update'
+        ? [`YouTube LIVE rating: ${data.liveRatingStyle === 'regular' ? 'Regular post meter' : 'Green goal meter'}`]
+        : []),
     ].join('\n'),
   });
   const embeds = data.headerImageUrl && isHttpsUrl(data.headerImageUrl)
@@ -1213,11 +1264,12 @@ async function renderPanelPayload(db, key, client, variables = {}) {
   } else if (key === 'role_gate_denied') {
     embed = renderPanelEmbed(db, key, runtimeVariables);
     components = [];
-  } else if (['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(key)) {
+  } else if (['social_update', 'video_report', 'social_update_tiktok', 'social_update_twitch'].includes(key)) {
     return require('./socialUpdates').socialUpdatePreviewPayload(
       db,
       runtimeVariables,
       key === 'social_update_tiktok' ? 'tiktok' : key === 'social_update_twitch' ? 'twitch' : 'youtube',
+      key === 'video_report' ? 'video_report' : null,
     );
   } else if (key === 'giveaway') {
     return require('./giveaways').giveawayPayload(db, {
@@ -1537,7 +1589,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     return interaction.showModal(roleGateModal(ctx.db, draft));
   }
   if (match[1] === 'social_like') {
-    if (!['social_update', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
+    if (!['social_update', 'video_report', 'social_update_tiktok', 'social_update_twitch'].includes(draft.panel_key)) {
       return interaction.reply({ content: 'This action is only available for social update panels.', ephemeral: true });
     }
     return interaction.showModal(socialLikeModal(ctx.db, draft));
@@ -1567,6 +1619,27 @@ async function handlePanelEditorSelect(interaction, ctx) {
     const draft = getDraft(ctx.db, layoutMatch[1], interaction.user.id);
     if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
     const [option] = interaction.values;
+    const liveRatingStyle = {
+      youtube_live_rating_green: 'live',
+      youtube_live_rating_regular: 'regular',
+    }[option];
+    if (liveRatingStyle) {
+      if (draft.panel_key !== 'social_update') {
+        return interaction.reply({ content: 'YouTube LIVE rating styles are only available in the YouTube Social Update editor.', ephemeral: true });
+      }
+      setConfigValue(ctx.db, 'SOCIAL_YOUTUBE_LIVE_RATING_STYLE', liveRatingStyle);
+      draft.data.liveRatingStyle = liveRatingStyle;
+      saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+      if (typeof interaction.deferUpdate === 'function') {
+        await interaction.deferUpdate();
+        interaction.deferred = true;
+      }
+      const preview = editorPreview(draft);
+      preview.content = `YouTube LIVE rating saved as ${liveRatingStyle === 'live' ? 'Green goal meter' : 'Regular post meter'}. It applies to future YouTube LIVE updates.`;
+      return interaction.deferred && typeof interaction.editReply === 'function'
+        ? interaction.editReply(preview)
+        : interaction.update(preview);
+    }
     const reviewStyle = {
       review_style_stars: 'stars',
       review_style_bar: 'bar',

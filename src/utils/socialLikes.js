@@ -40,7 +40,7 @@ function socialLikeButtonSettingKeys(platform) {
   return { label: settings.labelKey, emoji: settings.emojiKey };
 }
 
-function getSocialLikeButtonSettings(db, platform) {
+function getSocialLikeButtonSettings(db, platform, defaultEmoji) {
   const settings = socialLikeButtonSettings[platform];
   if (!settings) throw new Error(`Unsupported social like button platform: ${platform}`);
   const savedLabel = getConfigValue(db, settings.labelKey);
@@ -49,11 +49,11 @@ function getSocialLikeButtonSettings(db, platform) {
     label: typeof savedLabel === 'string' ? savedLabel.trim() : '',
     emoji: typeof savedEmoji === 'string' && savedEmoji.trim()
       ? savedEmoji.trim()
-      : settings.defaultEmoji,
+      : defaultEmoji || settings.defaultEmoji,
   };
 }
 
-function getSocialLikeReply(db, platform, reward = getSocialLikeReward(db)) {
+function getSocialLikeReply(db, platform, reward = getSocialLikeReward(db), contentType = 'video') {
   const savedReply = getConfigValue(db, socialLikeReplyKey(platform));
   if (typeof savedReply === 'string' && savedReply.trim()) return savedReply.trim();
   const platformName = {
@@ -61,8 +61,8 @@ function getSocialLikeReply(db, platform, reward = getSocialLikeReward(db)) {
     tiktok: 'TikTok',
     twitch: 'Twitch',
   }[platform] ?? 'TikTok';
-  const contentType = platform === 'twitch' ? 'stream' : 'video';
-  return `Thanks for liking this ${platformName} ${contentType}! Your $${reward} reward was added.`;
+  const contentName = platform === 'twitch' || contentType === 'live' ? 'stream' : 'video';
+  return `Thanks for liking this ${platformName} ${contentName}! Your $${reward} reward was added.`;
 }
 
 module.exports = {

@@ -45,6 +45,7 @@ const { handleEmergencyCommand } = require('./commands/emergencyRecovery');
 const { handleMemberCountCommand } = require('./commands/memberCount');
 const {
   handleSocialCommand,
+  handleVideoReportCommand,
   handleSocialManagementButton,
   handleSocialManagementModal,
   processSocialUpdates,
@@ -267,7 +268,7 @@ if (requireSetup()) {
       }
 
       if (interaction.isChatInputCommand()) {
-        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleGiveawayCommand, handleEmergencyCommand, handleMemberCountCommand, handleSocialCommand, handleSafetyCommand];
+        const handlers = [handleClockCommand, handleClearBotMessagesCommand, handleStaffCenterCommand, handleStaffCommand, handleOperationsCommand, handleVehicleCommand, handleApplicationsCommand, handleTicketCommandRouter, handleFormsCommand, handlePanelEditorCommand, handleTownJobsCommand, handleEconomyCommand, handleSalaryCommand, handleGiveawayCommand, handleEmergencyCommand, handleMemberCountCommand, handleSocialCommand, handleVideoReportCommand, handleSafetyCommand];
         for (const handler of handlers) {
           const result = await handler(interaction, context);
           if (result !== null && result !== undefined) return;

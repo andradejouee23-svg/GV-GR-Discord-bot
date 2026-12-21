@@ -461,6 +461,11 @@ const commandBuilders = [
       .addStringOption((option) => option.setName('name').setDescription('Display name').setRequired(true).setMaxLength(100))
       .addChannelOption((option) => option.setName('channel').setDescription('Destination Discord channel').setRequired(true).addChannelTypes(ChannelType.GuildText))
       .addStringOption((option) => option.setName('avatar-url').setDescription('Optional channel profile image HTTPS URL').setMaxLength(512))),
+  new SlashCommandBuilder()
+    .setName('video-report')
+    .setDescription('Post a YouTube Video Report for a configured channel (management).')
+    .addStringOption((option) => option.setName('channel-key').setDescription('YouTube channel key from /social list').setRequired(true).setMaxLength(32))
+    .addStringOption((option) => option.setName('video-url').setDescription('Optional YouTube video URL; defaults to the latest upload').setMaxLength(512)),
 ];
 
 const managementCommands = new Set([
@@ -482,6 +487,7 @@ const managementCommands = new Set([
   'giveaway',
   'emergency',
   'social',
+  'video-report',
 ]);
 const commands = [
   ...commandBuilders.filter((command) => !managementCommands.has(command.name)),
