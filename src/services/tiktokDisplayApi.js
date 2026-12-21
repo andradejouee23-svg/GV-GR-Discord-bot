@@ -9,8 +9,75 @@ const authorizationUrl = 'https://www.tiktok.com/v2/auth/authorize/';
 const tokenUrl = 'https://open.tiktokapis.com/v2/oauth/token/';
 const apiBaseUrl = 'https://open.tiktokapis.com/v2/';
 const callbackPath = '/tiktok/oauth/callback';
+const termsPath = '/terms-of-service';
+const privacyPath = '/privacy-policy';
+const publicContactEmail = 'gvgrstudios@gmail.com';
 const stateLifetimeMs = 10 * 60 * 1000;
 const requestTimeoutMs = 12_000;
+
+function renderPublicPage(title, content) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${title} — GV GR Staff Bot</title>
+  <style>
+    body { font: 16px/1.6 system-ui, sans-serif; margin: 0; color: #17202a; background: #f4f6f8; }
+    main { max-width: 760px; margin: 3rem auto; padding: 2rem; background: white; border-radius: 12px; }
+    nav { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 2rem; }
+    a { color: #155eef; }
+    h1, h2 { line-height: 1.25; }
+    footer { border-top: 1px solid #dfe3e8; margin-top: 2rem; padding-top: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="Site">
+      <a href="/">GV GR Staff Bot</a>
+      <a href="${termsPath}">Terms of Service</a>
+      <a href="${privacyPath}">Privacy Policy</a>
+    </nav>
+    <h1>${title}</h1>
+    ${content}
+    <footer>Contact: <a href="mailto:${publicContactEmail}">${publicContactEmail}</a></footer>
+  </main>
+</body>
+</html>`;
+}
+
+const publicPages = {
+  '/': renderPublicPage('GV GR Staff Bot', `
+    <p>GV GR Staff Bot provides staff tools and social update notifications for the GV GR Discord community.</p>
+    <p>When an authorized manager connects a TikTok account, the bot can read that account’s basic profile and recent public videos, then post new-video notifications to a configured Discord channel. The bot does not upload or publish videos to TikTok.</p>
+    <p>Read the <a href="${termsPath}">Terms of Service</a> and <a href="${privacyPath}">Privacy Policy</a>.</p>
+  `),
+  [termsPath]: renderPublicPage('Terms of Service', `
+    <p><strong>Last updated: December 21, 2026</strong></p>
+    <p>GV GR Staff Bot is a Discord bot for community staff tools and social update notifications. Its optional TikTok integration reads an authorized account’s basic profile and recent public videos to create notifications in a configured Discord channel. It does not publish content to TikTok.</p>
+    <h2>Use of the service</h2>
+    <p>Only connect a TikTok account that you own or are authorized to manage. By authorizing the integration, you permit the bot to request the TikTok profile and public-video information described in the Privacy Policy.</p>
+    <p>You are responsible for following TikTok’s and Discord’s terms and for having permission to connect the account. TikTok content remains subject to its owners’ rights and TikTok’s terms.</p>
+    <h2>Availability</h2>
+    <p>Notifications may be delayed, unavailable, or incomplete. The service does not guarantee uninterrupted operation or delivery of every update.</p>
+    <h2>Third-party services</h2>
+    <p>TikTok and Discord are separate services. GV GR Staff Bot is not affiliated with or endorsed by TikTok or ByteDance.</p>
+    <p>Questions about these terms: <a href="mailto:${publicContactEmail}">${publicContactEmail}</a>.</p>
+  `),
+  [privacyPath]: renderPublicPage('Privacy Policy', `
+    <p><strong>Last updated: December 21, 2026</strong></p>
+    <h2>Information used</h2>
+    <p>When a TikTok account is connected, the bot receives the TikTok account ID, display name, avatar URL, and OAuth access and refresh tokens. It requests the <code>user.info.basic</code> and <code>video.list</code> permissions to retrieve the account’s basic profile and recent public videos.</p>
+    <p>The bot also stores Discord server, channel, and authorizing-user IDs needed to associate the connection with its configured notification channel. It stores public video identifiers, titles or descriptions, URLs, thumbnails, publication times, and notification history to detect updates and avoid duplicate posts.</p>
+    <h2>How information is used and shared</h2>
+    <p>This information is used to maintain the TikTok connection, check for recent public videos, and post notifications in the Discord channel selected by the server manager. Video details included in a notification are visible to people who can access that Discord channel. OAuth tokens are not included in Discord messages.</p>
+    <p>Encrypted OAuth tokens are stored in the bot database using AES-256-GCM. The bot’s hosting provider processes data as needed to operate the service. Information is not sold.</p>
+    <h2>Retention and choices</h2>
+    <p>OAuth token records are deleted when a server manager removes the configured TikTok channel. Notification history may remain in the bot database after channel removal to prevent duplicate notifications. You can also revoke the app’s access in TikTok settings. To request deletion of remaining TikTok-related data, contact us at the address below.</p>
+    <h2>Contact</h2>
+    <p>For privacy questions or data requests, email <a href="mailto:${publicContactEmail}">${publicContactEmail}</a>.</p>
+  `),
+};
 
 function getTikTokAppConfig(env = process.env) {
   const missing = ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET', 'TIKTOK_REDIRECT_URI',
@@ -326,6 +393,15 @@ function createTikTokOAuthServer(db, {
   }
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost');
+    if (request.method === 'GET' && Object.hasOwn(publicPages, url.pathname)) {
+      response.writeHead(200, {
+        'cache-control': 'public, max-age=3600',
+        'content-type': 'text/html; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end(publicPages[url.pathname]);
+      return;
+    }
     if (request.method === 'GET' && url.pathname === '/health') {
       response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
       response.end('ok');

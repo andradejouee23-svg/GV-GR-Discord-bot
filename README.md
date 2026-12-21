@@ -115,7 +115,7 @@ npm test
 
 ### Railway Deployment (24/7)
 
-Create one Railway service from this repository and run it as a long-lived worker. Use `npm ci` to install dependencies and `npm start` as the start command. When Railway provides `PORT`, the bot serves `/health` and the TikTok OAuth callback on that port. A public Railway domain is needed only if you enable TikTok OAuth. Set these service variables in Railway (do not commit secrets):
+Create one Railway service from this repository and run it as a long-lived worker. Use `npm ci` to install dependencies and `npm start` as the start command. When Railway provides `PORT`, the bot serves `/health`, the TikTok OAuth callback, and public app information at `/`, `/terms-of-service`, and `/privacy-policy`. Reuse this service's public domain for TikTok setup; do not create another service just for these pages. A public Railway domain is needed only if you enable TikTok OAuth. Set these service variables in Railway (do not commit secrets):
 
 - `DISCORD_TOKEN`
 - `DISCORD_CLIENT_ID`
@@ -124,7 +124,9 @@ Create one Railway service from this repository and run it as a long-lived worke
 
 Attach a Railway volume mounted at `/data` so the SQLite database survives redeploys. Keep exactly one replica; SQLite is local to that volume and this bot is not designed for multiple concurrent replicas. Set the service restart policy to keep the worker running (choose **Always** if Railway offers that option).
 
-To enable authorized TikTok upload detection:
+For a private testing setup, use the app's **Sandbox** mode in TikTok for Developers. Configure the **Login Kit** and **TikTok API** products and request only `user.info.basic` and `video.list`. Use the existing service domain for the Web platform and callback. The app information URLs are `https://<your-existing-domain>/`, `https://<your-existing-domain>/terms-of-service`, and `https://<your-existing-domain>/privacy-policy`; register the exact redirect URI `https://<your-existing-domain>/tiktok/oauth/callback`. Add the TikTok account as a Sandbox target user before authorizing it. Sandbox is for testing and does not grant production approval.
+
+To enable authorized TikTok upload detection in production:
 
 1. Sign in at [TikTok for Developers](https://developers.tiktok.com/), open **Manage apps**, and choose **Connect an app**. Add the **Login Kit** and **TikTok API** products to the app.
 2. In the app's scopes, request `user.info.basic` and `video.list`. TikTok requires the app/products and scopes to be approved before public video access works.

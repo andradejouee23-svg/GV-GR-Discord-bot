@@ -232,3 +232,32 @@ test('TikTok OAuth callback consumes state once and does not expose credentials 
   assert.doesNotMatch(body, /callback-access-token|callback-refresh-token/);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM tiktok_oauth_states').get().count, 0);
 });
+
+test('public app, Terms, and Privacy pages are served for TikTok setup', async (t) => {
+  const db = createStore(t);
+  const server = createTikTokOAuthServer(db, { port: 0, env });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const homeResponse = await fetch(baseUrl);
+  const home = await homeResponse.text();
+  assert.equal(homeResponse.status, 200);
+  assert.match(homeResponse.headers.get('content-type'), /text\/html/);
+  assert.match(home, /href="\/terms-of-service"/);
+  assert.match(home, /href="\/privacy-policy"/);
+  assert.match(home, /does not upload or publish videos to TikTok/);
+
+  const termsResponse = await fetch(`${baseUrl}/terms-of-service`);
+  const terms = await termsResponse.text();
+  assert.equal(termsResponse.status, 200);
+  assert.match(terms, /Terms of Service/);
+  assert.match(terms, /gvgrstudios@gmail\.com/);
+
+  const privacyResponse = await fetch(`${baseUrl}/privacy-policy`);
+  const privacy = await privacyResponse.text();
+  assert.equal(privacyResponse.status, 200);
+  assert.match(privacy, /video\.list/);
+  assert.match(privacy, /AES-256-GCM/);
+  assert.match(privacy, /notification history may remain/i);
+});
