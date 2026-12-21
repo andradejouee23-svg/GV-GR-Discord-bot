@@ -267,7 +267,41 @@ test('legacy YouTube open buttons still return a direct link reply', async (t) =
     'https://www.youtube.com/watch?v=youtube-open');
 });
 
-test('Twitch live panels use the separate purple template and a heart support counter', (t) => {
+test('all social panel editors interpolate shared platform variables', (t) => {
+  const db = createStore(t);
+  const panels = [
+    ['youtube', 'social_update', 'YouTube'],
+    ['tiktok', 'social_update_tiktok', 'TikTok'],
+    ['twitch', 'social_update_twitch', 'Twitch'],
+  ];
+
+  for (const [platform, panelKey, platformName] of panels) {
+    db.prepare(`
+      INSERT INTO panel_editor_configs
+        (panel_key, title, description, color_hex, updated_by, updated_at)
+      VALUES (?, '{{platform}} · {{channel_name}} · {{content_type}}',
+        '{{social_status}} | {{twitch_status}} | {{game_name}} | {{published_at}}',
+        '#FF0000', 'test-manager', ?)
+    `).run(panelKey, new Date().toISOString());
+    const payload = socialUpdatePayload(db, {
+      platform,
+      guildId,
+      contentId: `${platform}-variables`,
+      contentUrl: `https://example.com/${platform}`,
+      contentTitle: 'Variable Test',
+      authorName: 'Sample Channel',
+      gameName: 'Greenville',
+      contentType: 'video',
+      publishedAt: '2026-12-20T23:00:00Z',
+    });
+    const serialized = JSON.stringify(payload);
+    assert.ok(serialized.includes(`${platformName} · Sample Channel · NEW VIDEO`));
+    assert.ok(serialized.includes(`GV GR New Video | posted a new video on ${platformName}! | Greenville | 2026-12-20T23:00:00Z`));
+    assert.doesNotMatch(serialized, /{{[a-z_]+}}/i);
+  }
+});
+
+test('social panels use the shared red layout and render Twitch stats and one heart support counter', (t) => {
   const db = createStore(t);
   const payload = socialUpdatePayload(db, {
     platform: 'twitch',
@@ -285,19 +319,20 @@ test('Twitch live panels use the separate purple template and a heart support co
   const serialized = JSON.stringify(payload);
   const container = payload.components[0].toJSON();
   const componentText = container.components
+    .flatMap((component) => component.components ?? [component])
     .filter((component) => component.type === 10)
     .map((component) => component.content);
 
   assert.equal(payload.flags, require('discord.js').MessageFlags.IsComponentsV2);
   assert.deepEqual(payload.embeds, []);
-  assert.equal(container.accent_color, 0x9146FF);
-  assert.match(serialized, /Twitch • GV GR/);
-  assert.match(componentText[0], /GV GR is now live on Twitch!/);
-  assert.match(componentText[1], /\*\*Greenville Roleplay\*\*/);
-  assert.match(componentText[1], /🎮 Greenville/);
+  assert.equal(container.accent_color, 0xFF0000);
+  assert.match(componentText[0], /## Greenville Roleplay/);
+  assert.match(componentText[1], /GV GR is now live on Twitch · GV GR/);
+  assert.match(componentText[2], /🎮 Greenville/);
   assert.match(componentText[2], /GV GR Support/);
   assert.equal((serialized.match(/💜 .*♡.* ✦ 0 likes/g) ?? []).length, 1);
   assert.match(serialized, /https:\/\/cdn\.example\.com\/twitch-live\.png/);
+  assert.equal(container.components.filter((component) => component.type === 14).length, 2);
   assert.equal(container.components.at(-1).type, 1);
   const likeButton = findSocialLikeButton(payload);
   assert.equal(likeButton.data.label, undefined);
@@ -404,7 +439,7 @@ test('Twitch polling posts a live event to the configured Discord destination', 
 
   assert.deepEqual(result, { posted: 1, failed: 0 });
   assert.equal(sent.length, 1);
-  assert.match(JSON.stringify(sent[0]), /GV GR is now live on Twitch!/);
+  assert.match(JSON.stringify(sent[0]), /GV GR is now live on Twitch/);
   assert.equal(sent[0].flags, require('discord.js').MessageFlags.IsComponentsV2);
   assert.match(JSON.stringify(sent[0]), /1280x720\.jpg/);
   assert.equal(history.content_id, 'stream-social');
@@ -419,7 +454,7 @@ test('Twitch polling posts a live event to the configured Discord destination', 
   const newArchiveResult = await processSocialUpdates(client, db);
   assert.deepEqual(newArchiveResult, { posted: 1, failed: 0 });
   assert.equal(sent.length, 2);
-  assert.match(JSON.stringify(sent[1]), /posted a new video on Twitch!/);
+  assert.match(JSON.stringify(sent[1]), /GV GR New Video · GV GR/);
 });
 
 test('Twitch polling establishes an old archive baseline without announcing it', async (t) => {
@@ -595,6 +630,8 @@ test('YouTube channel polling detects a latest upload and posts it once', async 
 
 test('YouTube latest parser accepts a channel feed and oEmbed metadata', async (t) => {
   const originalFetch = global.fetch;
+  const originalApiKey = process.env.YOUTUBE_API_KEY;
+  delete process.env.YOUTUBE_API_KEY;
   global.fetch = async (url) => {
     if (String(url).includes('/feeds/videos.xml')) {
       return {
@@ -607,7 +644,11 @@ test('YouTube latest parser accepts a channel feed and oEmbed metadata', async (
       json: async () => ({ title: 'Title', author_name: 'Author', thumbnail_url: 'https://example.com/thumb.png' }),
     };
   };
-  t.after(() => { global.fetch = originalFetch; });
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.YOUTUBE_API_KEY;
+    else process.env.YOUTUBE_API_KEY = originalApiKey;
+  });
   const update = await fetchYouTubeLatest('https://www.youtube.com/channel/UC123456789012345678901');
   assert.equal(update.contentId, 'abc123');
   assert.equal(update.authorName, 'Author');
@@ -652,6 +693,8 @@ test('YouTube mobile channel links resolve handles and detect Shorts uploads', a
 
 test('YouTube live status falls back to the public watch page', async (t) => {
   const originalFetch = global.fetch;
+  const originalApiKey = process.env.YOUTUBE_API_KEY;
+  delete process.env.YOUTUBE_API_KEY;
   global.fetch = async (url) => {
     if (String(url).includes('/feeds/videos.xml')) {
       return {
@@ -673,12 +716,16 @@ test('YouTube live status falls back to the public watch page', async (t) => {
     }
     throw new Error(`Unexpected URL ${url}`);
   };
-  t.after(() => { global.fetch = originalFetch; });
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.YOUTUBE_API_KEY;
+    else process.env.YOUTUBE_API_KEY = originalApiKey;
+  });
   const update = await fetchYouTubeLatest('https://www.youtube.com/channel/UC123456789012345678901');
   assert.equal(update.contentType, 'live');
 });
 
-test('YouTube LIVE is checked before video metadata and API lookups', async (t) => {
+test('YouTube uploads playlist discovers new videos and LIVE is checked before statistics lookups', async (t) => {
   const originalFetch = global.fetch;
   const originalApiKey = process.env.YOUTUBE_API_KEY;
   process.env.YOUTUBE_API_KEY = 'test-key';
@@ -686,10 +733,27 @@ test('YouTube LIVE is checked before video metadata and API lookups', async (t) 
   global.fetch = async (url) => {
     const requestUrl = String(url);
     requests.push(requestUrl);
-    if (requestUrl.includes('/feeds/videos.xml')) {
+    if (requestUrl.includes('/youtube/v3/channels')) {
       return {
         ok: true,
-        text: async () => '<feed><entry><yt:videoId>priority-live</yt:videoId><title>Live Now</title><author><name>Creator</name></author><published>2026-12-20T23:00:00Z</published></entry></feed>',
+        json: async () => ({ items: [{
+          snippet: { title: 'Creator', thumbnails: { high: { url: 'https://example.com/avatar.png' } } },
+          statistics: { subscriberCount: '100' },
+          contentDetails: { relatedPlaylists: { uploads: 'uploads-playlist' } },
+        }] }),
+      };
+    }
+    if (requestUrl.includes('/youtube/v3/playlistItems')) {
+      return {
+        ok: true,
+        json: async () => ({ items: [{
+          snippet: {
+            resourceId: { videoId: 'priority-live' },
+            title: 'Live Now',
+            publishedAt: '2026-12-20T23:00:00Z',
+            thumbnails: { high: { url: 'https://example.com/live.png' } },
+          },
+        }] }),
       };
     }
     if (requestUrl.includes('watch?v=priority-live')) {
@@ -708,9 +772,46 @@ test('YouTube LIVE is checked before video metadata and API lookups', async (t) 
   );
 
   assert.equal(update.contentType, 'live');
+  assert.equal(update.contentId, 'priority-live');
   assert.deepEqual(requests.map((url) => (
-    url.includes('/feeds/videos.xml') ? 'feed' : 'live-status'
-  )), ['feed', 'live-status']);
+    url.includes('/youtube/v3/channels') ? 'channel-metadata'
+      : url.includes('/youtube/v3/playlistItems') ? 'uploads-playlist'
+        : url.includes('watch?v=priority-live') ? 'live-status'
+          : 'unexpected'
+  )), ['channel-metadata', 'uploads-playlist', 'live-status']);
+  assert.ok(!requests.some((url) => url.includes('/youtube/v3/videos')));
+});
+
+test('YouTube falls back to the public feed when upload API discovery fails', async (t) => {
+  const originalFetch = global.fetch;
+  const originalApiKey = process.env.YOUTUBE_API_KEY;
+  process.env.YOUTUBE_API_KEY = 'fallback-test-key';
+  const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678902';
+  global.fetch = async (url) => {
+    const requestUrl = String(url);
+    if (requestUrl.includes('/youtube/v3/channels')) {
+      return { ok: false, status: 403 };
+    }
+    if (requestUrl.includes('/feeds/videos.xml')) {
+      return {
+        ok: true,
+        text: async () => '<feed><entry><yt:videoId>rss-fallback</yt:videoId><title>Fallback</title><author><name>Creator</name></author><published>2026-12-20T23:00:00Z</published></entry></feed>',
+      };
+    }
+    if (requestUrl.includes('watch?v=rss-fallback')) {
+      return { ok: true, text: async () => '{"isLiveContent":true}' };
+    }
+    throw new Error(`Unexpected request: ${requestUrl}`);
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.YOUTUBE_API_KEY;
+    else process.env.YOUTUBE_API_KEY = originalApiKey;
+  });
+
+  const update = await fetchYouTubeLatest(channelUrl);
+  assert.equal(update.contentId, 'rss-fallback');
+  assert.equal(update.contentType, 'live');
 });
 
 test('YouTube livestream transition posts one LIVE panel for the existing video', async (t) => {
@@ -747,11 +848,11 @@ test('YouTube livestream transition posts one LIVE panel for the existing video'
   };
 
   await processSocialUpdates(client, db);
-  assert.match(JSON.stringify(sent[0]), /NEW VIDEO/);
+  assert.match(JSON.stringify(sent[0]), /GV GR New Video/);
   live = true;
   await processSocialUpdates(client, db);
   assert.equal(sent.length, 2);
-  assert.match(JSON.stringify(sent[1]), /LIVE/);
+  assert.match(JSON.stringify(sent[1]), /GV GR is now live on YouTube/);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM social_update_history').get().count, 2);
 
   await processSocialUpdates(client, db);
@@ -760,7 +861,7 @@ test('YouTube livestream transition posts one LIVE panel for the existing video'
 
 test('YouTube counters refresh once exactly one hour after posting', async (t) => {
   const db = createStore(t);
-  const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
+  const channelUrl = 'https://www.youtube.com/channel/UC987654321098765432109';
   addSocialChannel(db, guildId, 'youtube', channelUrl, 'GV GR Creator', destinationChannelId);
   const contentId = 'refresh-video';
   const contentKey = socialUpdateContentKey(contentId);
@@ -833,7 +934,7 @@ test('YouTube counters refresh once exactly one hour after posting', async (t) =
 
 test('YouTube refreshes due older panels even after a newer upload is posted', async (t) => {
   const db = createStore(t);
-  const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
+  const channelUrl = 'https://www.youtube.com/channel/UC987654321098765432109';
   addSocialChannel(db, guildId, 'youtube', channelUrl, 'GV GR Creator', destinationChannelId);
   const channel = db.prepare('SELECT * FROM social_channels WHERE guild_id = ?').get(guildId);
   const now = new Date();
@@ -884,6 +985,23 @@ test('YouTube refreshes due older panels even after a newer upload is posted', a
           items: [{
             snippet: { thumbnails: { high: { url: 'https://cdn.example.com/avatar.png' } } },
             statistics: { subscriberCount: '900' },
+            contentDetails: { relatedPlaylists: { uploads: 'uploads-playlist' } },
+          }],
+        }),
+      };
+    }
+    if (requestUrl.includes('/youtube/v3/playlistItems?')) {
+      return {
+        ok: true,
+        json: async () => ({
+          items: [{
+            snippet: {
+              resourceId: { videoId: 'newer-video' },
+              title: 'New Upload',
+              publishedAt: '2026-12-20T19:00:00Z',
+              videoOwnerChannelTitle: 'Creator',
+              thumbnails: { high: { url: 'https://cdn.example.com/newer.png' } },
+            },
           }],
         }),
       };

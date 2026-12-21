@@ -84,13 +84,13 @@ const panelDefinitions = {
   testing_fail_result: { label: 'Testing Fail Result', title: '📝 {{test_name}} • NOT PASSED', description: '{{player}}, you did not pass this attempt.\n\n**Your score:** {{score}}/{{total}} ({{score_percent}}%)\n**Passing score:** {{passing_score}}/{{total}} ({{passing_percent}}%)\n\nReview the material and try again when you are ready.', color: '#E04B4B', buttonPosition: 'inside', buttonDividerEnabled: true },
   reaction_gate_denied: { label: 'Reaction Gate Not Reacted', title: '🔒 Reaction Required', description: '{{member}}, please react with {{required_reaction}} to [the required message]({{reaction_message_url}}) before viewing **{{destination_panel}}**. After reacting, press the panel button again.', color: '#E6B83F', buttonPosition: 'inside', buttonDividerEnabled: true },
   role_gate_denied: { label: 'Role Gate Denied', title: '🔒 Role Required', description: '{{member}}, you need the **{{required_role}}** role to use this action.', color: '#E04B4B', buttonPosition: 'inside' },
-  social_update: { label: 'Social Update', title: '{{content_title}}', description: '{{author_name}} • {{content_type}}', color: '#4388D1', buttonPosition: 'inside', buttonDividerEnabled: true },
-  social_update_tiktok: { label: 'TikTok Social Update', title: '{{content_title}}', description: '{{author_name}} • {{content_type}}', color: '#FE2C55', buttonPosition: 'inside', buttonDividerEnabled: true },
+  social_update: { label: 'Social Update', title: '{{content_title}}', description: '{{social_status}} · {{channel_name}}', color: '#FF0000', buttonPosition: 'inside', buttonDividerEnabled: true },
+  social_update_tiktok: { label: 'TikTok Social Update', title: '{{content_title}}', description: '{{social_status}} · {{channel_name}}', color: '#FF0000', buttonPosition: 'inside', buttonDividerEnabled: true },
   social_update_twitch: {
     label: 'Twitch Social Update',
-    title: '{{author_name}} {{twitch_status}}',
-    description: '{{content_title}}',
-    color: '#9146FF',
+    title: '{{content_title}}',
+    description: '{{social_status}} · {{channel_name}}',
+    color: '#FF0000',
     buttonPosition: 'inside',
     buttonDividerEnabled: true,
   },
@@ -112,6 +112,25 @@ const reactionGatePanelKeys = new Set([
   'forms',
 ]);
 const reviewablePanelKeys = new Set([...reactionGatePanelKeys, 'session_quick_start']);
+const socialTemplateVariables = [
+  '{{social_status}} — platform announcement heading, including the channel name separately',
+  '{{channel_name}} — creator/channel display name (same as {{author_name}})',
+  '{{author_name}} — creator/account name',
+  '{{author_avatar}} — creator profile picture URL',
+  '{{content_title}} — video, post, or live-stream title',
+  '{{thumbnail_url}} — video/post/live thumbnail URL',
+  '{{viewer_count}} — current viewers or video views when available',
+  '{{like_count}} — platform likes when available',
+  '{{follower_count}} — followers/subscribers when available',
+  '{{game_name}} — stream category/game when available',
+  '{{twitch_status}} — live or new-video announcement text',
+  '{{social_like_progress}} — platform-styled GV GR like-support meter',
+  '{{social_like_count}} — unique in-bot likes',
+  '{{platform}} — YouTube, TikTok, or Twitch',
+  '{{content_url}} — link to the post/video/live stream',
+  '{{content_type}} — LIVE or NEW VIDEO',
+  '{{published_at}} — publication or stream start time',
+];
 const panelTemplateVariableGuide = {
   economy: ['{{currency}} — economy currency name'],
   economy_daily: ['{{currency}} — economy currency name'],
@@ -140,9 +159,9 @@ const panelTemplateVariableGuide = {
   testing_fail_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — failed'],
   reaction_gate_denied: ['{{member}} — member mention', '{{required_reaction}} — exact required reaction', '{{reaction_message_url}} — clickable link to the required message', '{{destination_panel}} — destination custom panel name'],
   role_gate_denied: ['{{required_role}} — required role name', '{{required_role_id}} — required role ID', '{{action_name}} — protected action'],
-  social_update: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{viewer_count}} — viewer/play count', '{{like_count}} — YouTube like count', '{{follower_count}} — follower/subscriber count', '{{social_like_progress}} — ten-step GV GR like-support meter', '{{social_like_count}} — unique in-bot likes', '{{platform}} — YouTube or TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
-  social_update_tiktok: ['{{author_name}} — creator/account name', '{{author_avatar}} — creator profile picture URL', '{{content_title}} — video/live title', '{{thumbnail_url}} — video/live thumbnail URL', '{{social_like_progress}} — ten-step GV GR like-support meter', '{{social_like_count}} — unique in-bot likes', '{{platform}} — TikTok', '{{content_url}} — link to the video/live stream', '{{content_type}} — NEW VIDEO or LIVE', '{{published_at}} — publication time'],
-  social_update_twitch: ['{{author_name}} — Twitch channel display name', '{{author_avatar}} — Twitch profile picture URL', '{{content_title}} — stream or video title', '{{thumbnail_url}} — stream/video thumbnail URL', '{{viewer_count}} — current viewers or video views', '{{game_name}} — live category/game', '{{twitch_status}} — live or new-video announcement text', '{{social_like_progress}} — decorative Twitch-heart support counter', '{{social_like_count}} — unique in-bot likes', '{{content_url}} — Twitch channel or video link', '{{content_type}} — LIVE or NEW VIDEO', '{{published_at}} — stream start or video publish time'],
+  social_update: socialTemplateVariables,
+  social_update_tiktok: socialTemplateVariables,
+  social_update_twitch: socialTemplateVariables,
 };
 const commonPanelVariables = [
   '{{member}} — member mention',
@@ -250,13 +269,41 @@ function getPanelEditorConfig(db, panelKey) {
   const defaults = panelDefinitions[panelKey];
   if (!defaults) throw new Error('Unknown panel type.');
   const row = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
+  const legacySocialDefaults = {
+    social_update: {
+      title: ['{{content_title}}'],
+      description: ['{{author_name}} • {{content_type}}'],
+      color: '#4388D1',
+    },
+    social_update_tiktok: {
+      title: ['{{content_title}}'],
+      description: ['{{author_name}} • {{content_type}}'],
+      color: '#FE2C55',
+    },
+    social_update_twitch: {
+      title: ['{{author_name}} {{twitch_status}}'],
+      description: [
+        '{{content_title}}',
+        '**{{content_title}}**\n{{game_name}}\n{{viewer_count}} watching\n{{social_like_progress}}',
+      ],
+      color: '#9146FF',
+    },
+  }[panelKey];
+  const useDefault = (field, value) => legacySocialDefaults?.[field]?.includes(value);
+  const legacySocialDefaultsMatch = legacySocialDefaults
+    && legacySocialDefaults.title.includes(row?.title)
+    && legacySocialDefaults.description.includes(row?.description);
   return {
     panelKey,
-    title: row?.title ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_TITLE') : null) ?? defaults.title,
-    description: row?.description ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_DESCRIPTION') : null) ?? defaults.description,
+    title: useDefault('title', row?.title) ? defaults.title
+      : row?.title ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_TITLE') : null) ?? defaults.title,
+    description: useDefault('description', row?.description) ? defaults.description
+      : row?.description ?? (panelKey === 'townjobs' ? getConfigValue(db, 'TOWN_JOBS_PANEL_DESCRIPTION') : null) ?? defaults.description,
     footerText: row?.footer_text ?? '',
     authorText: row?.author_text ?? '',
-    colorHex: row?.color_hex ?? defaults.color,
+    colorHex: legacySocialDefaultsMatch && row?.color_hex === legacySocialDefaults.color
+      ? defaults.color
+      : row?.color_hex ?? defaults.color,
     headerImageUrl: row?.header_image_url ?? defaults.headerImageUrl ?? '',
     headerImageAltText: row?.header_image_alt_text ?? '',
     headerImagePosition: row?.header_image_position === 'bottom' ? 'bottom' : 'top',
@@ -800,6 +847,11 @@ function editorPreview(draft) {
     };
   }
   const color = parseHex(data.colorHex);
+  const isSocialPanel = ['social_update', 'social_update_tiktok', 'social_update_twitch']
+    .includes(data.panelKey);
+  const socialPlatform = data.panelKey === 'social_update_twitch' ? 'Twitch'
+    : data.panelKey === 'social_update_tiktok' ? 'TikTok' : 'YouTube';
+  const liveSocialPreview = data.panelKey === 'social_update_twitch';
   const previewVariables = {
     ticket_id: '1234',
     status: 'OPEN',
@@ -809,18 +861,22 @@ function editorPreview(draft) {
     required_role: 'Required Role',
     required_role_id: '123456789012345678',
     action_name: 'link:https://example.com',
-    content_title: 'Example livestream',
+    content_title: isSocialPanel && !liveSocialPreview ? 'Example new video' : 'Example livestream',
+    channel_name: 'GV GR Creator',
     author_name: 'GV GR Creator',
     author_avatar: 'https://cdn.discordapp.com/embed/avatars/0.png',
     thumbnail_url: 'https://placehold.co/1200x675/1F1F1F/FFFFFF.png?text=Stream+Preview',
     viewer_count: '1,234',
     like_count: '456',
     follower_count: '7,890',
-    platform: 'YouTube',
+    platform: isSocialPanel ? socialPlatform : 'YouTube',
     content_url: 'https://www.youtube.com/watch?v=preview',
-    content_type: 'LIVE',
+    content_type: isSocialPanel && !liveSocialPreview ? 'NEW VIDEO' : 'LIVE',
     game_name: 'Greenville',
-    twitch_status: 'is now live on Twitch!',
+    social_status: liveSocialPreview ? `GV GR is now live on ${socialPlatform}` : 'GV GR New Video',
+    twitch_status: liveSocialPreview
+      ? `is now live on ${socialPlatform}!`
+      : `posted a new video on ${socialPlatform}!`,
     published_at: 'Just now',
     social_like_count: '12',
     social_like_progress: '▰▰▰▰▰▰▰▰▰▰ 12 likes',

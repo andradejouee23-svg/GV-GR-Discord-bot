@@ -1713,10 +1713,13 @@ test('Panel Editor channel selection acknowledges before authorization and updat
         reply: async (payload) => { opened = payload; return payload; },
       }, { db: env.db }, 'social_update');
       assert.ok(opened);
-      assert.match(JSON.stringify(opened), /Example livestream/);
+      assert.match(JSON.stringify(opened), /Example new video/);
       const payload = await renderPanelPayload(env.db, 'social_update', env.client);
       assert.match(JSON.stringify(payload), /GV GR Creator/);
-      assert.match(JSON.stringify(payload), /Example livestream/);
+      assert.match(JSON.stringify(payload), /Example new video/);
+      assert.match(JSON.stringify(payload), /## Example new video/);
+      assert.match(JSON.stringify(payload), /GV GR New Video · GV GR Creator/);
+      assert.equal(payload.components[0].toJSON().accent_color, 0xFF0000);
       const likeButton = payload.components[0].components
         .flatMap((component) => component.components ?? [])
         .find((button) => button.data.custom_id?.startsWith('gv:social:like:'));
@@ -1724,6 +1727,35 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       assert.equal(likeButton.data.emoji.name, '❤️');
       assert.match(JSON.stringify(payload), /"style":5/);
       assert.doesNotMatch(JSON.stringify(payload), /gv:social:open:youtube:/);
+    });
+
+    test('social Panel Editors share variable support and migrate old defaults without overwriting custom settings', (t) => {
+      const env = setup(t);
+      const panelKeys = ['social_update', 'social_update_tiktok', 'social_update_twitch'];
+      for (const panelKey of panelKeys) {
+        const defaults = getPanelEditorConfig(env.db, panelKey);
+        assert.equal(defaults.title, '{{content_title}}');
+        assert.equal(defaults.description, '{{social_status}} · {{channel_name}}');
+        assert.equal(defaults.colorHex, '#FF0000');
+      }
+
+      env.db.prepare(`
+        INSERT INTO panel_editor_configs
+          (panel_key, title, description, color_hex, updated_by, updated_at)
+        VALUES ('social_update', '{{content_title}}',
+          '{{author_name}} • {{content_type}}', '#4388D1', ?, ?)
+      `).run(managerId, new Date().toISOString());
+      assert.equal(getPanelEditorConfig(env.db, 'social_update').title, '{{content_title}}');
+      assert.equal(getPanelEditorConfig(env.db, 'social_update').description,
+        '{{social_status}} · {{channel_name}}');
+      assert.equal(getPanelEditorConfig(env.db, 'social_update').colorHex, '#FF0000');
+
+      env.db.prepare(`
+        UPDATE panel_editor_configs SET title = ?, color_hex = ?
+        WHERE panel_key = 'social_update'
+      `).run('Custom {{content_title}}', '#00FF00');
+      assert.equal(getPanelEditorConfig(env.db, 'social_update').title, 'Custom {{content_title}}');
+      assert.equal(getPanelEditorConfig(env.db, 'social_update').colorHex, '#00FF00');
     });
 
     test('YouTube and TikTok editors configure the shared like reward and separate replies', async (t) => {
