@@ -26,7 +26,8 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
-const { fetchGuildMember, getConfigValue, hasRoleGroup, makeEmbed } = require('../utils/discord');
+const { hasActiveInsurance } = require('./insurance');
+const { fetchGuildMember, getConfigValue, getRoleIds, hasRoleGroup, makeEmbed } = require('../utils/discord');
 
 const draftLifetimeMs = 30 * 60_000;
 const questionsPerPage = 5;
@@ -598,6 +599,7 @@ function knownFormButtonOptions(db, guildId) {
     ['gv:police:tickets', 'Police: Open Tickets'],
     ['gv:police:vehicle', 'Police: Vehicle Lookup'],
     ['gv:police:license', 'Police: Verify Driver Certification'],
+    ['gv:application:driver_license', 'Applications: Driver License Verification'],
     ['gv:center:checkin', 'Staff Center: Check In'],
     ['gv:center:checkout', 'Staff Center: Check Out'],
     ['gv:center:stats', 'Staff Center: My Stats'],
@@ -633,7 +635,7 @@ function knownFormButtonOptions(db, guildId) {
     ORDER BY created_at DESC LIMIT 25
   `).all(guildId);
   for (const link of existingLinks) {
-    if (['gv:application:atsv', 'gv:application:driver_license'].includes(link.component_id)) continue;
+    if (link.component_id === 'gv:application:atsv') continue;
     if (!options.has(link.component_id)) options.set(link.component_id, link.component_id);
   }
   return [...options].slice(0, 25).map(([value, label]) => ({ value, label }));
@@ -946,12 +948,18 @@ function answerFields(answers) {
 
 function reviewPayload(db, submissionId, status) {
   const submission = db.prepare(`
-    SELECT s.*, f.name AS form_name, f.workflow_type,
+    SELECT s.*, f.name AS form_name, f.workflow_type, f.grant_certification_type,
       (SELECT COUNT(*) FROM universal_form_questions q WHERE q.form_id = f.form_id) AS question_count
     FROM universal_form_submissions s
     JOIN universal_forms f ON f.form_id = s.form_id WHERE s.submission_id = ?
   `).get(submissionId);
   if (!submission) return null;
+  const driverLicenseLinked = submission.workflow_type === 'driver_license'
+    || submission.grant_certification_type === 'driver_license'
+    || Boolean(db.prepare(`
+      SELECT 1 FROM universal_form_button_links
+      WHERE guild_id = ? AND form_id = ? AND component_id = 'gv:application:driver_license'
+    `).get(submission.guild_id, submission.form_id));
   const answers = JSON.parse(submission.answers_json);
   const fields = answerFields(answers);
   const embed = makeEmbed(
@@ -961,6 +969,12 @@ function reviewPayload(db, submissionId, status) {
       ? ''
       : `\n**Assessment score:** ${submission.result_score}/${submission.workflow_type === 'testing' ? submission.question_count : 10} (${submission.result_status ?? 'pending'})`}\n**Submitted:** <t:${Math.floor(new Date(submission.created_at).getTime() / 1000)}:F>`,
   );
+  if (driverLicenseLinked) {
+    embed.addFields({
+      name: 'Driver License approval check',
+      value: 'Before accepting, verify the member has a valid driver license privately and confirm active vehicle insurance. Approval grants the configured Driver License role.',
+    });
+  }
   if (submission.review_notes) embed.addFields({ name: 'Staff follow-up', value: submission.review_notes.slice(0, 1024) });
   const embeds = [embed];
   let current = embed;
@@ -1715,6 +1729,13 @@ async function handleFormReviewButton(interaction, ctx) {
   if (['accepted', 'declined'].includes(submission.status)) {
     return interaction.reply({ content: `This submission has already been ${submission.status}.`, ephemeral: true });
   }
+  const driverLicenseLinked = Boolean(ctx.db.prepare(`
+    SELECT 1 FROM universal_form_button_links
+    WHERE guild_id = ? AND form_id = ? AND component_id = 'gv:application:driver_license'
+  `).get(interaction.guildId, submission.form_id));
+  const isDriverLicenseVerification = driverLicenseLinked
+    || submission.workflow_type === 'driver_license'
+    || submission.grant_certification_type === 'driver_license';
   if (status === 'request_info') {
     return interaction.showModal(new ModalBuilder().setCustomId(`gv:formreview:note:${submissionId}`).setTitle('Request More Information')
       .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('note')
@@ -1722,10 +1743,19 @@ async function handleFormReviewButton(interaction, ctx) {
         .setMaxLength(1000).setRequired(true))));
   }
   let grantedRole = null;
-  if (status === 'accepted' && submission.workflow_type === 'role_grant') {
-    const result = await grantApprovedFormRole(interaction, submission);
+  let grantedRoleIds = [];
+  if (status === 'accepted' && isDriverLicenseVerification
+    && !hasActiveInsurance(ctx.db, interaction.guildId, submission.user_id)) {
+    return interaction.reply({
+      content: 'This driver-license form cannot be approved until the member has active vehicle insurance.',
+      ephemeral: true,
+    });
+  }
+  if (status === 'accepted' && (submission.workflow_type === 'role_grant' || isDriverLicenseVerification)) {
+    const result = await grantApprovedFormRole(interaction, submission, ctx.db, isDriverLicenseVerification);
     if (result.error) return interaction.reply({ content: result.error, ephemeral: true });
     grantedRole = result.role;
+    grantedRoleIds = result.roleIds;
   }
   const now = new Date().toISOString();
   const saveReview = ctx.db.transaction(() => {
@@ -1738,8 +1768,16 @@ async function handleFormReviewButton(interaction, ctx) {
       INSERT INTO universal_form_submission_history (submission_id, actor_id, action, details_json, created_at)
       VALUES (?, ?, ?, ?, ?)
     `).run(submissionId, interaction.user.id, status,
-      JSON.stringify(grantedRole ? { roleId: submission.grant_role_id } : {}), now);
-    if (status === 'accepted' && submission.workflow_type === 'role_grant' && submission.grant_certification_type) {
+      JSON.stringify(grantedRole ? {
+        roleId: submission.grant_role_id ?? grantedRole.id,
+        ...(grantedRoleIds.length > 1
+          ? { additionalRoleIds: grantedRoleIds.filter((roleId) => roleId !== grantedRole.id) }
+          : {}),
+      } : {}), now);
+    const certificationType = submission.grant_certification_type
+      || (['atsv', 'driver_license'].includes(submission.workflow_type) ? submission.workflow_type : null)
+      || (driverLicenseLinked ? 'driver_license' : null);
+    if (status === 'accepted' && certificationType) {
       ctx.db.prepare(`
         INSERT INTO driver_certifications
           (guild_id, user_id, certification_type, submission_id, issued_by, issued_at, status)
@@ -1747,17 +1785,7 @@ async function handleFormReviewButton(interaction, ctx) {
         ON CONFLICT(guild_id, user_id, certification_type) DO UPDATE SET
           submission_id = excluded.submission_id, issued_by = excluded.issued_by,
           issued_at = excluded.issued_at, status = 'active', revoked_by = NULL, revoked_at = NULL
-      `).run(submission.guild_id, submission.user_id, submission.grant_certification_type, submissionId, interaction.user.id, now);
-    }
-    if (status === 'accepted' && ['atsv', 'driver_license'].includes(submission.workflow_type)) {
-      ctx.db.prepare(`
-        INSERT INTO driver_certifications
-          (guild_id, user_id, certification_type, submission_id, issued_by, issued_at, status)
-        VALUES (?, ?, ?, ?, ?, ?, 'active')
-        ON CONFLICT(guild_id, user_id, certification_type) DO UPDATE SET
-          submission_id = excluded.submission_id, issued_by = excluded.issued_by,
-          issued_at = excluded.issued_at, status = 'active', revoked_by = NULL, revoked_at = NULL
-      `).run(submission.guild_id, submission.user_id, submission.workflow_type, submissionId, interaction.user.id, now);
+      `).run(submission.guild_id, submission.user_id, certificationType, submissionId, interaction.user.id, now);
     }
     return true;
   });
@@ -1767,8 +1795,11 @@ async function handleFormReviewButton(interaction, ctx) {
   if (status === 'accepted' || status === 'declined') {
     try {
       const user = await interaction.client.users.fetch(submission.user_id);
+      const certificationType = submission.grant_certification_type
+        || (['atsv', 'driver_license'].includes(submission.workflow_type) ? submission.workflow_type : null)
+        || (driverLicenseLinked ? 'driver_license' : null);
       const defaultMessage = status === 'accepted' && grantedRole
-        ? `Your **${submission.form_name}** form submission was accepted. You were granted the **${grantedRole.name}** role.${submission.grant_certification_type ? ` Your ${submission.grant_certification_type === 'atsv' ? 'ATSV' : 'Driver'} certification is now verified.` : ''}`
+        ? `Your **${submission.form_name}** form submission was accepted. You were granted the **${grantedRole.name}** role.${certificationType ? ` Your ${certificationType === 'atsv' ? 'ATSV' : 'Driver'} certification is now verified.` : ''}`
         : `Your **${submission.form_name}** form submission was ${status}.`;
       const message = status === 'accepted' && submission.acceptance_message
         ? submission.acceptance_message
@@ -1784,29 +1815,53 @@ async function handleFormReviewButton(interaction, ctx) {
   return response;
 }
 
-async function grantApprovedFormRole(interaction, submission) {
-  if (!submission.grant_role_id) return { error: 'This form has no approval role configured. Update its settings before accepting submissions.' };
+async function grantApprovedFormRole(interaction, submission, db, isDriverLicenseVerification = false) {
+  const configuredRoleIds = isDriverLicenseVerification ? getRoleIds(db, 'driver_license') : [];
+  const roleIds = [...new Set([submission.grant_role_id, ...configuredRoleIds].filter(Boolean))];
+  if (!roleIds.length) {
+    return {
+      error: isDriverLicenseVerification
+        ? 'The Driver License role is not configured. Set it in Staff Config before approving this form.'
+        : 'This form has no approval role configured. Update its settings before accepting submissions.',
+    };
+  }
   const guild = interaction.guild;
-  let role;
+  const roles = [];
   let applicant;
   try {
-    role = await guild?.roles?.fetch(submission.grant_role_id);
-    applicant = await guild?.members?.fetch(submission.user_id);
-  } catch {}
-  const botMember = guild?.members?.me;
-  if (!role || role.managed || role.permissions?.has(PermissionFlagsBits.Administrator)
-    || !botMember?.permissions?.has(PermissionFlagsBits.ManageRoles)
-    || !botMember.roles?.highest || botMember.roles.highest.comparePositionTo(role) <= 0) {
-    return { error: 'The configured approval role cannot be granted. Check the role, bot Manage Roles permission, and role hierarchy.' };
-  }
-  if (!applicant?.roles?.add) return { error: 'The applicant is no longer a member of this server, so the role was not granted.' };
-  try {
-    if (!applicant.roles.cache?.has(submission.grant_role_id)) {
-      await applicant.roles.add(role, `Approved ${submission.form_name} submission ${submission.submission_id}`);
+    for (const roleId of roleIds) {
+      const role = await guild?.roles?.fetch(roleId);
+      if (!role) {
+        return { error: `Role ${roleId} could not be found in this server. Check Staff Config and the form's grant role.` };
+      }
+      roles.push(role);
     }
-    return { role };
+    applicant = await fetchGuildMember(guild, submission.user_id);
   } catch (error) {
-    console.error(`Could not grant approval role for form submission ${submission.submission_id}:`, error.message);
+    console.error(`Could not load roles for form submission ${submission.submission_id}:`, error.message);
+    return { error: 'The applicant or configured role could not be loaded. Check Staff Config, the form role, and bot permissions.' };
+  }
+  const botMember = guild?.members?.me;
+  if (!applicant?.roles?.add) return { error: 'The applicant is no longer a member of this server, so the role was not granted.' };
+  if (!botMember?.permissions?.has?.(PermissionFlagsBits.ManageRoles)) {
+    return { error: 'The bot needs the Manage Roles permission to grant form roles.' };
+  }
+  const ungrantableRole = roles.find((role) => role.managed
+    || role.permissions?.has(PermissionFlagsBits.Administrator)
+    || !botMember.roles?.highest
+    || botMember.roles.highest.comparePositionTo(role) <= 0);
+  if (ungrantableRole) {
+    return { error: `The configured role ${ungrantableRole.name || ungrantableRole.id} cannot be granted. Check that it is not managed or Administrator and is below the bot's highest role.` };
+  }
+  const rolesToAdd = roles.filter((role) => !applicant.roles.cache?.has(role.id));
+  try {
+    if (rolesToAdd.length) {
+      await applicant.roles.add(rolesToAdd, `Approved ${submission.form_name} submission ${submission.submission_id}`);
+    }
+    const primaryRole = roles.find((role) => role.id === submission.grant_role_id) || roles[0];
+    return { role: primaryRole, roleIds: roles.map((role) => role.id) };
+  } catch (error) {
+    console.error(`Could not grant approval roles for form submission ${submission.submission_id}:`, error.message);
     return { error: 'The approval role could not be granted. The submission was left awaiting review; check bot permissions and try again.' };
   }
 }

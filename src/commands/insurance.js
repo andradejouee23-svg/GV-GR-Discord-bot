@@ -541,9 +541,6 @@ async function handleInsuranceCommand(interaction, ctx) {
 }
 
 async function handleInsuranceButton(interaction, ctx) {
-  if (interaction.customId === 'gv:application:driver_license') {
-    return interaction.showModal(driverLicenseModal());
-  }
   if (interaction.customId === 'gv:insurance:cancel') {
     const membership = getMembership(ctx.db, interaction.guildId, interaction.user.id);
     const nowIso = new Date().toISOString();

@@ -1774,6 +1774,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       options_json = ?, correct_option = ?
     WHERE question_id = ? AND form_id = ?
   `);
+  const driverApplicationDescription = 'Provide your Roblox and Discord usernames and complete the driving knowledge questions. Management must privately verify a valid real-life driver license and active vehicle insurance before approval. An 8/10 score is the target; passing alone does not grant Driver Certification.';
   db.transaction(() => {
     const now = new Date().toISOString();
     const assessments = [
@@ -1789,7 +1790,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       {
         formId: '00000000000040008000000000000002',
         name: 'GV GR Driver Application',
-        description: 'Provide your Roblox and Discord usernames and complete the driving knowledge questions. A real-life driver license is not required. An 8/10 score is the target; management reviews every application.',
+        description: driverApplicationDescription,
         workflow: 'driver_license',
         passingScore: 8,
         buttonId: 'gv:application:driver_license',
@@ -1830,6 +1831,15 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       });
       insertAssessmentLink.run(config.SERVER_ID, assessment.buttonId, assessment.formId, now);
     }
+    db.prepare(`
+      UPDATE universal_forms SET description = ?, updated_at = ?
+      WHERE form_id = ? AND description = ?
+    `).run(
+      driverApplicationDescription,
+      now,
+      '00000000000040008000000000000002',
+      'Provide your Roblox and Discord usernames and complete the driving knowledge questions. A real-life driver license is not required. An 8/10 score is the target; management reviews every application.',
+    );
     db.prepare(`
       INSERT INTO settings (key, value) VALUES ('assessment_content_version', '2')
       ON CONFLICT(key) DO UPDATE SET value = excluded.value

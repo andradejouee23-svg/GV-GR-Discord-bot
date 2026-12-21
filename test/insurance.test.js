@@ -194,38 +194,18 @@ test('insufficient renewal funds create one public due notice and the pay button
   assert.doesNotMatch(JSON.stringify(edited[0]), /gv:insurance:pay|gv:insurance:extension/);
 });
 
-test('driver-license request requires insurance and records only expiration/status', async (t) => {
+test('driver-license panel button is left to its linked Universal Form', async (t) => {
   const db = createStore(t);
   const userId = 'license-applicant';
   purchaseMembership(db, userId);
   setConfigValue(db, 'role_driver_license', ['driver-role-id']);
-  setConfigValue(db, 'VEHICLE_REVIEW_CHANNEL_ID', reviewChannelId);
-  const { client, sent } = fakeClient();
   let modal;
-  await handleInsuranceButton({
+  const result = await handleInsuranceButton({
     customId: 'gv:application:driver_license',
     showModal: async (payload) => { modal = payload; return payload; },
   }, { db });
-  assert.equal(modal.data.custom_id, 'gv:insurance:driver_license:submit');
-
-  let response;
-  await handleInsuranceModal({
-    customId: 'gv:insurance:driver_license:submit',
-    guildId,
-    user: { id: userId },
-    client,
-    fields: { getTextInputValue: () => '2028-12-31' },
-    editReply: async (payload) => { response = payload; return payload; },
-  }, { db });
-
-  assert.match(response.content, /show your valid license to staff privately/i);
-  assert.match(JSON.stringify(sent[0]), /do not upload or enter license numbers or images/i);
-  assert.equal(db.prepare(`
-    SELECT status FROM driver_license_requests WHERE guild_id = ? AND user_id = ?
-  `).get(guildId, userId).status, 'pending');
-  const columns = db.pragma('table_info(driver_license_requests)').map((column) => column.name);
-  assert.equal(columns.includes('license_number'), false);
-  assert.equal(columns.includes('license_image'), false);
+  assert.equal(result, null);
+  assert.equal(modal, undefined);
 });
 
 test('one 48-hour extension per overdue billing cycle requires a private staff decision', async (t) => {

@@ -33,7 +33,7 @@ const panelSettings = {
     title: '🪪 GV GR • DRIVER LICENSE & INSURANCE',
     buttonId: 'gv:application:driver_license',
     buttonLabel: 'Request Driver Certification',
-    description: 'Driver certification requires a valid driver license and active GV GR vehicle insurance membership. Submit your license expiration date, then show your license privately to staff for verification. The bot stores no license number or image.',
+    description: 'Driver certification requires a valid driver license and active GV GR vehicle insurance membership. Complete the linked verification form and show your license privately to staff. The bot stores no license number or image.',
   },
 };
 
@@ -44,7 +44,7 @@ function applicationPanelPayload(kind) {
     .addFields(
       { name: kind === 'atsv' ? '📝 Application' : '🪪 Driver License', value: kind === 'atsv'
         ? 'Your answers are private and are sent to the configured GV GR review channel when review is required.'
-        : 'No license number or image is submitted to the bot. Staff verify the document privately; the system stores only its expiration date and review status.' },
+        : 'Complete the linked verification form. No license number or image is submitted to the bot. Staff verify the document privately, and the system records the review status.' },
       { name: kind === 'atsv' ? '✅ Results' : '🚘 Vehicle Insurance', value: kind === 'atsv'
         ? 'Assessment outcomes and certification decisions are recorded in the GV GR system.'
         : 'An active, paid 48-hour vehicle insurance membership is required. Approval checks that coverage is still active.' },
@@ -82,14 +82,14 @@ function applicationPanelPayload(kind) {
 
 function certificationEmbed(db, guildId, userId, title = 'Driver Certification Status') {
   const certifications = db.prepare(`
-    SELECT certification_type, issued_by, issued_at
+    SELECT certification_type, issued_by, issued_at, submission_id
     FROM driver_certifications
     WHERE guild_id = ? AND user_id = ? AND status = 'active'
     ORDER BY certification_type
   `).all(guildId, userId);
   const now = Date.now();
   const license = db.prepare(`
-    SELECT status, license_expires_at, reviewed_by
+    SELECT status, license_expires_at, reviewed_by, submitted_at, reviewed_at
     FROM driver_license_requests
     WHERE guild_id = ? AND user_id = ?
     ORDER BY request_id DESC LIMIT 1
@@ -103,20 +103,26 @@ function certificationEmbed(db, guildId, userId, title = 'Driver Certification S
   const licenseExpiration = license?.license_expires_at
     ? Math.floor(Date.parse(license.license_expires_at) / 1000)
     : null;
+  const licenseRequestUpdatedAt = Date.parse(license?.reviewed_at || license?.submitted_at || '');
+  const formCertificationIsNewest = Boolean(legacyDriverCertification?.submission_id
+    && (!license || !Number.isFinite(licenseRequestUpdatedAt)
+      || Date.parse(legacyDriverCertification.issued_at) >= licenseRequestUpdatedAt));
   let licenseStatus = legacyDriverCertification
-    ? '⚠️ Legacy certification recorded; current license validity is not verified'
+    ? legacyDriverCertification.submission_id
+      ? `✅ Staff-approved form • <t:${Math.floor(Date.parse(legacyDriverCertification.issued_at) / 1000)}:D> • <@${legacyDriverCertification.issued_by}> • Expiration not recorded`
+      : '⚠️ Legacy certification recorded; expiration is not recorded'
     : '❌ Not verified';
-  if (license?.status === 'pending') {
+  if (!formCertificationIsNewest && license?.status === 'pending') {
     licenseStatus = '⏳ Pending private staff verification';
-  } else if (license?.status === 'active') {
+  } else if (!formCertificationIsNewest && license?.status === 'active') {
     licenseStatus = Date.parse(license.license_expires_at) > now
       ? `✅ Valid through <t:${licenseExpiration}:D> • Verified by <@${license.reviewed_by}>`
       : `❌ Expired${licenseExpiration ? ` <t:${licenseExpiration}:D>` : ''}`;
-  } else if (license?.status === 'expired') {
+  } else if (!formCertificationIsNewest && license?.status === 'expired') {
     licenseStatus = `❌ Expired${licenseExpiration ? ` <t:${licenseExpiration}:D>` : ''}`;
-  } else if (license?.status === 'revoked') {
+  } else if (!formCertificationIsNewest && license?.status === 'revoked') {
     licenseStatus = '❌ Revoked';
-  } else if (license?.status === 'declined') {
+  } else if (!formCertificationIsNewest && license?.status === 'declined') {
     licenseStatus = '❌ Verification declined';
   }
   const insuranceExpiration = membership?.paid_until

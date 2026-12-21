@@ -86,9 +86,24 @@ async function submitAllAnswers(db, form, userId, client, options = {}) {
 function reviewGuild() {
   return {
     members: {
+      me: {
+        permissions: { has: () => true },
+        roles: { highest: { comparePositionTo: () => 1 } },
+      },
       fetch: async (userId) => ({
         id: userId,
-        roles: { cache: new Map(userId === managerId ? [[managerId, {}]] : []) },
+        roles: {
+          cache: new Map(userId === managerId ? [[managerId, {}]] : []),
+          add: async () => {},
+        },
+      }),
+    },
+    roles: {
+      fetch: async (id) => ({
+        id,
+        name: 'Driver License',
+        managed: false,
+        permissions: { has: () => false },
       }),
     },
   };
@@ -168,6 +183,16 @@ test('driver application requires staff approval before certification and police
   assert.equal(submission.result_score, 10);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM driver_certifications WHERE user_id = ?').get(memberId).count, 0);
   assert.equal(sent.length, 1);
+  assert.match(sent[0].embeds[0].data.fields.find((field) => field.name === 'Driver License approval check').value,
+    /valid driver license privately and confirm active vehicle insurance/);
+  setConfigValue(db, 'role_driver_license', ['driver-license-role-id']);
+  const now = new Date().toISOString();
+  const paidUntil = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+  db.prepare(`
+    INSERT INTO vehicle_insurance_memberships
+      (guild_id, user_id, status, fee, paid_until, next_charge_at, created_at, updated_at)
+    VALUES (?, ?, 'active', 250, ?, ?, ?, ?)
+  `).run(guildId, memberId, paidUntil, paidUntil, now, now);
 
   const accepted = await handleFormReviewButton({
     customId: `gv:formreview:${submission.submission_id}:accepted`,
@@ -175,6 +200,7 @@ test('driver application requires staff approval before certification and police
     guild: reviewGuild(),
     user: { id: managerId },
     client,
+    reply: async (payload) => { throw new Error(`Unexpected review reply: ${payload.content}`); },
     update: async (payload) => payload,
   }, { db });
   assert.match(accepted.embeds[0].data.description, /ACCEPTED/);

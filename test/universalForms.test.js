@@ -343,6 +343,8 @@ test('official driver knowledge test is an eight-question auto-graded test, sepa
     && question.image_section_enabled === 1
     && Boolean(question.image_section_text)));
   assert.equal(driverApplication.name, 'GV GR Driver Application');
+  assert.match(driverApplication.description, /verify a valid real-life driver license and active vehicle insurance/);
+  assert.doesNotMatch(driverApplication.description, /driver license is not required/i);
   assert.equal(questionRows(db, driverApplication.form_id).length, 12);
 });
 
@@ -1252,7 +1254,7 @@ test('universal forms paginate private answers, persist a single submission, and
   setConfigValue(db, 'role_management', [reviewerRoleId]);
   const knownOptions = new Set(knownFormButtonOptions(db, guildId).map((option) => option.value));
   assert.ok(knownOptions.has('gv:vehicle:register'));
-  assert.equal(knownOptions.has('gv:application:driver_license'), false);
+  assert.equal(knownOptions.has('gv:application:driver_license'), true);
   assert.equal(knownOptions.has('gv:application:atsv'), false);
   const dashboard = formDashboardPayload(db, guildId);
   assert.equal(dashboard.components[0].components.some((button) => button.data.custom_id === 'mgmt:uf:official:driver_license'), false);
@@ -1296,7 +1298,8 @@ test('universal forms paginate private answers, persist a single submission, and
   assert.match(linkFormToButton(db, guildId, 'gv:vehicle:register', formId, managerId).error, /Enable this form/);
   assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
   assert.equal(linkFormToButton(db, guildId, 'gv:vehicle:register', formId, managerId).componentId, 'gv:vehicle:register');
-  assert.doesNotMatch(formLinkPickerPayload(db, guildId, formId).embeds[0].data.description, /gv:application:(?:driver_license|atsv)/);
+  assert.match(formLinkPickerPayload(db, guildId, formId).embeds[0].data.description, /gv:application:driver_license/);
+  assert.doesNotMatch(formLinkPickerPayload(db, guildId, formId).embeds[0].data.description, /gv:application:atsv/);
   assert.match(linkFormToButton(db, guildId, 'mgmt:owner', formId, managerId).error, /Internal management/);
   assert.match(linkFormToButton(db, guildId, 'gv:custom_panel:edit:1234', formId, managerId).error, /Internal management/);
   const customButtonId = `gv:custom_panel:button:${'a'.repeat(32)}`;
@@ -1487,9 +1490,11 @@ test('universal form questions support select types, safe reorder, and duplicati
   assert.equal(db.prepare('SELECT enabled FROM universal_forms WHERE form_id = ?').get(duplicateId).enabled, 0);
 });
 
-test('Review & Grant Role forms require settings and grant the role on approval', async (t) => {
+test('Driver License linked forms require insurance and grant the configured role on approval', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [reviewerRoleId]);
+  const driverLicenseRoleId = 'driver-license-role-id';
+  setConfigValue(db, 'role_driver_license', [driverLicenseRoleId]);
   const formId = createUniversalForm(db, guildId, managerId, {
     name: 'Driver Verification',
     destinationChannelId: channelId,
@@ -1512,14 +1517,32 @@ test('Review & Grant Role forms require settings and grant the role on approval'
     guildId,
     guild: managerGuild(),
     user: { id: managerId },
-    fields: { getTextInputValue: (key) => ({ role: reviewerRoleId, 'certification-type': 'driver_license' })[key] },
+    fields: { getTextInputValue: (key) => ({ role: reviewerRoleId, 'certification-type': '' })[key] },
     reply: async (payload) => payload,
   }, { db });
-  assert.match(formDetailsPayload(db, formId).embeds[0].data.description, /also verifies Driver Certification/);
+  assert.doesNotMatch(formDetailsPayload(db, formId).embeds[0].data.description, /also verifies Driver Certification/);
   assert.deepEqual(setFormEnabled(db, formId, true), { enabled: true });
+  assert.deepEqual(linkFormToButton(db, guildId, 'gv:application:driver_license', formId, managerId), {
+    componentId: 'gv:application:driver_license',
+  });
+  let openedForm;
+  await handleLinkedFormButton({
+    inGuild: () => true,
+    customId: 'gv:application:driver_license',
+    guildId,
+    user: { id: memberId },
+    showModal: async (payload) => { openedForm = payload; return payload; },
+  }, { db });
+  assert.match(openedForm.data.custom_id, /^gv:form:/);
 
   const submissionId = 'a'.repeat(32);
   const now = new Date().toISOString();
+  const previousRequestAt = new Date(Date.now() - 60_000).toISOString();
+  db.prepare(`
+    INSERT INTO driver_license_requests
+      (guild_id, user_id, license_expires_at, status, submitted_at)
+    VALUES (?, ?, ?, 'pending', ?)
+  `).run(guildId, memberId, '2028-12-31T23:59:59.999Z', previousRequestAt);
   db.prepare(`
     INSERT INTO universal_form_submissions
       (submission_id, draft_id, form_id, guild_id, user_id, answers_json, destination_channel_id, created_at, updated_at)
@@ -1527,34 +1550,64 @@ test('Review & Grant Role forms require settings and grant the role on approval'
   `).run(submissionId, 'b'.repeat(32), formId, guildId, memberId, channelId, now, now);
 
   const grantedRoles = [];
-  const applicant = { id: memberId, roles: { cache: new Map(), add: async (role) => grantedRoles.push(role.id) } };
+  const applicant = {
+    id: memberId,
+    roles: {
+      cache: new Map(),
+      add: async (roles) => grantedRoles.push(...roles.map((role) => role.id)),
+    },
+  };
   const reviewer = { id: managerId, roles: { cache: new Map([[reviewerRoleId, {}]]) } };
   const guild = {
     members: {
       me: { permissions: { has: () => true }, roles: { highest: { comparePositionTo: () => 1 } } },
       fetch: async (id) => id === managerId ? reviewer : applicant,
     },
-    roles: { fetch: async (id) => ({ id, name: 'Driver', managed: false, permissions: { has: () => false } }) },
+    roles: { fetch: async (id) => ({
+      id,
+      name: id === driverLicenseRoleId ? 'Driver License' : 'Driver',
+      managed: false,
+      permissions: { has: () => false },
+    }) },
   };
   let notification;
   const client = { users: { fetch: async () => ({ send: async (message) => { notification = message.content; } }) } };
-  const accepted = await handleFormReviewButton({
+  const review = {
     customId: `gv:formreview:${submissionId}:accepted`,
     guildId,
     guild,
     user: { id: managerId },
     client,
+    reply: async (payload) => payload,
     update: async (payload) => payload,
+  };
+  let insuranceError;
+  await handleFormReviewButton({
+    ...review,
+    reply: async (payload) => { insuranceError = payload; return payload; },
   }, { db });
+  assert.match(insuranceError.content, /active vehicle insurance/);
+  assert.equal(db.prepare('SELECT status FROM universal_form_submissions WHERE submission_id = ?')
+    .get(submissionId).status, 'pending');
+  const paidUntil = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+  db.prepare(`
+    INSERT INTO vehicle_insurance_memberships
+      (guild_id, user_id, status, fee, paid_until, next_charge_at, created_at, updated_at)
+    VALUES (?, ?, 'active', 250, ?, ?, ?, ?)
+  `).run(guildId, memberId, paidUntil, paidUntil, now, now);
+  const accepted = await handleFormReviewButton(review, { db });
   assert.equal(accepted.embeds[0].data.description.includes('ACCEPTED'), true);
-  assert.deepEqual(grantedRoles, [reviewerRoleId]);
+  assert.deepEqual(grantedRoles, [reviewerRoleId, driverLicenseRoleId]);
   assert.match(notification, /granted the \*\*Driver\*\* role/);
   assert.match(notification, /Driver certification is now verified/);
   const certification = require('../src/commands/applications').certificationEmbed(db, guildId, memberId);
-  assert.match(certification.data.description, /Driver License:\*\* ⚠️ Legacy certification recorded; current license validity is not verified/);
+  assert.match(certification.data.description, /Driver License:\*\* ✅ Staff-approved form/);
   assert.deepEqual(JSON.parse(db.prepare(`
     SELECT details_json FROM universal_form_submission_history WHERE submission_id = ? AND action = 'accepted'
-  `).get(submissionId).details_json), { roleId: reviewerRoleId });
+  `).get(submissionId).details_json), {
+    roleId: reviewerRoleId,
+    additionalRoleIds: [driverLicenseRoleId],
+  });
 });
 
 test('forms can configure a custom acceptance DM with submission placeholders', async (t) => {

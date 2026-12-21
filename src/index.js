@@ -302,8 +302,7 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
-        if (interaction.customId.startsWith('gv:insurance:')
-          || interaction.customId === 'gv:application:driver_license') {
+        if (interaction.customId.startsWith('gv:insurance:')) {
           return handleInsuranceButton(interaction, context);
         }
         if (interaction.customId.startsWith('mgmt:social:')) {
