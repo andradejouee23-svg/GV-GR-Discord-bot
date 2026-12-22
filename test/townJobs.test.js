@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { ChannelType } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
@@ -211,6 +212,45 @@ test('Town Jobs panel payload keeps image, text, divider and role actions inside
   assert.equal(payload.flags, 32768);
   assert.deepEqual(payload.embeds, []);
   assert.deepEqual(panel.components.map((component) => component.type), [12, 10, 14, 1]);
+});
+
+test('Town Jobs publishes to a forum and refreshes the same permanent forum post', async (t) => {
+  const env = createEnvironment(t);
+  const forumId = '1666064708795306162';
+  const threadId = '1666064708795306163';
+  let creates = 0;
+  let edits = 0;
+  const thread = {
+    id: threadId,
+    parentId: forumId,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    messages: { fetch: async () => starterMessage },
+  };
+  const starterMessage = {
+    id: '1776064708795306164',
+    author: { id: env.client.user.id },
+    edit: async () => { edits += 1; return starterMessage; },
+  };
+  const forum = {
+    id: forumId,
+    type: ChannelType.GuildForum,
+    guildId: env.guild.id,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    threads: { create: async () => { creates += 1; return { ...thread, fetchStarterMessage: async () => starterMessage }; } },
+  };
+  env.channels.set(forumId, forum);
+  env.channels.set(threadId, thread);
+
+  const publish = () => handleTownJobsManagementChannelSelect(managementInteraction(env, 'mgmt:townjobs:channel', {
+    values: [forumId],
+  }), { db: env.db });
+  await publish();
+  assert.equal(JSON.parse(env.db.prepare("SELECT value FROM settings WHERE key = 'TOWN_JOBS_PANEL_CHANNEL_ID'").get().value), threadId);
+  await publish();
+  assert.equal(creates, 1);
+  assert.equal(edits, 1);
 });
 
 test('Town Jobs panel renders the compact rating line and a configurable review button', (t) => {

@@ -1736,7 +1736,7 @@ async function handleCustomPanelButton(interaction, ctx) {
       content: 'Choose the text channel where the panel should be posted or updated.',
       components: [new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
         .setCustomId(`gv:custom_panel:channel:${panelId}`)
-        .setChannelTypes(ChannelType.GuildText)
+        .setChannelTypes(ChannelType.GuildText, ChannelType.GuildForum)
         .setMinValues(1)
         .setMaxValues(1))],
       ephemeral: true,
@@ -2018,8 +2018,9 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
     console.error(`Could not fetch custom panel destination ${channelId}:`, error.message);
     return null;
   });
-  if (!channel?.isTextBased() || !channel.send || channel.guildId !== interaction.guildId) {
-    return finish({ content: 'I could not access that text channel in this server.', embeds: [], components: [] });
+  const isForum = channel?.type === ChannelType.GuildForum;
+  if ((!channel?.isTextBased() && !isForum) || (!channel.send && !isForum) || channel.guildId !== interaction.guildId) {
+    return finish({ content: 'I could not access that text or forum channel in this server.', embeds: [], components: [] });
   }
   let oldMessage;
   let publicationNotice = '';
@@ -2052,9 +2053,21 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   }
   delete payload.allowedMentions;
   let published;
+  let publishedChannelId = channelId;
   try {
-    if (oldMessage?.author?.id === interaction.client.user?.id && panel.channel_id === channelId) {
+    const oldChannelMatchesForum = isForum && oldMessage && oldMessage.channel?.parentId === channelId;
+    if (oldMessage?.author?.id === interaction.client.user?.id
+      && (panel.channel_id === channelId || oldChannelMatchesForum)) {
       published = await oldMessage.edit(payload);
+      if (oldChannelMatchesForum) publishedChannelId = oldMessage.channel.id;
+    } else if (isForum) {
+      const thread = await channel.threads.create({
+        name: panel.name,
+        message: { ...payload, allowedMentions: { parse: [] } },
+        reason: `Publish custom panel ${panel.panel_id}`,
+      });
+      published = await thread.fetchStarterMessage();
+      publishedChannelId = thread.id;
     } else {
       published = await channel.send({ ...payload, allowedMentions: { parse: [] } });
       if (oldMessage?.author?.id === interaction.client.user?.id) {
@@ -2084,7 +2097,7 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
     });
   }
   ctx.db.prepare('UPDATE custom_panels SET channel_id = ?, message_id = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
-    .run(channelId, published.id, new Date().toISOString(), panel.panel_id, interaction.guildId);
+    .run(publishedChannelId, published.id, new Date().toISOString(), panel.panel_id, interaction.guildId);
   return finish({
     content: `Custom panel **${panel.name}** was ${panel.message_id && panel.channel_id === channelId ? 'updated' : 'published'} in <#${channelId}>.${publicationNotice}`,
     embeds: [],

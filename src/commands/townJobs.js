@@ -510,7 +510,7 @@ async function handleTownJobsManagementButton(interaction, ctx) {
       content: 'Choose the text channel for the Town Jobs panel.',
       components: [new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
         .setCustomId('mgmt:townjobs:channel')
-        .setChannelTypes(ChannelType.GuildText)
+        .setChannelTypes(ChannelType.GuildText, ChannelType.GuildForum)
         .setMinValues(1)
         .setMaxValues(1))],
       ephemeral: true,
@@ -585,8 +585,8 @@ async function handleTownJobsManagementChannelSelect(interaction, ctx) {
     console.error(`Could not fetch Town Jobs panel channel ${interaction.values[0]}:`, error.message);
     return null;
   });
-  if (!channel?.isTextBased() || channel.type !== ChannelType.GuildText) {
-    return interaction.reply({ content: 'I could not access that text channel.', ephemeral: true });
+  if (!channel?.isTextBased() && channel?.type !== ChannelType.GuildForum) {
+    return interaction.reply({ content: 'I could not access that text or forum channel.', ephemeral: true });
   }
   return publishTownJobsPanel(interaction, ctx, channel);
 }
@@ -660,8 +660,9 @@ async function publishTownJobsPanel(interaction, ctx, selectedChannel = null) {
   if (settingsError) return interaction.reply({ content: settingsError, ephemeral: true });
   const channel = selectedChannel ?? interaction.options.getChannel('channel')
     ?? (validId(settings.channelId) ? await interaction.client.channels.fetch(settings.channelId).catch(() => null) : null);
-  if (!channel?.isTextBased() || !channel.send) {
-    return interaction.reply({ content: 'Choose a text channel or configure one with `/townjobs configure channel:<channel>`.', ephemeral: true });
+  const isForum = channel?.type === ChannelType.GuildForum;
+  if ((!channel?.isTextBased() && !isForum) || (!channel.send && !isForum)) {
+    return interaction.reply({ content: 'Choose a text or forum channel, or configure one with `/townjobs configure channel:<channel>`.', ephemeral: true });
   }
   const permissions = channel.permissionsFor(interaction.guild.members.me);
   if (!permissions?.has(PermissionFlagsBits.ViewChannel)
@@ -677,12 +678,18 @@ async function publishTownJobsPanel(interaction, ctx, selectedChannel = null) {
   }
   const payload = townJobsPanelPayload(ctx.db);
   let message;
-  let savedMessageId = settings.messageId;
-  const refreshed = settings.channelId === channel.id && validId(savedMessageId);
+  let publishedChannelId = channel.id;
+  const configuredChannel = validId(settings.channelId)
+    ? await interaction.client.channels.fetch(settings.channelId).catch(() => null)
+    : null;
+  const priorForumPostMatches = isForum && configuredChannel?.parentId === channel.id;
+  const existingPanelChannel = priorForumPostMatches ? configuredChannel : channel;
+  const refreshed = (settings.channelId === channel.id || priorForumPostMatches) && validId(settings.messageId);
   if (refreshed) {
     try {
-      const previous = await channel.messages.fetch(savedMessageId);
+      const previous = await existingPanelChannel.messages.fetch(settings.messageId);
       message = await previous.edit(payload);
+      if (priorForumPostMatches) publishedChannelId = existingPanelChannel.id;
     } catch {
       message = null;
     }
@@ -690,14 +697,24 @@ async function publishTownJobsPanel(interaction, ctx, selectedChannel = null) {
   const didRefresh = Boolean(message);
   if (!message) {
     try {
-      message = await channel.send(payload);
+      if (isForum) {
+        const thread = await channel.threads.create({
+          name: 'Town Jobs',
+          message: payload,
+          reason: 'Publish the persistent Town Jobs panel',
+        });
+        message = await thread.fetchStarterMessage();
+        publishedChannelId = thread.id;
+      } else {
+        message = await channel.send(payload);
+      }
     } catch (error) {
       console.error('Could not publish the Town Jobs panel:', error.message);
       return interaction.reply({ content: 'I could not publish the Town Jobs panel. Check the channel permissions and try again.', ephemeral: true });
     }
   }
   let oldPanelRemoved = true;
-  if (!didRefresh && validId(settings.channelId) && settings.channelId !== channel.id && validId(settings.messageId)) {
+  if (!didRefresh && validId(settings.channelId) && settings.channelId !== publishedChannelId && validId(settings.messageId)) {
     oldPanelRemoved = false;
     try {
       const oldChannel = await interaction.client.channels.fetch(settings.channelId);
@@ -710,7 +727,7 @@ async function publishTownJobsPanel(interaction, ctx, selectedChannel = null) {
       console.error('Could not remove the previous Town Jobs panel:', error.message);
     }
   }
-  setConfigValue(ctx.db, 'TOWN_JOBS_PANEL_CHANNEL_ID', channel.id);
+  setConfigValue(ctx.db, 'TOWN_JOBS_PANEL_CHANNEL_ID', publishedChannelId);
   setConfigValue(ctx.db, 'TOWN_JOBS_PANEL_MESSAGE_ID', message.id);
   const headerRemoved = await removeStoredPanelHeader(interaction.client, ctx.db, 'townjobs');
   const movedWarning = !oldPanelRemoved ? ' The previous panel could not be retired automatically.' : '';

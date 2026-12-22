@@ -3,7 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { createDatabase } = require('../src/database');
 const {
   handleCustomPanelButton,
@@ -1352,6 +1352,53 @@ test('panel publishing reports Discord send failures instead of stopping silentl
   assert.match(reply.content, /Discord rejected the panel payload/);
   assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?')
     .get(panelId).channel_id, null);
+});
+
+test('custom panels publish to a forum and refresh the same permanent forum post', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'd'.repeat(32);
+  const forumId = '1666064708795306162';
+  const threadId = '1666064708795306163';
+  insertPanel(db, { panelId });
+  let creates = 0;
+  let edits = 0;
+  const thread = {
+    id: threadId,
+    parentId: forumId,
+    isTextBased: () => true,
+    messages: { fetch: async () => starterMessage },
+    fetchStarterMessage: async () => starterMessage,
+  };
+  const starterMessage = {
+    id: '1776064708795306164',
+    author: { id: 'bot-id' },
+    channel: thread,
+    edit: async () => { edits += 1; return starterMessage; },
+  };
+  const forum = {
+    id: forumId,
+    type: ChannelType.GuildForum,
+    guildId,
+    isTextBased: () => true,
+    threads: { create: async () => { creates += 1; return thread; } },
+  };
+  const client = {
+    user: { id: 'bot-id' },
+    channels: { fetch: async (id) => id === forumId ? forum : id === threadId ? thread : null },
+  };
+  const publish = () => ({
+    ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
+    values: [forumId],
+    deferUpdate: async () => {},
+    followUp: async (payload) => payload,
+  });
+
+  await handleCustomPanelChannelSelect(publish(), { db });
+  assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?').get(panelId).channel_id, threadId);
+  await handleCustomPanelChannelSelect(publish(), { db });
+  assert.equal(creates, 1);
+  assert.equal(edits, 1);
 });
 
 test('panel publishing rejects custom emoji unavailable to the bot', async (t) => {
