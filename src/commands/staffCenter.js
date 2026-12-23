@@ -68,6 +68,18 @@ async function replyEphemeral(interaction, payload, autoDeleteMs = 0) {
   return response;
 }
 
+async function refreshQuickStartPanelAfterShiftChange(interaction, db) {
+  try {
+    const result = await require('./panelEditor').refreshExistingPanel(
+      interaction.client, db, 'session_quick_start', {},
+    );
+    return result.failed === 0;
+  } catch (error) {
+    console.error('Staff shift was updated, but the Quick Start session panel could not refresh:', error);
+    return false;
+  }
+}
+
 function createReminderComponents(shift) {
   return [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`gv:shiftrem:${shift.id}:still`).setLabel('Still Working').setEmoji('🟢').setStyle(ButtonStyle.Success),
@@ -130,7 +142,13 @@ async function handleStaffCenterButton(interaction, ctx, routedCustomId = intera
     await logStaffAction(interaction.client, ctx.db, {
       embeds: [makeEmbed(config.EMBED_COLORS.active, '🟢 Staff Checked In', `<@${interaction.user.id}> • ${roleName}\nStarted: ${unixTime(result.shift.started_at)}`)],
     });
-    return replyEphemeral(interaction, { embeds: [makeEmbed(config.EMBED_COLORS.active, '🟢 Checked In', `Your GV GR shift started ${unixTime(result.shift.started_at)}.`)] }, 60000);
+    const panelRefreshed = await refreshQuickStartPanelAfterShiftChange(interaction, ctx.db);
+    return replyEphemeral(interaction, {
+      ...(!panelRefreshed
+        ? { content: 'Your check-in succeeded, but the active Quick Start session panel could not be refreshed.' }
+        : {}),
+      embeds: [makeEmbed(config.EMBED_COLORS.active, '🟢 Checked In', `Your GV GR shift started ${unixTime(result.shift.started_at)}.`)],
+    }, 60000);
   }
 
   if (id === 'gv:center:checkout') {
@@ -139,7 +157,13 @@ async function handleStaffCenterButton(interaction, ctx, routedCustomId = intera
     await logStaffAction(interaction.client, ctx.db, {
       embeds: [makeEmbed(config.EMBED_COLORS.error, '🔴 Staff Checked Out', `<@${interaction.user.id}> • ${shift.role_name}\nShift: **${formatDuration(shift.duration_seconds)}**\nHourly Points: **+${shift.hourly_points}**\nEnded: ${unixTime(shift.ended_at)}`)],
     });
-    return replyEphemeral(interaction, createCheckoutReply(ctx.db, shift), 60000);
+    const panelRefreshed = await refreshQuickStartPanelAfterShiftChange(interaction, ctx.db);
+    return replyEphemeral(interaction, {
+      ...createCheckoutReply(ctx.db, shift),
+      ...(!panelRefreshed
+        ? { content: 'Your check-out succeeded, but the active Quick Start session panel could not be refreshed.' }
+        : {}),
+    }, 60000);
   }
 
   if (id === 'gv:center:stats') {

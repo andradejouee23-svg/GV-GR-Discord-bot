@@ -496,8 +496,9 @@ function response(payload) {
 }
 
 async function replyOrUpdate(interaction, payload) {
+  if (interaction.deferred && typeof interaction.editReply === 'function') return interaction.editReply(payload);
+  if (interaction.replied && typeof interaction.followUp === 'function') return interaction.followUp(response(payload));
   if (typeof interaction.update === 'function' && interaction.message) return interaction.update(payload);
-  if (interaction.replied || interaction.deferred) return interaction.followUp(response(payload));
   return interaction.reply(response(payload));
 }
 
@@ -1157,6 +1158,12 @@ async function handleAnnouncementManagerInteraction(interaction, ctx) {
   if (interaction.customId.startsWith('gv:ann:private:')) return handlePrivateMessageButton(interaction, ctx);
   if (interaction.customId.startsWith('gv:ann:reward:')) return handleRewardButton(interaction, ctx);
   if (/^gv:ann:open(?::|$)/.test(interaction.customId)) return openAnnouncementManager(interaction, ctx);
+  if (/^gv:ann:(?:publish|confirm):/.test(interaction.customId)
+    && !interaction.deferred
+    && !interaction.replied
+    && typeof interaction.deferUpdate === 'function') {
+    await interaction.deferUpdate();
+  }
   const parts = interaction.customId.split(':');
   const draftId = parts[3];
   const draft = await requireDraft(interaction, ctx, draftId);

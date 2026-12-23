@@ -591,23 +591,21 @@ function testingResultPayload(
   if (passed && retakeCustomId) {
     resultButtons.push(new ButtonBuilder()
       .setCustomId(retakeCustomId)
-      .setLabel('Retake Test')
-      .setStyle(ButtonStyle.Secondary));
+      .setLabel('Take Test Again')
+      .setStyle(ButtonStyle.Primary));
     resultButtons.push(new ButtonBuilder()
       .setCustomId('gv:vehicle:mine')
       .setLabel('See Status')
       .setEmoji('🚘')
       .setStyle(ButtonStyle.Success));
   } else if (!passed && retakeCustomId) {
-    const retake = new ButtonBuilder()
+    resultButtons.push(new ButtonBuilder()
       .setCustomId(retakeCustomId)
-      .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')
-      .setStyle(ButtonStyle.Primary);
-    if (settings.buttonLabels[0]?.emoji) retake.setEmoji(settings.buttonLabels[0].emoji);
-    resultButtons.push(retake);
+      .setLabel('Take Test Again')
+      .setStyle(ButtonStyle.Primary));
   }
   if (resultButtons.length) {
-    if (settings.buttonDividerEnabled) {
+    if (settings.buttonDividerEnabled || retakeCustomId) {
       container.addSeparatorComponents(new SeparatorBuilder()
         .setDivider(true)
         .setSpacing(SeparatorSpacingSize.Small));
@@ -721,7 +719,9 @@ async function handleTestingResultPublishButton(interaction, ctx) {
       passed,
       score,
       total,
-      null,
+      submission.source_type === 'testing_panel'
+        ? `gv:testing_panel:retake:${submission.panel_id}`
+        : `gv:form:open:${submission.panel_id}`,
       null,
     );
     const message = await channel.send({ ...payload, allowedMentions: { parse: [] } });

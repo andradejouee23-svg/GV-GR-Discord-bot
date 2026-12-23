@@ -152,6 +152,8 @@ test('staff panel starts and ends a branded RP session announcement through butt
   assert.equal(sent.length, messageCountBeforeRepeat);
   assert.equal(edits.length, 1);
 
+  setConfigValue(db, 'SESSION_QUICK_START_DESCRIPTION',
+    'Admins on duty: {{active_staff_checkins}}\nHost: {{host}}');
   let quickReply;
   await handleButton({
     customId: 'gv:session_panel:quick-start',
@@ -167,10 +169,27 @@ test('staff panel starts and ends a branded RP session announcement through butt
   assert.equal(quickSession.channel_id, sessionChannelId);
   assert.ok(quickSession.message_id);
   const quickAnnouncement = sent.find((payload) => sessionPanelText(payload).includes('Greenville RP Session'));
-  assert.match(sessionPanelText(quickAnnouncement), /A new Greenville RP session is now live. Staff can check in using the button below./);
-  assert.doesNotMatch(sessionPanelText(quickAnnouncement), /Host|Started|Session\s+#/);
+  assert.match(sessionPanelText(quickAnnouncement), /Admins on duty: 0/);
+  assert.match(sessionPanelText(quickAnnouncement), new RegExp(`Host: <@${staffId}>`));
+  assert.doesNotMatch(sessionPanelText(quickAnnouncement), /Started|Session\s+#/);
   assert.ok(sessionButtons(quickAnnouncement).some((button) => button.custom_id === 'gv:session_checkin_reward:2'));
   assert.ok(!sessionButtons(quickAnnouncement).some((button) => button.custom_id === 'gv:session_join:2'));
+
+  const staffCenterInteraction = (customId) => ({
+    customId,
+    guildId: config.SERVER_ID,
+    user: { id: managerId, username: 'Manager' },
+    member: memberFor(managerId),
+    guild,
+    client,
+    deferReply: async () => {},
+    editReply: async (payload) => payload,
+    reply: async (payload) => payload,
+  });
+  await handleButton(staffCenterInteraction('gv:center:checkin'), { db, client });
+  assert.match(sessionPanelText(edits.at(-1)), /Admins on duty: 1/);
+  await handleButton(staffCenterInteraction('gv:center:checkout'), { db, client });
+  assert.match(sessionPanelText(edits.at(-1)), /Admins on duty: 0/);
 
   db.prepare(`
     INSERT INTO panel_review_settings (guild_id, panel_key, enabled, updated_by, updated_at)
@@ -206,7 +225,19 @@ test('staff panel starts and ends a branded RP session announcement through butt
   const refreshedText = sessionPayloadText(refreshedPanel);
   assert.match(refreshedText, /RP Session Ended/);
   assert.match(refreshedText, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.match(refreshedText, new RegExp(`Host:[^\\n]*<@${staffId}>`));
   assert.doesNotMatch(refreshedText, /SESSION LIVE/);
+  await handlePanelReviewButton({
+    customId: 'gv:panel_review:vote:session:2',
+    guildId: config.SERVER_ID,
+    user: { id: 'second-reviewer-id' },
+    message: reviewMessage,
+    deferReply: async () => {},
+    editReply: async (payload) => payload,
+  }, { db });
+  const secondRefreshedText = sessionPayloadText(refreshedPanel);
+  assert.match(secondRefreshedText, /Rating: ⭐⭐☆☆☆ \(2\/5\)/);
+  assert.match(secondRefreshedText, new RegExp(`Host:[^\\n]*<@${staffId}>`));
 });
 
 test('Quick Start keeps its link and combines a one-time reward with check-in', async (t) => {

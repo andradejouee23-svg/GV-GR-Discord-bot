@@ -139,7 +139,7 @@ async function refreshRatedPanel(interaction, ctx, targetType, targetId) {
   }
   if (targetType === 'session') {
     const session = ctx.db.prepare(`
-      SELECT id, name, channel_id, message_id, started_at, panel_config_json, status,
+      SELECT id, name, host_id, host_name, channel_id, message_id, started_at, panel_config_json, status,
         ended_at, duration_seconds, checkin_count, last_checkin_at
       FROM sessions WHERE id = ?
     `).get(Number(targetId));

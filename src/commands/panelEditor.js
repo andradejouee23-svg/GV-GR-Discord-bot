@@ -170,6 +170,14 @@ const panelTemplateVariableGuide = {
   connect_four_challenge: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention or Waiting', '{{entry_fee}} — entry cost', '{{prize_pool}} — current prize pool', '{{potential_prize_pool}} — potential prize pool', '{{turn_timer}} — configured timer', '{{current_turn}} — current player mention', '{{game_status}} — match status', '{{winner}} — winner mention or None', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
   connect_four_active: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention', '{{entry_fee}} — entry cost', '{{prize_pool}} — prize pool', '{{turn_timer}} — configured timer', '{{current_turn}} — current player mention', '{{game_status}} — Active', '{{winner}} — None while active', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
   connect_four_completed: ['{{game_name}} — game name', '{{host}} — host mention', '{{opponent}} — opponent mention', '{{winner}} — winner mention or Draw', '{{entry_fee}} — entry cost', '{{prize_pool}} — prize pool', '{{match_id}} — match identifier', '{{move_count}} — moves played'],
+  session_quick_start: [
+    '{{checkin_count}} — session participant check-ins',
+    '{{last_checkin}} — most recent participant check-in',
+    '{{sent_at}} — message publish time',
+    '{{host}} — session host mention',
+    '{{time_started}} — session start time',
+    '{{active_staff_checkins}} — staff currently checked into Staff Center (0 if none)',
+  ],
   ticket_citation: ['{{ticket_id}} — citation number', '{{member}} — driver mention', '{{officer}} — issuing officer mention', '{{fine}} — fine amount', '{{reason}} — citation reason', '{{deadline}} — payment deadline', '{{status}} — citation status'],
   testing_pass_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — passed'],
   testing_fail_result: ['{{test_name}} — name of the test', '{{player}} — test taker mention', '{{score}} — score earned', '{{total}} — total questions', '{{score_percent}} — score percentage', '{{passing_score}} — score needed to pass', '{{passing_percent}} — passing percentage', '{{result}} — failed'],
@@ -867,7 +875,7 @@ function editorPreview(draft) {
       },
       {
         name: 'Template variables',
-        value: 'Move these anywhere in title, description, or footer: {{checkin_count}}, {{last_checkin}}, {{sent_at}}, {{host}}, {{time_started}}. Variables placed outside the footer are removed from their default footer line.',
+        value: 'Move these anywhere in title, description, or footer: {{checkin_count}}, {{last_checkin}}, {{sent_at}}, {{host}}, {{time_started}}, {{active_staff_checkins}}. Active staff check-ins is the current number of staff checked into Staff Center (0 if none). Variables placed outside the footer are removed from their default footer line.',
       },
     );
     return {

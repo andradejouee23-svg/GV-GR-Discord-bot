@@ -709,7 +709,7 @@ test('Quick Start preview moves check-in variables with their text instead of re
   const updated = await handlePanelEditorModal(managerInteraction(env, {
     customId: modal.data.custom_id,
     fields: { getTextInputValue: (key) => ({
-      name: 'Community Session {{checkin_count}}',
+      name: 'Community Session {{checkin_count}} {{active_staff_checkins}}',
       description: 'Last check-in: {{last_checkin}}',
       image: '',
       color: '#112233',
@@ -718,10 +718,12 @@ test('Quick Start preview moves check-in variables with their text instead of re
     update: async (payload) => payload,
   }), { db: env.db });
 
-  assert.equal(updated.embeds[0].data.title, 'Preview • Community Session 12');
+  assert.equal(updated.embeds[0].data.title, 'Preview • Community Session 12 0');
   assert.match(updated.embeds[0].data.description, /Last check-in: [A-Z][a-z]{2} \d{1,2}, \d{4}/);
   assert.match(updated.embeds[0].data.footer.text, /^Published <t:\d+:f>$/);
   assert.doesNotMatch(updated.embeds[0].data.footer.text, /Check-ins:|Last check-in:/);
+  assert.match(updated.embeds[0].data.fields.find((field) => field.name === 'Template variables').value,
+    /active_staff_checkins/);
 });
 
 test('Quick Start Panel Editor clears its optional title when the title field is blank', async (t) => {

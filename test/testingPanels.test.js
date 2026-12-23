@@ -177,10 +177,15 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   assert.match(JSON.stringify(completedPanel), /Test Passed|PASSED/);
   assert.match(JSON.stringify(completedPanel), /Great job!/);
   assert.match(JSON.stringify(completedPanel), /Publish Your Results/);
-  assert.match(JSON.stringify(completedPanel), /Retake Test/);
+  assert.match(JSON.stringify(completedPanel), /Take Test Again/);
   assert.match(JSON.stringify(completedPanel), /See Status/);
   assert.ok(completedPanel.components.filter((component) => component.type === 14).length >= 1);
   assert.equal(completedPanel.components.at(-1).type, 1);
+  const privateRetake = completedPanel.components.at(-1).components
+    .find((component) => component.custom_id === `gv:testing_panel:retake:${panelId}`);
+  assert.equal(privateRetake.label, 'Take Test Again');
+  assert.equal(privateRetake.style, require('discord.js').ButtonStyle.Primary);
+  assert.equal(completedPanel.components.at(-2).type, 14);
   const publishCustomId = completedPanel.components.at(-1).components
     .find((component) => component.custom_id?.startsWith('gv:testing_result:publish:'))?.custom_id;
   assert.ok(publishCustomId);
@@ -224,12 +229,18 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   assert.equal(publicPosts[0].flags, MessageFlags.IsComponentsV2);
   assert.match(JSON.stringify(publicPosts[0]), /Updated Pass Panel/);
   assert.match(JSON.stringify(publicPosts[0]), /The new pass template is visible/);
+  const publicContainer = publicPosts[0].components[0].toJSON();
+  const publicRetake = publicContainer.components.at(-1).components
+    .find((component) => component.custom_id === `gv:testing_panel:retake:${panelId}`);
+  assert.equal(publicRetake.label, 'Take Test Again');
+  assert.equal(publicRetake.style, require('discord.js').ButtonStyle.Primary);
+  assert.equal(publicContainer.components.at(-2).type, 14);
   const duplicatePublish = await handleTestingResultPublishButton(publisher, { db });
   assert.match(duplicatePublish.content, /already published/);
   assert.equal(publicPosts.length, 1);
 
   const retake = await handleTestingPanelAnswer({
-    customId: `gv:testing_panel:retake:${panelId}`,
+    customId: publicRetake.custom_id,
     guildId,
     user: { id: memberId },
     reply: async (payload) => payload,
@@ -489,8 +500,46 @@ test('Testing Panel displays an editable failure result with a retry button', as
   assert.match(resultPanel, /Road Rules • NOT PASSED/);
   assert.match(resultPanel, /0\/1/);
   assert.match(resultPanel, /100%/);
-  assert.match(resultPanel, /Retake Test/);
+  assert.match(resultPanel, /Take Test Again/);
+  const failureContainer = completed.components[0].toJSON();
+  const failureRetake = failureContainer.components.at(-1).components
+    .find((component) => component.custom_id === `gv:testing_panel:retake:${panelId}`);
+  assert.equal(failureRetake.label, 'Take Test Again');
+  assert.equal(failureRetake.style, require('discord.js').ButtonStyle.Primary);
+  assert.equal(failureContainer.components.at(-2).type, 14);
   assert.equal(db.prepare('SELECT result_status FROM testing_panel_submissions WHERE panel_id = ?').get(panelId).result_status, 'failed');
+
+  setConfigValue(db, 'VEHICLE_MEDIA_CHANNEL_ID', channelId);
+  const publishedFailure = [];
+  const publishCustomId = failureContainer.components.at(-1).components
+    .find((component) => component.custom_id?.startsWith('gv:testing_result:publish:')).custom_id;
+  await handleTestingResultPublishButton({
+    customId: publishCustomId,
+    guildId,
+    guild: { members: { me: {} } },
+    user: { id: memberId },
+    client: { channels: { fetch: async (id) => ({
+      id,
+      guildId,
+      isTextBased: () => true,
+      permissionsFor: () => ({ has: () => true }),
+      send: async (payload) => { publishedFailure.push(payload); return { id: 'public-fail-result' }; },
+    }) } },
+    reply: async (payload) => payload,
+  }, { db });
+  const publicFailureContainer = publishedFailure[0].components[0].toJSON();
+  const publicFailureRetake = publicFailureContainer.components.at(-1).components
+    .find((component) => component.custom_id === `gv:testing_panel:retake:${panelId}`);
+  assert.equal(publicFailureRetake.label, 'Take Test Again');
+  assert.equal(publicFailureRetake.style, require('discord.js').ButtonStyle.Primary);
+  assert.equal(publicFailureContainer.components.at(-2).type, 14);
+  const retakenFailure = await handleTestingPanelAnswer({
+    customId: publicFailureRetake.custom_id,
+    guildId,
+    user: { id: memberId },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.match(JSON.stringify(retakenFailure), /What does this sign mean/);
 });
 
 test('Testing Panel enabled state survives database reopen', (t) => {

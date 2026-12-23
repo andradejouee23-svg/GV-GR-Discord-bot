@@ -174,7 +174,18 @@ function sessionQuickStartTitle(value) {
   return normalizeSessionQuickStartName(value);
 }
 
-function sessionVariableValues(checkinCount, lastCheckinAt, sentAt = null, hostId = null, startedAt = null) {
+function activeStaffCheckinCount(db) {
+  return db.prepare("SELECT COUNT(*) AS count FROM shifts WHERE status = 'active'").get().count;
+}
+
+function sessionVariableValues(
+  checkinCount,
+  lastCheckinAt,
+  sentAt = null,
+  hostId = null,
+  startedAt = null,
+  activeStaffCheckins = 0,
+) {
   const lastCheckin = lastCheckinAt
     ? new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/New_York',
@@ -196,23 +207,35 @@ function sessionVariableValues(checkinCount, lastCheckinAt, sentAt = null, hostI
     sent_at: sentTime,
     host: hostId ? `<@${hostId}>` : 'When started',
     time_started: startedTime,
+    active_staff_checkins: Number(activeStaffCheckins || 0).toLocaleString('en-US'),
   };
 }
 
 function renderSessionTemplate(template, variables) {
-  return String(template ?? '').replace(/\{\{\s*(checkin_count|last_checkin|sent_at|host|time_started)\s*\}\}/gi,
+  return String(template ?? '').replace(/\{\{\s*(checkin_count|last_checkin|sent_at|host|time_started|active_staff_checkins)\s*\}\}/gi,
     (_token, name) => variables[name.toLowerCase()]);
 }
 
 function sessionTemplateVariables(...templates) {
   const source = templates.join('\n');
-  return new Set([...source.matchAll(/\{\{\s*(checkin_count|last_checkin|sent_at|host|time_started)\s*\}\}/gi)]
+  return new Set([...source.matchAll(/\{\{\s*(checkin_count|last_checkin|sent_at|host|time_started|active_staff_checkins)\s*\}\}/gi)]
     .map((match) => match[1].toLowerCase()));
 }
 
-function sessionFooterText(baseFooter, checkinCount, lastCheckinAt, sentAt = null, placedVariables = new Set(), hostId = null, startedAt = null) {
+function sessionFooterText(
+  baseFooter,
+  checkinCount,
+  lastCheckinAt,
+  sentAt = null,
+  placedVariables = new Set(),
+  hostId = null,
+  startedAt = null,
+  activeStaffCheckins = 0,
+) {
   const base = String(baseFooter ?? '').split('\n\nCheck-ins:')[0].trim();
-  const variables = sessionVariableValues(checkinCount, lastCheckinAt, sentAt, hostId, startedAt);
+  const variables = sessionVariableValues(
+    checkinCount, lastCheckinAt, sentAt, hostId, startedAt, activeStaffCheckins,
+  );
   const footer = renderSessionTemplate(base, variables);
   const lines = [];
   if (!placedVariables.has('checkin_count')) lines.push(`Check-ins: ${variables.checkin_count}`);
@@ -388,8 +411,16 @@ function getSessionQuickStartDefaults(db) {
 
 function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, lastCheckinAt, sentAt) {
   const session = db.prepare('SELECT host_id, started_at FROM sessions WHERE id = ?').get(sessionId);
+  const activeStaffCheckins = activeStaffCheckinCount(db);
   const variables = {
-    ...sessionVariableValues(checkinCount, lastCheckinAt, sentAt, session?.host_id, session?.started_at ?? sentAt),
+    ...sessionVariableValues(
+      checkinCount,
+      lastCheckinAt,
+      sentAt,
+      session?.host_id,
+      session?.started_at ?? sentAt,
+      activeStaffCheckins,
+    ),
     ...require('./panelReviews').reviewTemplateVariables(
       db, config.SERVER_ID, 'session_quick_start', 'session', sessionId,
     ),
@@ -419,6 +450,7 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
     placedVariables,
     session?.host_id,
     session?.started_at ?? sentAt,
+    activeStaffCheckins,
   );
   const embed = (title
     ? makeEmbed(panelConfig.color, title, description || ' ')
@@ -448,8 +480,9 @@ function sessionEndedPayload(db, session, { buttonPosition } = {}) {
   const durationSeconds = Number.isSafeInteger(session.duration_seconds)
     ? session.duration_seconds
     : Math.max(0, Math.floor((Date.parse(endedAt) - new Date(session.started_at).getTime()) / 1000));
+  const host = session.host_id ? `<@${session.host_id}>` : session.host_name || 'Unknown host';
   const embed = makeEmbed(config.EMBED_COLORS.info, '🎙️ RP Session Ended',
-    `**SESSION CONCLUDED**\n\n🎙️ **${session.name}**\n👤 **Host:** <@${session.host_id}>\n🕒 **Started:** ${unixTime(session.started_at)}\n🏁 **Ended:** ${unixTime(endedAt)}\n⏱️ **Duration:** ${formatDuration(durationSeconds)}`)
+    `**SESSION CONCLUDED**\n\n🎙️ **${session.name}**\n👤 **Host:** ${host}\n🕒 **Started:** ${unixTime(session.started_at)}\n🏁 **Ended:** ${unixTime(endedAt)}\n⏱️ **Duration:** ${formatDuration(durationSeconds)}`)
     .setTimestamp(new Date(endedAt));
   const defaults = getSessionQuickStartDefaults(db);
   const panelReviews = require('./panelReviews');
@@ -593,7 +626,9 @@ async function submitSessionModal(interaction, ctx) {
 async function publishSessionAnnouncement(interaction, ctx, host, name, description, defaults = getSessionQuickStartDefaults(ctx.db), quickStart = false) {
   const now = new Date().toISOString();
   const title = sessionQuickStartTitle(name);
-  const variablesAtStart = sessionVariableValues(0, null, now);
+  const variablesAtStart = sessionVariableValues(
+    0, null, now, host.id, now, activeStaffCheckinCount(ctx.db),
+  );
   const sessionName = (quickStart ? renderSessionTemplate(title, variablesAtStart) : title) || 'Greenville RP Session';
   const rewardAmount = Number.isSafeInteger(defaults.rewardAmount)
     && defaults.rewardAmount > 0 && defaults.rewardAmount <= 1_000_000_000

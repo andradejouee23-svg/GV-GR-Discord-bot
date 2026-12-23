@@ -322,12 +322,19 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
   const interaction = (action, userId = managerId) => {
     let lastReply;
     let lastUpdate;
+    let deferred = false;
     return {
       ...openInteraction(guild, { id: userId, username: 'Manager' }),
       customId: `gv:ann:${action}:${draftId}`,
       client,
       message: {},
       isButton: () => true,
+      get deferred() { return deferred; },
+      deferUpdate: async () => { deferred = true; },
+      editReply: async (payload) => {
+        lastUpdate = payload;
+        return payload;
+      },
       update: async (payload) => {
         lastUpdate = payload;
         return payload;
@@ -350,17 +357,19 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
     && component.content.includes('Confirm publishing')));
   assert.ok(previewContainer.components.some((component) => component.type === 1
     && component.components.some((button) => button.label === 'Confirm Publish')));
+  assert.equal(previewInteraction.deferred, true);
   assert.equal(publishedMessages, 0);
 
   const deniedInteraction = interaction('confirm', 'unauthorized-user');
   await handleAnnouncementManagerInteraction(deniedInteraction, { db });
-  assert.match(deniedInteraction.lastReply.content, /management roles only/i);
+  assert.match(deniedInteraction.lastUpdate.content, /management roles only/i);
   assert.equal(publishedMessages, 0);
 
   const publishInteraction = interaction('confirm');
   const published = await handleAnnouncementManagerInteraction(publishInteraction, { db, client });
   assert.match(published.content, /Announcement published/);
   assert.equal(publishedMessages, 1);
+  assert.equal(publishInteraction.deferred, true);
   assert.equal(publishedPayload.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
   assert.equal(Object.hasOwn(publishedPayload, 'content'), false);
   assert.equal(publishedPayload.components[0].toJSON().type, 17);

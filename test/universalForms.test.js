@@ -187,7 +187,7 @@ test('Testing answer clicks advance and submit once', async (t) => {
   assert.match(resultPanel, /Staff were notified/);
   assert.match(resultPanel, /Publish Your Results/);
   assert.match(resultPanel, new RegExp(`gv:form:open:${formId}`));
-  assert.match(resultPanel, /Retake Test/);
+  assert.match(resultPanel, /Take Test Again/);
   assert.match(resultPanel, /See Status/);
   const publishCustomId = updated.components[0].toJSON().components
     .flatMap((component) => component.components ?? [])
