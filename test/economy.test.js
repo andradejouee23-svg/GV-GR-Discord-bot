@@ -30,6 +30,7 @@ const {
   handleEconomyCommand,
   handleEconomyManagementButton,
   handleEconomyManagementSelect,
+  handleEconomyUserSelect,
   handleEconomyModal,
   handleShopPurchaseRoleSelect,
   handleTransferUserSelect,
@@ -52,7 +53,7 @@ test('economy panel places all action buttons inside its Components V2 container
   const store = makeTempDatabase(t);
   const payload = economyPanelPayload(getEconomySettings(store.db), store.db);
   assert.equal(payload.flags, MessageFlags.IsComponentsV2);
-  assert.deepEqual(payload.embeds, []);
+  assert.equal('embeds' in payload, false);
   const children = payload.components[0].components;
   assert.ok(children.some((component) => component.data?.divider === true));
   const buttons = children.flatMap((component) => component.components ?? [])
@@ -93,7 +94,7 @@ test('shop browse and purchase confirmation keep their controls inside Component
     reply: async (payload) => { shop = payload; return payload; },
   }, { db: store.db });
   assert.equal(shop.flags, MessageFlags.IsComponentsV2);
-  assert.deepEqual(shop.embeds, []);
+  assert.equal('embeds' in shop, false);
   assert.ok(panelButtons(shop).some((button) => button.data.custom_id === `gv:economy:shop:buy:${itemId}`));
 
   let confirmation;
@@ -968,7 +969,7 @@ test('economy game slash commands and decision buttons connect to persistent gam
     assert.match(shared.content, /shared in <#.*>/);
     assert.equal(publicMessages.length, 1);
     assert.equal(publicMessages[0].flags, MessageFlags.IsComponentsV2);
-    assert.deepEqual(publicMessages[0].embeds, []);
+    assert.equal('embeds' in publicMessages[0], false);
     assert.deepEqual(publicMessages[0].allowedMentions, { parse: [] });
     const publicPanel = publicMessages[0].components[0].toJSON();
     assert.equal(publicPanel.type, 17);
@@ -1193,7 +1194,7 @@ test('management dashboard exposes economy controls and persists settings, adjus
     WHERE user_id = ?
   `).run(resetTarget.user_id);
   let resetPrompt;
-  await handleEconomyManagementSelect({
+  await handleEconomyUserSelect({
     customId: 'gv:economy:staff:reset-person-select',
     values: [resetTargetId],
     guild: env.guild,

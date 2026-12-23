@@ -1109,7 +1109,7 @@ function buttonChoicePagePayload(form, questions, draft, preferredQuestionId = n
       .setLabel(draft.page + pageSize < questions.length ? 'Continue' : 'Submit')
       .setStyle(ButtonStyle.Success),
   ));
-  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], ephemeral: true };
+  return { flags: MessageFlags.IsComponentsV2, components: [container], ephemeral: true };
 }
 
 function testingQuestionPanel(form, questions, draft) {
@@ -1186,7 +1186,7 @@ function testingQuestionPanel(form, questions, draft) {
   for (let offset = 0; offset < buttons.length; offset += 4) {
     container.addActionRowComponents(new ActionRowBuilder().addComponents(buttons.slice(offset, offset + 4)));
   }
-  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], ephemeral: true };
+  return { flags: MessageFlags.IsComponentsV2, components: [container], ephemeral: true };
 }
 
 async function openUniversalFormById(interaction, ctx, formId) {

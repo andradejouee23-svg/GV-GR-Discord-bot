@@ -132,9 +132,9 @@ function convertEmbedPayload(payload, position, data) {
   const next = {
     ...payloadWithoutContent,
     flags: (payload.flags ?? 0) | MessageFlags.IsComponentsV2,
-    embeds: [],
     components: position === 'inside' ? [container] : [container, ...rows, ...unsupported],
   };
+  delete next.embeds;
   if (next.components.length > 5) {
     throw new Error('This panel has too many controls to place outside its container. Remove some buttons or choose inside placement.');
   }
@@ -144,6 +144,10 @@ function convertEmbedPayload(payload, position, data) {
 function applyPanelButtonPosition(payload, position, data = {}) {
   if (!payload || !Array.isArray(payload.components)) return payload;
   const isV2 = Boolean(payload.flags & MessageFlags.IsComponentsV2);
+  if (isV2 && Object.hasOwn(payload, 'embeds')) {
+    payload = { ...payload };
+    delete payload.embeds;
+  }
   const needsV2 = !isV2 && (
     position === 'inside'
     || data.headerImageAltText

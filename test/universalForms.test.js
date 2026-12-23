@@ -76,7 +76,7 @@ test('A/B/C/D choices are placed inside their private Components V2 answer panel
     reply: async (value) => { payload = value; return value; },
   }, { db }, formId);
   assert.equal(payload.flags, MessageFlags.IsComponentsV2);
-  assert.deepEqual(payload.embeds, []);
+  assert.equal('embeds' in payload, false);
   const panel = payload.components[0].toJSON();
   assert.ok(panel.components.some((component) => component.type === 14));
   const answers = panel.components.flatMap((component) => component.components ?? [])

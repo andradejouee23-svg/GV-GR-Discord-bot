@@ -89,7 +89,7 @@ test('welcome panel preserves its avatar and staff settings control its buttons'
 
   assert.equal(sent.length, 1);
   assert.equal(customized.flags, MessageFlags.IsComponentsV2);
-  assert.deepEqual(customized.embeds, []);
+  assert.equal('embeds' in customized, false);
   assert.deepEqual(sent[0].allowedMentions, { users: [member.id] });
   const welcomePanel = sent[0].components[0].toJSON();
   assert.match(JSON.stringify(welcomePanel), new RegExp(avatarUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));

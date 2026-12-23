@@ -171,7 +171,7 @@ test('management configures roles and updates one persistent panel message', asy
   assert.equal(env.posts.length, 1);
   assert.equal(env.edits.length, 1);
   assert.equal(env.posts[0].flags, 32768);
-  assert.deepEqual(env.posts[0].embeds, []);
+  assert.equal('embeds' in env.posts[0], false);
   const panel = env.posts[0].components[0].toJSON();
   assert.equal(panel.type, 17);
   assert.equal(panel.components[0].type, 12);
@@ -210,7 +210,7 @@ test('Town Jobs panel payload keeps image, text, divider and role actions inside
   const payload = townJobsPanelPayload(env.db);
   const panel = payload.components[0].toJSON();
   assert.equal(payload.flags, 32768);
-  assert.deepEqual(payload.embeds, []);
+  assert.equal('embeds' in payload, false);
   assert.deepEqual(panel.components.map((component) => component.type), [12, 10, 14, 1]);
 });
 

@@ -192,7 +192,6 @@ function vehiclePanelPayload(db, variables = {}) {
   if (settings.headerImagePosition === 'bottom') addImage();
   return applyPanelButtonPosition({
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
   }, settings.buttonPosition, settings);

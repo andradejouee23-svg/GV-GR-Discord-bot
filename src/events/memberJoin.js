@@ -138,7 +138,6 @@ async function welcomeNewMember(member, db, client) {
   for (const row of customized.components) container.addActionRowComponents(row);
   return welcomeChannel.send({
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { users: [member.id] },
   });

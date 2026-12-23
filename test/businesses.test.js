@@ -21,14 +21,17 @@ const {
   purchaseBusinessItem,
   rateBusiness,
   releaseBusinessLock,
+  removeBusinessShopItem,
   saveBusinessCustomFields,
   setBusinessStatus,
+  updateBusinessShopItem,
   updateBusinessProfile,
 } = require('../src/services/businesses');
 const {
   businessPublicPayload,
   businessVariables,
   handleBusinessButton,
+  handleBusinessModal,
   handleBusinessSelect,
   hubPayload,
   publishBusinessPanel,
@@ -41,6 +44,31 @@ const ownerId = '123456789012345678';
 const workerId = '223456789012345678';
 const buyerId = '323456789012345678';
 const guildId = config.SERVER_ID;
+
+function serializedComponents(payload) {
+  return (payload.components ?? []).map((component) => component.toJSON?.() ?? component);
+}
+
+function nestedComponents(payload) {
+  const components = [];
+  const visit = (component) => {
+    components.push(component);
+    component.components?.forEach(visit);
+  };
+  serializedComponents(payload).forEach(visit);
+  return components;
+}
+
+function panelRows(payload) {
+  return nestedComponents(payload).filter((component) => component.type === 1);
+}
+
+function panelText(payload) {
+  return nestedComponents(payload)
+    .filter((component) => component.type === 10)
+    .map((component) => component.content)
+    .join('\n');
+}
 
 function createEnvironment(t) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-businesses-'));
@@ -103,6 +131,377 @@ test('business creation validates required HTTPS media and unique server names',
     guildId: `${guildId}-other`, ownerId, name: 'Greenville Market',
     bannerUrl: 'https://example.com/other.png', logoUrl: 'https://example.com/other-logo.png',
   }).ok, true);
+});
+
+test('business panel supports Contact Staff and routes it to support tickets', async (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const defaultActions = db.prepare(`
+    SELECT position, label, action_type FROM business_panel_actions
+    WHERE business_id = ? ORDER BY position
+  `).all(business.business_id);
+  assert.deepEqual(defaultActions.map(({ label, action_type }) => [label, action_type]), [
+    ['Apply for a Job', 'apply'],
+    ['Worker Panel', 'worker'],
+    ['Contact Staff', 'contact'],
+  ]);
+
+  let dashboard;
+  await handleBusinessButton({
+    customId: 'gv:business:manage', guildId, user: { id: ownerId },
+    reply: async (payload) => { dashboard = payload; return payload; },
+  }, { db });
+  const editListing = panelRows(dashboard).flatMap((row) => row.components)
+    .find((button) => button.label === 'Edit Listing');
+  let editorModal;
+  await handleBusinessButton({
+    customId: editListing.custom_id,
+    guildId,
+    user: { id: ownerId },
+    showModal: async (modal) => { editorModal = modal; return modal; },
+  }, { db });
+  let editorResponse;
+  await handleBusinessModal({
+    customId: editorModal.data.custom_id,
+    guildId,
+    user: { id: ownerId },
+    client: {},
+    fields: { getTextInputValue: (key) => ({
+      fields: '',
+      actions: 'Contact Staff | 🎫 | secondary | contact',
+    })[key] },
+    reply: async (payload) => { editorResponse = payload; return payload; },
+  }, { db });
+  assert.match(panelText(editorResponse), /business information fields and panel actions updated/i);
+  assert.deepEqual(db.prepare(`
+    SELECT label, action_type FROM business_panel_actions
+    WHERE business_id = ? ORDER BY position
+  `).all(business.business_id), [{ label: 'Contact Staff', action_type: 'contact' }]);
+
+  const customPanels = require('../src/commands/customPanels');
+  const originalOpenSupportTicket = customPanels.openSupportTicket;
+  let ticketContext;
+  customPanels.openSupportTicket = async (interaction, context) => {
+    ticketContext = { interaction, context };
+    return 'support ticket opened';
+  };
+  try {
+    let result;
+    const interaction = {
+      customId: `gv:business:action:${business.business_id}:0`,
+      guildId,
+      user: { id: workerId },
+      reply: async (payload) => { result = payload; return payload; },
+    };
+    const ctx = { db };
+    const output = await handleBusinessButton(interaction, ctx);
+    assert.equal(ticketContext.interaction, interaction);
+    assert.equal(ticketContext.context, ctx);
+    assert.equal(output, 'support ticket opened');
+    assert.equal(result, undefined);
+  } finally {
+    customPanels.openSupportTicket = originalOpenSupportTicket;
+  }
+});
+
+test('business panel actions are rendered in V2 containers with internal controls and dividers', async (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  assert.equal(createBusinessShopItem(db, {
+    businessId: business.business_id, ownerId, name: 'Starter Pack', price: 10, stock: 2,
+  }).ok, true);
+  const job = createBusinessJob(db, {
+    businessId: business.business_id, ownerId, title: 'Mechanic', salary: 25, slots: 1,
+  });
+  assert.equal(setBusinessStatus(db, {
+    businessId: business.business_id, guildId, ownerId, status: 'open',
+  }).ok, true);
+  const application = applyForBusinessJob(db, {
+    businessId: business.business_id, guildId, jobId: job.job.job_id, applicantId: workerId,
+  });
+  assert.equal(decideBusinessApplication(db, {
+    businessId: business.business_id, ownerId, applicationId: application.applicationId, accept: true,
+  }).ok, true);
+
+  const assertV2Panel = (payload, requireControls = true) => {
+    assert.equal(payload.flags, 32768);
+    assert.equal(payload.components.length, 1);
+    const serialized = serializedComponents(payload);
+    assert.equal(serialized[0].type, 17);
+    assert.ok(nestedComponents(payload).some((component) => component.type === 14), 'panel has a divider');
+    const rows = panelRows(payload);
+    if (requireControls) assert.ok(rows.length > 0, 'panel controls are contained in the V2 panel');
+    for (const button of rows.flatMap((row) => row.components)) {
+      if (button.custom_id) assert.ok(button.custom_id.length <= 100);
+    }
+  };
+
+  let dashboard;
+  await handleBusinessButton({
+    customId: 'gv:business:manage', guildId, user: { id: ownerId },
+    reply: async (payload) => { dashboard = payload; return payload; },
+  }, { db });
+  assertV2Panel(dashboard);
+
+  let workerPanel;
+  await handleBusinessButton({
+    customId: `gv:business:do:${business.business_id}:worker`,
+    guildId, user: { id: workerId }, member: { roles: { cache: new Map() } },
+    reply: async (payload) => { workerPanel = payload; return payload; },
+  }, { db });
+  assertV2Panel(workerPanel);
+  assert.ok(panelRows(workerPanel).flatMap((row) => row.components)
+    .some((button) => button.label === 'Contact Staff'));
+
+  for (const action of ['apply', 'shop', 'rate']) {
+    let panel;
+    await handleBusinessButton({
+      customId: `gv:business:do:${business.business_id}:${action}`,
+      guildId, user: { id: buyerId },
+      reply: async (payload) => { panel = payload; return payload; },
+    }, { db });
+    assertV2Panel(panel);
+  }
+  let applyPanel;
+  await handleBusinessButton({
+    customId: `gv:business:do:${business.business_id}:apply`,
+    guildId, user: { id: buyerId },
+    reply: async (payload) => { applyPanel = payload; return payload; },
+  }, { db });
+  let applyModal;
+  await handleBusinessSelect({
+    customId: panelRows(applyPanel).find((row) => row.components[0].type === 3).components[0].custom_id,
+    guildId, user: { id: buyerId }, values: [job.job.job_id],
+    showModal: async (modal) => { applyModal = modal; return modal; },
+  }, { db });
+  assert.ok(applyModal.toJSON().components.length <= 5);
+
+  const listing = businessPublicPayload(db, business.business_id, {
+    variables: { guild_id: guildId },
+  });
+  assertV2Panel(listing);
+
+  const dashboardButtons = panelRows(dashboard).flatMap((row) => row.components);
+  const sessionId = dashboardButtons.find((button) => button.custom_id.includes(':jobs'))
+    .custom_id.split(':')[4];
+  for (const action of ['jobs', 'applications', 'employees', 'shop']) {
+    let panel;
+    await handleBusinessButton({
+      customId: `gv:business:manage:${business.business_id}:${sessionId}:${action}`,
+      guildId, user: { id: ownerId },
+      reply: async (payload) => { panel = payload; return payload; },
+    }, { db });
+    assertV2Panel(panel, action !== 'applications');
+  }
+
+  const hub = hubPayload(db);
+  assertV2Panel(hub);
+});
+
+test('business action migration preserves existing actions and enables Contact Staff', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-business-action-migration-'));
+  const databasePath = path.join(directory, 'businesses.sqlite');
+  let db = createDatabase(databasePath);
+  t.after(() => {
+    if (db.open) db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const business = createSampleBusiness(db);
+  db.exec(`
+    CREATE TABLE business_panel_actions_legacy (
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
+      label TEXT NOT NULL,
+      emoji TEXT NOT NULL DEFAULT '',
+      style TEXT NOT NULL DEFAULT 'secondary' CHECK(style IN ('primary', 'secondary', 'success', 'danger')),
+      action_type TEXT NOT NULL CHECK(action_type IN ('apply', 'worker', 'shop', 'link')),
+      action_value TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(business_id, position)
+    );
+    INSERT INTO business_panel_actions_legacy
+      (business_id, position, label, emoji, style, action_type, action_value)
+    SELECT business_id, position, label, emoji, style, action_type, action_value
+    FROM business_panel_actions WHERE action_type != 'contact';
+    DROP TABLE business_panel_actions;
+    ALTER TABLE business_panel_actions_legacy RENAME TO business_panel_actions;
+  `);
+  db.close();
+  db = createDatabase(databasePath);
+  const historical = db.prepare(`
+    SELECT position, label, action_type FROM business_panel_actions
+    WHERE business_id = ? ORDER BY position
+  `).all(business.business_id);
+  assert.deepEqual(historical.map(({ label, action_type }) => [label, action_type]), [
+    ['Apply for a Job', 'apply'],
+    ['Worker Panel', 'worker'],
+  ]);
+  assert.equal(db.prepare(`
+    SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'business_panel_actions'
+  `).get().sql.includes("'contact'"), true);
+});
+
+test('Create Business opens a valid Discord modal and hub buttons stay inside the panel', async (t) => {
+  const db = createEnvironment(t);
+  let modal;
+  await handleBusinessButton({
+    customId: 'gv:business:create',
+    guildId,
+    user: { id: ownerId },
+    showModal: async (value) => { modal = value; return value; },
+  }, { db });
+  assert.ok(modal.toJSON().components.length <= 5);
+
+  assert.equal(modal.toJSON().components.length, 5);
+  const hub = hubPayload(db);
+  assert.equal(hub.components.length, 1);
+  assert.equal('embeds' in hub, false);
+  assert.match(JSON.stringify(hub.components[0].toJSON()), /Create Business/);
+  assert.match(JSON.stringify(hub.components[0].toJSON()), /Manage Business/);
+});
+
+test('business management forms stay within Discord modal limits', async (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const sessionId = 'a'.repeat(12);
+  for (const action of ['edit_profile', 'edit_images', 'edit_panel', 'fund', 'create_job', 'create_item']) {
+    let modal;
+    await handleBusinessButton({
+      customId: `gv:business:manage:${business.business_id}:${sessionId}:${action}`,
+      guildId,
+      user: { id: ownerId },
+      showModal: async (value) => { modal = value; return value; },
+    }, { db });
+    const components = modal.toJSON().components;
+    assert.ok(components.length > 0, `${action} opens a form`);
+    assert.ok(components.length <= 5, `${action} uses no more than five modal fields`);
+  }
+});
+
+test('business shop items can be edited and removed without deleting purchase history', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const created = createBusinessShopItem(db, {
+    businessId: business.business_id, ownerId, name: 'Starter Pack', description: 'Old details', price: 25, stock: 3,
+  });
+  assert.equal(created.ok, true, created.error);
+  const updated = updateBusinessShopItem(db, {
+    businessId: business.business_id,
+    ownerId,
+    itemId: created.item.item_id,
+    name: 'Premium Pack',
+    description: 'Updated details',
+    price: 50,
+    stock: 2,
+  });
+  assert.equal(updated.ok, true, updated.error);
+  assert.equal(updated.item.name, 'Premium Pack');
+  assert.equal(updated.item.description, 'Updated details');
+  assert.equal(updated.item.price, 50);
+  assert.equal(updated.item.stock, 2);
+
+  assert.equal(setBusinessStatus(db, {
+    businessId: business.business_id, guildId, ownerId, status: 'open',
+  }).ok, true);
+  ensureEconomyAccount(db, buyerId);
+  db.prepare('UPDATE economy_accounts SET wallet_balance = 100 WHERE user_id = ?').run(buyerId);
+  const purchase = purchaseBusinessItem(db, {
+    businessId: business.business_id, guildId, buyerId, itemId: created.item.item_id, idempotencyKey: 'history-preserved',
+  });
+  assert.equal(purchase.ok, true, purchase.error);
+
+  assert.equal(removeBusinessShopItem(db, {
+    businessId: business.business_id, ownerId, itemId: created.item.item_id,
+  }).ok, true);
+  assert.equal(listBusinessShopItems(db, business.business_id, { activeOnly: false }).length, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM business_shop_purchases WHERE item_id = ?')
+    .get(created.item.item_id).count, 1);
+  assert.match(purchaseBusinessItem(db, {
+    businessId: business.business_id, guildId, buyerId, itemId: created.item.item_id, idempotencyKey: 'removed-item',
+  }).error, /not available/);
+});
+
+test('business owner shop selection opens edit and delete controls', async (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const created = createBusinessShopItem(db, {
+    businessId: business.business_id, ownerId, name: 'Starter Pack', price: 25, stock: 3,
+  });
+  assert.equal(created.ok, true, created.error);
+
+  let dashboard;
+  await handleBusinessButton({
+    customId: 'gv:business:manage',
+    guildId,
+    user: { id: ownerId },
+    reply: async (payload) => { dashboard = payload; return payload; },
+  }, { db });
+  const dashboardLabels = panelRows(dashboard).flatMap((row) => row.components)
+    .map((button) => button.label);
+  assert.ok(dashboardLabels.includes('Edit Listing'));
+  assert.ok(dashboardLabels.includes('Open & Announce'));
+  assert.ok(!dashboardLabels.includes('Open in Current Session'));
+  const sessionId = panelRows(dashboard).flatMap((row) => row.components)
+    .find((button) => button.custom_id.includes(':shop')).custom_id.split(':')[4];
+  const shopButton = panelRows(dashboard).flatMap((row) => row.components)
+    .find((button) => button.label === 'Shop');
+  let shop;
+  await handleBusinessButton({
+    customId: shopButton.custom_id,
+    guildId,
+    user: { id: ownerId },
+    reply: async (payload) => { shop = payload; return payload; },
+  }, { db });
+
+  let itemPanel;
+  await handleBusinessSelect({
+    customId: panelRows(shop).find((row) => row.components[0].type === 3).components[0].custom_id,
+    guildId,
+    user: { id: ownerId },
+    values: [created.item.item_id],
+    update: async (payload) => { itemPanel = payload; return payload; },
+  }, { db });
+  const editButton = panelRows(itemPanel).flatMap((row) => row.components).find((button) => button.label === 'Edit');
+  assert.ok(editButton.custom_id.length <= 100);
+  let modal;
+  await handleBusinessButton({
+    customId: editButton.custom_id,
+    guildId,
+    user: { id: ownerId },
+    showModal: async (value) => { modal = value; return value; },
+  }, { db });
+  let editedShop;
+  await handleBusinessModal({
+    customId: modal.data.custom_id,
+    guildId,
+    user: { id: ownerId },
+    client: {},
+    fields: { getTextInputValue: (key) => ({
+      name: 'Updated Pack', description: 'Fresh details', price: '40', stock: '2',
+    })[key] },
+    reply: async (payload) => { editedShop = payload; return payload; },
+  }, { db });
+  assert.equal(db.prepare('SELECT name FROM business_shop_items WHERE item_id = ?').get(created.item.item_id).name, 'Updated Pack');
+
+  await handleBusinessSelect({
+    customId: panelRows(editedShop).find((row) => row.components[0].type === 3).components[0].custom_id,
+    guildId,
+    user: { id: ownerId },
+    values: [created.item.item_id],
+    update: async (payload) => { itemPanel = payload; return payload; },
+  }, { db });
+  const deleteButton = panelRows(itemPanel).flatMap((row) => row.components).find((button) => button.label === 'Delete');
+  let shopAfterDelete;
+  await handleBusinessButton({
+    customId: deleteButton.custom_id,
+    guildId,
+    user: { id: ownerId },
+    client: {},
+    deferUpdate: async () => {},
+    editReply: async (payload) => { shopAfterDelete = payload; return payload; },
+  }, { db });
+  assert.equal(db.prepare('SELECT deleted FROM business_shop_items WHERE item_id = ?').get(created.item.item_id).deleted, 1);
+  assert.match(panelText(shopAfterDelete), /Shop item deleted/);
+  assert.equal(sessionId.length, 12);
 });
 
 test('business edit sessions do not block other owner sessions', (t) => {
@@ -245,7 +644,7 @@ test('business payroll falls back to owner bank, is idempotent, and rejects insu
     values: [workerId],
     update: async (payload) => { confirmation = payload; return payload; },
   }, { db });
-  const confirmButtonId = confirmation.components[0].components[0].data.custom_id;
+  const confirmButtonId = panelRows(confirmation)[0].components[0].custom_id;
   assert.ok(confirmButtonId.length <= 100);
   let paymentResponse;
   const clickConfirm = () => handleBusinessButton({
@@ -255,8 +654,8 @@ test('business payroll falls back to owner bank, is idempotent, and rejects insu
     update: async (payload) => { paymentResponse = payload; return payload; },
   }, { db });
   await clickConfirm();
-  assert.match(paymentResponse.content, /Paycheck sent/);
-  assert.match(paymentResponse.content, /Used 25 from your wallet and 50 from your bank/);
+  assert.match(panelText(paymentResponse), /Paycheck sent/);
+  assert.match(panelText(paymentResponse), /Used 25 from your wallet and 50 from your bank/);
   assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get(workerId).wallet_balance, 85);
   assert.deepEqual(
     db.prepare('SELECT wallet_balance, bank_balance FROM economy_accounts WHERE user_id = ?').get(ownerId),
@@ -266,7 +665,7 @@ test('business payroll falls back to owner bank, is idempotent, and rejects insu
   assert.equal(db.prepare('SELECT balance FROM business_accounts WHERE business_id = ?').get(business.business_id).balance, 0);
 
   await clickConfirm();
-  assert.match(paymentResponse.content, /already processed/);
+  assert.match(panelText(paymentResponse), /already processed/);
   assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get(workerId).wallet_balance, 85);
   assert.equal(db.prepare('SELECT total_transferred FROM economy_accounts WHERE user_id = ?').get(ownerId).total_transferred, 75);
 

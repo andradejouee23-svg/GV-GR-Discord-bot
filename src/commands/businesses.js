@@ -4,7 +4,6 @@ const {
   ButtonStyle,
   ChannelType,
   ContainerBuilder,
-  EmbedBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
   MessageFlags,
@@ -40,10 +39,12 @@ const {
   purchaseBusinessItem,
   rateBusiness,
   releaseBusinessLock,
+  removeBusinessShopItem,
   saveBusinessCustomFields,
   setBusinessJobActive,
   setBusinessShopItemActive,
   setBusinessStatus,
+  updateBusinessShopItem,
   updateBusinessProfile,
 } = require('../services/businesses');
 const { getConfigValue, setConfigValue } = require('../utils/discord');
@@ -72,6 +73,10 @@ function customId(action, ...parts) {
   return `gv:business:${action}${parts.length ? `:${parts.join(':')}` : ''}`;
 }
 
+function shopItemCustomId(action, businessId, sessionId, itemId) {
+  return `gv:business:si:${action}:${businessId}:${sessionId}:${itemId}`;
+}
+
 function makeButton(label, id, style = ButtonStyle.Secondary, emoji = null, disabled = false) {
   const button = new ButtonBuilder().setLabel(label.slice(0, 80)).setCustomId(id).setStyle(style).setDisabled(disabled);
   if (emoji) button.setEmoji(emoji);
@@ -80,6 +85,30 @@ function makeButton(label, id, style = ButtonStyle.Secondary, emoji = null, disa
 
 function separator() {
   return new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small);
+}
+
+function businessManagerPayload(title, body, rows = [], images = []) {
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${safeText(title, 240)}`));
+  if (body) {
+    container.addSeparatorComponents(separator());
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(body, 3500)));
+  }
+  const galleryItems = images.filter((image) => image?.url).map((image) => (
+    new MediaGalleryItemBuilder().setURL(image.url).setDescription(image.description)
+  ));
+  if (galleryItems.length) {
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(...galleryItems));
+  }
+  if (rows.length) {
+    container.addSeparatorComponents(separator());
+    rows.forEach((row) => container.addActionRowComponents(row));
+  }
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
 }
 
 function safeText(value, maxLength = 4000) {
@@ -154,7 +183,7 @@ function businessPublicPayload(db, businessId, {
   const guildId = variables.guild_id ?? config.SERVER_ID;
   const business = getBusiness(db, businessId, guildId);
   if (!business) return null;
-  const settings = settingsOverride ?? panelConfig(db, 'business_listing');
+  const settings = { ...(settingsOverride ?? panelConfig(db, 'business_listing')), buttonPosition: 'inside' };
   const colorHex = settings.colorHex ?? '';
   const color = /^#?[0-9a-f]{6}$/i.test(colorHex)
     ? Number.parseInt(colorHex.replace(/^#/, ''), 16)
@@ -261,7 +290,7 @@ function businessPublicPayload(db, businessId, {
 }
 
 function hubPayload(db, { preview = false, settingsOverride = null } = {}) {
-  const settings = settingsOverride ?? panelConfig(db, 'business_hub');
+  const settings = { ...(settingsOverride ?? panelConfig(db, 'business_hub')), buttonPosition: 'inside' };
   const colorHex = settings.colorHex ?? '';
   const color = /^#?[0-9a-f]{6}$/i.test(colorHex)
     ? Number.parseInt(colorHex.replace(/^#/, ''), 16)
@@ -313,32 +342,27 @@ function requiredGuild(interaction) {
   return Boolean(interaction.guildId);
 }
 
-function managerEmbed(db, business, notice = '') {
+function managerSummary(db, business, notice = '') {
   const counts = businessCounts(db, business.business_id);
   const account = db.prepare('SELECT balance FROM business_accounts WHERE business_id = ?').get(business.business_id);
   const jobs = listBusinessJobs(db, business.business_id);
   const jobsText = jobs.length
     ? jobs.slice(0, 8).map((job) => `${job.active ? '🟢' : '⚫'} **${job.title}** • ${job.salary.toLocaleString('en-US')} • ${job.slots} positions`).join('\n')
     : 'No job openings yet.';
-  const embed = new EmbedBuilder()
-    .setColor(config.EMBED_COLORS.management)
-    .setTitle(`🏢 ${business.name} • Owner Dashboard`)
-    .setDescription([
-      `**Status:** ${business.status === 'open' ? '🟢 Open' : '🔴 Closed'}`,
-      `**Industry / location:** ${business.industry || 'Not specified'} • ${business.location || 'Not specified'}`,
-      `**Employees:** ${counts.employees} • **Open jobs:** ${counts.openJobs} • **Pending applications:** ${counts.pendingApplications}`,
-      `**Rating:** ${counts.ratingPercent}% (${counts.ratingAverage ? counts.ratingAverage.toFixed(1) : '—'}/5, ${counts.ratingCount} ratings)`,
-      `**Business funds:** ${(account?.balance ?? 0).toLocaleString('en-US')} / 50,000,000,000`,
-      '**Payroll is paid from the owner’s wallet first, then bank funds if needed.**',
-      '',
-      '**Job openings**',
-      jobsText,
-      notice ? `\n${safeText(notice, 800)}` : '',
-    ].filter(Boolean).join('\n'))
-    .setFooter({ text: `Profile revision ${business.revision} • This private owner session expires after inactivity.` });
-  if (business.banner_url) embed.setImage(business.banner_url);
-  if (business.logo_url) embed.setThumbnail(business.logo_url);
-  return embed;
+  return [
+    `**Status:** ${business.status === 'open' ? '🟢 Open' : '🔴 Closed'}`,
+    `**Industry / location:** ${business.industry || 'Not specified'} • ${business.location || 'Not specified'}`,
+    `**Employees:** ${counts.employees} • **Open jobs:** ${counts.openJobs} • **Pending applications:** ${counts.pendingApplications}`,
+    `**Rating:** ${counts.ratingPercent}% (${counts.ratingAverage ? counts.ratingAverage.toFixed(1) : '—'}/5, ${counts.ratingCount} ratings)`,
+    `**Business funds:** ${(account?.balance ?? 0).toLocaleString('en-US')} / 50,000,000,000`,
+    '**Payroll is paid from the owner’s wallet first, then bank funds if needed.**',
+    '',
+    '**Job openings**',
+    jobsText,
+    notice ? `\n${safeText(notice, 800)}` : '',
+    '',
+    `-# Profile revision ${business.revision} • This private owner session expires after inactivity.`,
+  ].filter(Boolean).join('\n');
 }
 
 function dashboardRows(businessId, sessionId, business) {
@@ -346,33 +370,38 @@ function dashboardRows(businessId, sessionId, business) {
     makeButton(label, customId('manage', businessId, sessionId, action), style, emoji);
   return [
     new ActionRowBuilder().addComponents(
-      button('Edit Profile', 'edit_profile', ButtonStyle.Primary, '✏️'),
-      button('Edit Images', 'edit_images', ButtonStyle.Secondary, '🖼️'),
-      button(business.status === 'open' ? 'Close Business' : 'Open Business', 'toggle_status',
+      button('Profile', 'edit_profile', ButtonStyle.Primary, '✏️'),
+      button('Images', 'edit_images', ButtonStyle.Secondary, '🖼️'),
+      button('Edit Listing', 'edit_panel', ButtonStyle.Secondary, '📝'),
+      button(business.status === 'open' ? 'Close' : 'Open & Announce', 'toggle_status',
         business.status === 'open' ? ButtonStyle.Danger : ButtonStyle.Success, '🔄'),
-      button('Close Dashboard', 'close', ButtonStyle.Secondary, '✖️'),
+      button('Exit', 'close', ButtonStyle.Secondary, '✖️'),
     ),
     new ActionRowBuilder().addComponents(
       button('Jobs', 'jobs', ButtonStyle.Secondary, '💼'),
       button('Applications', 'applications', ButtonStyle.Primary, '📨'),
-      button('Employees & Payroll', 'employees', ButtonStyle.Secondary, '👥'),
-      button('Business Shop', 'shop', ButtonStyle.Secondary, '🛍️'),
+      button('Team & Payroll', 'employees', ButtonStyle.Secondary, '👥'),
+      button('Shop', 'shop', ButtonStyle.Secondary, '🛍️'),
       button('Add Funds', 'fund', ButtonStyle.Success, '💰'),
     ),
     new ActionRowBuilder().addComponents(
-      button('Open in Current Session', 'open_in_session', ButtonStyle.Success, '📣'),
-      button('Notify Employees Soon', 'notify_soon', ButtonStyle.Primary, '🔔'),
-      button('Publish / Refresh Listing', 'publish', ButtonStyle.Primary, '🔄'),
+      button('Notify Team', 'notify_soon', ButtonStyle.Primary, '🔔'),
+      button('Publish Listing', 'publish', ButtonStyle.Primary, '🔄'),
     ),
   ];
 }
 
 function dashboardPayload(db, business, sessionId, notice = '') {
-  return {
-    embeds: [managerEmbed(db, business, notice)],
-    components: dashboardRows(business.business_id, sessionId, business),
-    allowedMentions: { parse: [] },
-  };
+  const images = [
+    business.logo_url && { url: business.logo_url, description: `${business.name} logo` },
+    business.banner_url && { url: business.banner_url, description: `${business.name} banner` },
+  ].filter(Boolean);
+  return businessManagerPayload(
+    `🏢 ${business.name} • Owner Dashboard`,
+    managerSummary(db, business, notice),
+    dashboardRows(business.business_id, sessionId, business),
+    images,
+  );
 }
 
 function formModal(id, title, inputs) {
@@ -385,7 +414,9 @@ function formModal(id, title, inputs) {
       .setRequired(Boolean(input.required))
       .setMaxLength(input.maxLength ?? 1000);
     if (input.placeholder) builder.setPlaceholder(input.placeholder.slice(0, 100));
-    if (input.value) builder.setValue(String(input.value).slice(0, input.maxLength ?? 1000));
+    if (input.value !== undefined && input.value !== null && String(input.value)) {
+      builder.setValue(String(input.value).slice(0, input.maxLength ?? 1000));
+    }
     modal.addComponents(new ActionRowBuilder().addComponents(builder));
   }
   return modal;
@@ -415,11 +446,11 @@ function ownerModal(action, business, sessionId, db) {
       { id: 'fields', label: 'Custom info lines: label | value (max 5)', value: fields, paragraph: true, maxLength: 4000 },
       {
         id: 'actions',
-        label: 'Button: label | emoji | style | apply, worker, shop, or link:HTTPS',
+        label: 'Button: label | emoji | style | apply/worker/shop/contact/link:url',
         value: actions,
         paragraph: true,
         maxLength: 1500,
-        placeholder: 'Apply for Work | 📝 | primary | apply\nWebsite | 🔗 | secondary | link:https://example.com',
+        placeholder: 'Apply for Work | 📝 | primary | apply\nContact Staff | 🎫 | secondary | contact',
       },
     ]);
   }
@@ -465,7 +496,7 @@ function businessActionsText(db, businessId) {
 }
 
 function parseBusinessActions(raw) {
-  const supported = new Set(['apply', 'worker', 'shop', 'link']);
+  const supported = new Set(['apply', 'worker', 'shop', 'contact', 'link']);
   const lines = String(raw ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (lines.length > 5) return { error: 'You can configure up to five business panel buttons.' };
   const actions = [];
@@ -476,7 +507,7 @@ function parseBusinessActions(raw) {
     const actionValue = valueParts.join(':').trim();
     if (!label || label.length > 80 || !supported.has(actionType)
       || !['primary', 'secondary', 'success', 'danger'].includes(style)) {
-      return { error: 'Each button line must use: label | emoji | style | apply, worker, shop, or link:HTTPS_URL.' };
+      return { error: 'Each button line must use: label | emoji | style | apply, worker, shop, contact, or link:HTTPS_URL.' };
     }
     if (actionType === 'link') {
       try {
@@ -506,7 +537,7 @@ function parseBusinessActions(raw) {
 }
 
 function saveBusinessActions(db, businessId, ownerId, actions) {
-  const business = getBusiness(db, businessId);
+  const business = db.prepare('SELECT * FROM businesses WHERE business_id = ?').get(businessId);
   if (!business || business.owner_id !== ownerId) return { ok: false, error: 'Only this business owner can edit its panel buttons.' };
   db.transaction(() => {
     db.prepare('DELETE FROM business_panel_actions WHERE business_id = ?').run(businessId);
@@ -536,7 +567,10 @@ function ownedBusinessSession(db, interaction, businessId, sessionId) {
 
 async function sendOwnerDashboard(interaction, db, businessId, sessionId, notice = '') {
   const business = getBusiness(db, businessId, businessConfigGuild(interaction));
-  if (!business) return interaction.editReply({ content: 'This business is no longer available.', embeds: [], components: [] });
+  if (!business) return interaction.editReply(businessManagerPayload(
+    'Owner Dashboard Unavailable',
+    'This business is no longer available.',
+  ));
   return interaction.editReply(dashboardPayload(db, business, sessionId, notice));
 }
 
@@ -719,13 +753,15 @@ function applicationListPayload(db, business, sessionId) {
     WHERE a.business_id = ? AND a.status = 'pending'
     ORDER BY a.created_at LIMIT 25
   `).all(business.business_id);
-  if (!applications.length) return {
-    content: 'There are no pending job applications.',
-    components: [new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary))],
-  };
-  return {
-    content: `**Pending applications for ${business.name}**`,
-    components: [
+  if (!applications.length) return businessManagerPayload(
+    `📨 ${business.name} • Applications`,
+    'There are no pending job applications.',
+    [new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary))],
+  );
+  return businessManagerPayload(
+    `📨 ${business.name} • Applications`,
+    'Choose an application to review.',
+    [
       new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
         .setCustomId(customId('review_app', business.business_id, sessionId))
         .setPlaceholder('Choose an application to review')
@@ -736,7 +772,7 @@ function applicationListPayload(db, business, sessionId) {
         })))),
       new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary)),
     ],
-  };
+  );
 }
 
 function employeeListPayload(db, business, sessionId) {
@@ -749,13 +785,15 @@ function employeeListPayload(db, business, sessionId) {
   const ownerFunds = db.prepare('SELECT wallet_balance, bank_balance FROM economy_accounts WHERE user_id = ?')
     .get(business.owner_id) ?? { wallet_balance: 0, bank_balance: 0 };
   const fundsText = `Owner payroll funds: Wallet ${ownerFunds.wallet_balance.toLocaleString('en-US')} • Bank ${ownerFunds.bank_balance.toLocaleString('en-US')}\nBusiness account (separate): ${(account?.balance ?? 0).toLocaleString('en-US')}`;
-  if (!employees.length) return {
-    content: `**Employees & Payroll**\n${fundsText}\nNo active employees yet.`,
-    components: [new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary))],
-  };
-  return {
-    content: `**Employees & Payroll**\n${fundsText}\nSelect an employee to review a paycheck. The owner’s wallet is used first; the bank covers any shortfall.`,
-    components: [
+  if (!employees.length) return businessManagerPayload(
+    `👥 ${business.name} • Team & Payroll`,
+    `${fundsText}\nNo active employees yet.`,
+    [new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary))],
+  );
+  return businessManagerPayload(
+    `👥 ${business.name} • Team & Payroll`,
+    `${fundsText}\nSelect an employee to review a paycheck. The owner’s wallet is used first; the bank covers any shortfall.`,
+    [
       new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
         .setCustomId(customId('pay_employee', business.business_id, sessionId))
         .setPlaceholder('Choose an employee')
@@ -766,7 +804,7 @@ function employeeListPayload(db, business, sessionId) {
         })))),
       new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary)),
     ],
-  };
+  );
 }
 
 function jobsPayload(db, business, sessionId) {
@@ -789,28 +827,42 @@ function jobsPayload(db, business, sessionId) {
   components.push(new ActionRowBuilder().addComponents(
     makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary),
   ));
-  return { content: `**${business.name} • Jobs**\n${content}`, components };
+  return businessManagerPayload(`💼 ${business.name} • Jobs`, content, components);
 }
 
-function ownerShopPayload(db, business, sessionId) {
+function ownerShopPayload(db, business, sessionId, notice = '') {
   const items = listBusinessShopItems(db, business.business_id, { activeOnly: false });
   const lines = items.length
     ? items.map((item) => `${item.active ? '🟢' : '⚫'} **${item.name}** • ${item.price.toLocaleString('en-US')} • Stock: ${item.stock === -1 ? 'unlimited' : item.stock}`).join('\n')
     : 'No shop items yet.';
   const components = [new ActionRowBuilder().addComponents(
-    makeButton('Add Shop Item', customId('manage', business.business_id, sessionId, 'create_item'), ButtonStyle.Success, '➕'),
+    makeButton('Add Item', customId('manage', business.business_id, sessionId, 'create_item'), ButtonStyle.Success, '➕'),
   )];
   if (items.length) components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-    .setCustomId(customId('shop_toggle', business.business_id, sessionId))
-    .setPlaceholder('Choose an item to open or close')
+    .setCustomId(customId('shop_manage', business.business_id, sessionId))
+    .setPlaceholder('Choose an item to manage')
     .addOptions(items.map((item) => ({
-      label: `${item.active ? 'Close' : 'Open'}: ${item.name}`.slice(0, 100),
-      value: `${item.item_id}:${item.active ? '0' : '1'}`,
+      label: item.name.slice(0, 100),
+      description: `${item.active ? 'Open' : 'Closed'} • ${item.price.toLocaleString('en-US')} • ${item.stock === -1 ? 'Unlimited' : `${item.stock} stock`}`.slice(0, 100),
+      value: item.item_id,
     })))));
   components.push(new ActionRowBuilder().addComponents(
-    makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary),
+    makeButton('Back', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary),
   ));
-  return { content: `**${business.name} • Business Shop**\n${lines}`, components };
+  return businessManagerPayload(`🛍️ ${business.name} • Shop`, `${notice ? `${safeText(notice, 500)}\n\n` : ''}${lines}`, components);
+}
+
+function ownerShopItemPayload(business, item, sessionId) {
+  return businessManagerPayload(
+    `🛍️ ${business.name} • ${item.name}`,
+    `${safeText(item.description || 'No description.', 500)}\n\n**Price:** ${item.price.toLocaleString('en-US')}\n**Stock:** ${item.stock === -1 ? 'Unlimited' : item.stock}\n**Status:** ${item.active ? 'Open' : 'Closed'}`,
+    [new ActionRowBuilder().addComponents(
+      makeButton('Edit', shopItemCustomId('e', business.business_id, sessionId, item.item_id), ButtonStyle.Primary, '✏️'),
+      makeButton('Delete', shopItemCustomId('d', business.business_id, sessionId, item.item_id), ButtonStyle.Danger, '🗑️'),
+      makeButton(item.active ? 'Close' : 'Open', shopItemCustomId('t', business.business_id, sessionId, item.item_id), ButtonStyle.Secondary),
+      makeButton('Back to Shop', customId('manage', business.business_id, sessionId, 'shop'), ButtonStyle.Secondary),
+    )],
+  );
 }
 
 function shopPayload(db, business) {
@@ -855,14 +907,7 @@ async function handleHubButton(interaction, ctx, action) {
         label: 'Logo image HTTPS URL (required)',
         required: true,
         maxLength: 1024,
-        placeholder: 'Public HTTPS logo image URL',
-      },
-      {
-        id: 'banner',
-        label: 'Header image HTTPS URL (optional)',
-        required: false,
-        maxLength: 1024,
-        placeholder: 'Recommended public HTTPS header/banner image URL',
+        placeholder: 'Public HTTPS logo URL; add a header image later in Images',
       },
     ]));
   }
@@ -871,11 +916,14 @@ async function handleHubButton(interaction, ctx, action) {
     if (!owned.length) return interaction.reply({ content: 'You do not own a business yet. Use Create a Business to get started.', ephemeral: true });
     if (owned.length === 1) return openOwnerDashboard(interaction, ctx.db, owned[0]);
     return interaction.reply({
-      content: 'Choose the business you want to manage. Each business has a separate editing session.',
-      components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      ...businessManagerPayload(
+        'Choose a Business',
+        'Each business opens in its own private editing session.',
+        [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
         .setCustomId(customId('choose_owner'))
         .setPlaceholder('Select your business')
         .addOptions(owned.map((business) => ({ label: business.name.slice(0, 100), value: business.business_id }))))],
+      ),
       ephemeral: true,
     });
   }
@@ -893,8 +941,10 @@ async function handlePublicAction(interaction, ctx, businessId, actionType) {
     const jobs = listBusinessJobs(ctx.db, businessId, { activeOnly: true });
     if (business.status !== 'open' || !jobs.length) return interaction.reply({ content: 'This business is not currently accepting job applications.', ephemeral: true });
     return interaction.reply({
-      content: `**${business.name} • Apply for a Job**`,
-      components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      ...businessManagerPayload(
+        `📝 ${business.name} • Apply for a Job`,
+        'Choose an open position.',
+        [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
         .setCustomId(customId('apply_job', businessId))
         .setPlaceholder('Choose an open position')
         .addOptions(jobs.map((job) => ({
@@ -902,6 +952,7 @@ async function handlePublicAction(interaction, ctx, businessId, actionType) {
           description: `${job.salary.toLocaleString('en-US')} salary • ${job.slots} positions`.slice(0, 100),
           value: job.job_id,
         }))))],
+      ),
       ephemeral: true,
     });
   }
@@ -930,17 +981,23 @@ async function handlePublicAction(interaction, ctx, businessId, actionType) {
     const joined = employee?.joined_at
       ? `\n**Joined:** <t:${Math.floor(Date.parse(employee.joined_at) / 1000)}:D>`
       : '';
-    return interaction.reply({
-      flags: MessageFlags.IsComponentsV2,
-      components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    const workerPanel = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 👷 ${business.name} • Worker Panel`))
         .addSeparatorComponents(separator())
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(
           `**Position:** ${position}\n**Salary per payroll:** ${salary.toLocaleString('en-US')}${joined}\n\nUse the shop and job application buttons on the public listing to view employee opportunities.`,
-        ))],
+        ))
+        .addSeparatorComponents(separator())
+        .addActionRowComponents(new ActionRowBuilder().addComponents(
+          makeButton('Contact Staff', customId('do', businessId, 'contact'), ButtonStyle.Secondary, '🎫'),
+        ));
+    return interaction.reply({
+      flags: MessageFlags.IsComponentsV2,
+      components: [workerPanel],
       ephemeral: true,
     });
   }
+  if (actionType === 'contact') return require('./customPanels').openSupportTicket(interaction, ctx);
   if (actionType === 'shop') return interaction.reply({ ...shopPayload(ctx.db, business), ephemeral: true });
   if (actionType === 'rate') {
     const counts = businessCounts(ctx.db, businessId);
@@ -969,7 +1026,12 @@ async function handleBusinessButton(interaction, ctx) {
   if (interaction.customId === customId('create') || interaction.customId === customId('manage')) {
     return handleHubButton(interaction, ctx, interaction.customId.slice('gv:business:'.length));
   }
-  const manageMatch = interaction.customId.match(/^gv:business:manage:([a-f0-9]{32}):([a-f0-9]{12}):([a-z_]+)$/);
+  const shopItemMatch = interaction.customId.match(/^gv:business:si:(e|d|t):([a-f0-9]{32}):([a-f0-9]{12}):([a-f0-9]{32})$/);
+  if (shopItemMatch) {
+    const action = { e: 'edit_item', d: 'delete_item', t: 'toggle_item' }[shopItemMatch[1]];
+    return handleOwnerButton(interaction, ctx, shopItemMatch[2], shopItemMatch[3], `${action}_${shopItemMatch[4]}`);
+  }
+  const manageMatch = interaction.customId.match(/^gv:business:manage:([a-f0-9]{32}):([a-f0-9]{12}):([a-z0-9_]+)$/);
   if (manageMatch) return handleOwnerButton(interaction, ctx, ...manageMatch.slice(1));
   const actionMatch = interaction.customId.match(/^gv:business:action:([a-f0-9]{32}):(\d)$/);
   if (actionMatch) {
@@ -982,7 +1044,7 @@ async function handleBusinessButton(interaction, ctx) {
   }
   const viewMatch = interaction.customId.match(/^gv:business:view:([a-f0-9]{32})$/);
   if (viewMatch) return handlePublicAction(interaction, ctx, viewMatch[1], 'view');
-  const directActionMatch = interaction.customId.match(/^gv:business:do:([a-f0-9]{32}):(apply|worker|shop|rate)$/);
+  const directActionMatch = interaction.customId.match(/^gv:business:do:([a-f0-9]{32}):(apply|worker|shop|contact|rate)$/);
   if (directActionMatch) return handlePublicAction(interaction, ctx, directActionMatch[1], directActionMatch[2]);
   const rateMatch = interaction.customId.match(/^gv:business:rate:([a-f0-9]{32})$/);
   if (rateMatch) return handlePublicAction(interaction, ctx, rateMatch[1], 'rate');
@@ -995,10 +1057,55 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
   const business = session.business;
   if (action === 'close') {
     await interaction.deferUpdate();
-    return interaction.editReply({ content: 'Owner dashboard closed. The business is available for another editor.', embeds: [], components: [] });
+    return interaction.editReply(businessManagerPayload(
+      'Owner Dashboard Closed',
+      'The business is available for another editor.',
+    ));
   }
   if (action === 'back') {
     return interaction.update(dashboardPayload(ctx.db, business, sessionId));
+  }
+  const shopItemAction = action.match(/^(edit_item|delete_item|toggle_item)_([a-f0-9]{32})$/);
+  if (shopItemAction) {
+    const item = listBusinessShopItems(ctx.db, businessId, { activeOnly: false })
+      .find((entry) => entry.item_id === shopItemAction[2]);
+    if (!item) return interaction.reply({ content: 'That shop item is no longer available.', ephemeral: true });
+    if (shopItemAction[1] === 'edit_item') {
+      return interaction.showModal(formModal(
+        `gv:business:me:${businessId}:${sessionId}:${item.item_id}`,
+        'Edit Shop Item',
+        [
+          { id: 'name', label: 'Item name', value: item.name, required: true, maxLength: 80 },
+          { id: 'description', label: 'Description', value: item.description, paragraph: true, maxLength: 500 },
+          { id: 'price', label: 'Price (whole number)', value: item.price, required: true, maxLength: 18 },
+          { id: 'stock', label: 'Stock (-1 for unlimited)', value: item.stock, required: true, maxLength: 8 },
+        ],
+      ));
+    }
+    if (shopItemAction[1] === 'delete_item') {
+      const result = removeBusinessShopItem(ctx.db, {
+        businessId, ownerId: interaction.user.id, itemId: item.item_id,
+      });
+      await interaction.deferUpdate();
+      const listing = result.ok
+        ? await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId)
+        : null;
+      const notice = result.ok
+        ? `Shop item deleted.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
+        : result.error;
+      return interaction.editReply(ownerShopPayload(ctx.db, business, sessionId, notice));
+    }
+    const result = setBusinessShopItemActive(ctx.db, {
+      businessId, ownerId: interaction.user.id, itemId: item.item_id, active: !item.active,
+    });
+    await interaction.deferUpdate();
+    const listing = result.ok
+      ? await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId)
+      : null;
+    const notice = result.ok
+      ? `Shop item ${item.active ? 'closed' : 'opened'}.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
+      : result.error;
+    return interaction.editReply(ownerShopPayload(ctx.db, business, sessionId, notice));
   }
   if (['edit_profile', 'edit_images', 'edit_panel', 'fund', 'create_job', 'create_item'].includes(action)) {
     return interaction.showModal(ownerModal(action, business, sessionId, ctx.db));
@@ -1016,7 +1123,13 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
     });
     if (result.ok) {
       const publish = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+      const alert = nextStatus === 'open'
+        ? await publishOpenAlert(interaction.client, ctx.db, result.business, interaction.guildId)
+        : null;
       notice = `Business is now ${nextStatus}.${publish.ok ? ' Its public listing was refreshed.' : ` Listing update failed: ${publish.error}`}`;
+      if (alert) notice += alert.ok
+        ? ' The active-session announcement was posted.'
+        : ` Session announcement failed: ${alert.error}`;
     } else notice = result.error;
   } else if (action === 'open_in_session') {
     if (!findActiveRpSession(ctx.db)) notice = 'There is no active RP session to announce this business in.';
@@ -1064,6 +1177,15 @@ async function handleBusinessSelect(interaction, ctx) {
     if (!business || business.owner_id !== interaction.user.id) return interaction.reply({ content: 'That business is unavailable.', ephemeral: true });
     return openOwnerDashboard(interaction, ctx.db, business);
   }
+  const shopManageMatch = interaction.customId.match(/^gv:business:shop_manage:([a-f0-9]{32}):([a-f0-9]{12})$/);
+  if (shopManageMatch) {
+    const session = ownedBusinessSession(ctx.db, interaction, shopManageMatch[1], shopManageMatch[2]);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const item = listBusinessShopItems(ctx.db, shopManageMatch[1], { activeOnly: false })
+      .find((entry) => entry.item_id === interaction.values[0]);
+    if (!item) return interaction.reply({ content: 'That shop item is no longer available.', ephemeral: true });
+    return interaction.update(ownerShopItemPayload(session.business, item, shopManageMatch[2]));
+  }
   const applyMatch = interaction.customId.match(/^gv:business:apply_job:([a-f0-9]{32})$/);
   if (applyMatch) {
     const jobId = interaction.values[0];
@@ -1084,12 +1206,12 @@ async function handleBusinessSelect(interaction, ctx) {
     const listing = result.ok
       ? await tryRefreshBusinessListing(interaction.client, ctx.db, rateMatch[1], interaction.guildId)
       : null;
-    return interaction.editReply({
-      content: result.ok
+    return interaction.editReply(businessManagerPayload(
+      'Business Rating',
+      result.ok
         ? `Thanks for rating this business. Its rating is now ${result.counts.ratingPercent}%.${listing.ok ? ' The public listing was refreshed.' : ` Listing update failed: ${listing.error}`}`
         : result.error,
-      components: [],
-    });
+    ));
   }
   const reviewMatch = interaction.customId.match(/^gv:business:review_app:([a-f0-9]{32}):([a-f0-9]{12})$/);
   if (reviewMatch) {
@@ -1101,15 +1223,16 @@ async function handleBusinessSelect(interaction, ctx) {
       WHERE a.application_id = ? AND a.business_id = ? AND a.status = 'pending'
     `).get(interaction.values[0], reviewMatch[1]);
     if (!application) return interaction.reply({ content: 'This application has already been reviewed.', ephemeral: true });
-    return interaction.update({
-      content: `**Application for ${application.job_title}**\n**Applicant:** <@${application.applicant_id}>\n**Submitted:** <t:${Math.floor(Date.parse(application.created_at) / 1000)}:R>\n\n${safeText(application.message || 'No application notes.', 1800)}`,
-      components: [
+    return interaction.update(businessManagerPayload(
+      `Application for ${application.job_title}`,
+      `**Applicant:** <@${application.applicant_id}>\n**Submitted:** <t:${Math.floor(Date.parse(application.created_at) / 1000)}:R>\n\n${safeText(application.message || 'No application notes.', 1800)}`,
+      [
         new ActionRowBuilder().addComponents(
           makeButton('Accept Application', customId('dec', reviewMatch[1], reviewMatch[2], application.application_id, '1'), ButtonStyle.Success),
           makeButton('Reject Application', customId('dec', reviewMatch[1], reviewMatch[2], application.application_id, '0'), ButtonStyle.Danger),
         ),
       ],
-    });
+    ));
   }
   const employeeMatch = interaction.customId.match(/^gv:business:pay_employee:([a-f0-9]{32}):([a-f0-9]{12})$/);
   if (employeeMatch) {
@@ -1122,15 +1245,16 @@ async function handleBusinessSelect(interaction, ctx) {
     `).get(employeeMatch[1], employeeId);
     if (!employee) return interaction.reply({ content: 'That employee is no longer active.', ephemeral: true });
     const confirmationId = randomBytes(8).toString('base64url');
-    return interaction.update({
-      content: `Pay <@${employeeId}> **${employee.salary.toLocaleString('en-US')}** for **${employee.title}**? This comes from your wallet first, then your bank for any shortfall. Your combined wallet and bank balance must cover the full paycheck.`,
-      components: [
+    return interaction.update(businessManagerPayload(
+      'Confirm Salary Payment',
+      `Pay <@${employeeId}> **${employee.salary.toLocaleString('en-US')}** for **${employee.title}**? This comes from your wallet first, then your bank for any shortfall. Your combined wallet and bank balance must cover the full paycheck.`,
+      [
         new ActionRowBuilder().addComponents(
           makeButton('Confirm Salary Payment', customId('pay_confirm', employeeMatch[1], employeeMatch[2], employeeId, confirmationId), ButtonStyle.Success),
           makeButton('Cancel', customId('manage', employeeMatch[1], employeeMatch[2], 'back'), ButtonStyle.Secondary),
         ),
       ],
-    });
+    ));
   }
   const jobMatch = interaction.customId.match(/^gv:business:job_toggle:([a-f0-9]{32}):([a-f0-9]{12})$/);
   if (jobMatch) {
@@ -1144,12 +1268,12 @@ async function handleBusinessSelect(interaction, ctx) {
     const listing = result.ok
       ? await tryRefreshBusinessListing(interaction.client, ctx.db, jobMatch[1], interaction.guildId)
       : null;
-    return interaction.editReply({
-      content: result.ok
+    return interaction.editReply(businessManagerPayload(
+      'Job Status',
+      result.ok
         ? `Job ${active === '1' ? 'opened' : 'closed'}.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
         : result.error,
-      components: [],
-    });
+    ));
   }
   const shopToggleMatch = interaction.customId.match(/^gv:business:shop_toggle:([a-f0-9]{32}):([a-f0-9]{12})$/);
   if (shopToggleMatch) {
@@ -1163,30 +1287,58 @@ async function handleBusinessSelect(interaction, ctx) {
     const listing = result.ok
       ? await tryRefreshBusinessListing(interaction.client, ctx.db, shopToggleMatch[1], interaction.guildId)
       : null;
-    return interaction.editReply({
-      content: result.ok
+    return interaction.editReply(ownerShopPayload(ctx.db, session.business, shopToggleMatch[2],
+      result.ok
         ? `Shop item ${active === '1' ? 'opened' : 'closed'}.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
-        : result.error,
-      components: [],
-    });
+        : result.error));
   }
   const shopMatch = interaction.customId.match(/^gv:business:shop_select:([a-f0-9]{32})$/);
   if (shopMatch) {
     const item = listBusinessShopItems(ctx.db, shopMatch[1]).find((entry) => entry.item_id === interaction.values[0]);
     const business = getBusiness(ctx.db, shopMatch[1], interaction.guildId);
     if (!item || !business || business.status !== 'open') return interaction.reply({ content: 'That shop item is no longer available.', ephemeral: true });
-    return interaction.update({
-      content: `Buy **${item.name}** for **${item.price.toLocaleString('en-US')}**? Your wallet is charged only when you confirm.`,
-      components: [new ActionRowBuilder().addComponents(
+    return interaction.update(businessManagerPayload(
+      `Buy ${item.name}`,
+      `This item costs **${item.price.toLocaleString('en-US')}**. Your wallet is charged only when you confirm.`,
+      [new ActionRowBuilder().addComponents(
         makeButton('Confirm Purchase', customId('shop_confirm', shopMatch[1], item.item_id), ButtonStyle.Success),
         makeButton('Cancel', customId('shop', shopMatch[1]), ButtonStyle.Secondary),
       )],
-    });
+    ));
   }
   return interaction.reply({ content: 'This business selection is no longer available.', ephemeral: true });
 }
 
 async function handleBusinessModal(interaction, ctx) {
+  const shopItemEditMatch = interaction.customId.match(/^gv:business:me:([a-f0-9]{32}):([a-f0-9]{12}):([a-f0-9]{32})$/);
+  if (shopItemEditMatch) {
+    const [, businessId, sessionId, itemId] = shopItemEditMatch;
+    const session = ownedBusinessSession(ctx.db, interaction, businessId, sessionId);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const item = listBusinessShopItems(ctx.db, businessId, { activeOnly: false })
+      .find((entry) => entry.item_id === itemId);
+    if (!item) return interaction.reply({ content: 'That shop item is no longer available.', ephemeral: true });
+    const price = parsePositiveInteger(interaction.fields.getTextInputValue('price'));
+    const stockText = interaction.fields.getTextInputValue('stock').trim();
+    const stock = stockText === '-1' ? -1 : parsePositiveInteger(stockText);
+    const result = price === null || stock === null
+      ? { ok: false, error: 'Price and stock must be whole numbers. Use -1 for unlimited stock.' }
+      : updateBusinessShopItem(ctx.db, {
+        businessId, ownerId: interaction.user.id, itemId,
+        name: interaction.fields.getTextInputValue('name'),
+        description: interaction.fields.getTextInputValue('description'),
+        price, stock,
+      });
+    let notice = result.ok ? 'Shop item updated.' : result.error;
+    if (result.ok) {
+      const listing = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+      if (!listing.ok) notice += ` Listing update failed: ${listing.error}`;
+    }
+    return interaction.reply({
+      ...ownerShopPayload(ctx.db, session.business, sessionId, notice),
+      ephemeral: true,
+    });
+  }
   const parts = interaction.customId.split(':');
   if (parts[0] !== 'gv' || parts[1] !== 'business' || parts[2] !== 'modal') {
     return interaction.reply({ content: 'This business form is no longer available.', ephemeral: true });
@@ -1200,7 +1352,7 @@ async function handleBusinessModal(interaction, ctx) {
       description: interaction.fields.getTextInputValue('description'),
       industry: interaction.fields.getTextInputValue('industry'),
       location: interaction.fields.getTextInputValue('location'),
-      bannerUrl: interaction.fields.getTextInputValue('banner'),
+      bannerUrl: '',
       logoUrl: interaction.fields.getTextInputValue('logo'),
     });
     if (!result.ok) return interaction.reply({ content: result.error, ephemeral: true });
@@ -1328,12 +1480,12 @@ async function handleBusinessConfirmationButton(interaction, ctx) {
     const listing = result.ok && result.status === 'accepted'
       ? await tryRefreshBusinessListing(interaction.client, ctx.db, appMatch[1], interaction.guildId)
       : null;
-    return interaction.editReply({
-      content: result.ok
+    return interaction.editReply(businessManagerPayload(
+      `Application ${result.ok ? result.status : 'Review'}`,
+      result.ok
         ? `Application ${result.status}. ${result.status === 'accepted' ? `The applicant is now an active employee.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}` : ''}`
         : result.error,
-      components: [],
-    });
+    ));
   }
   const payMatch = interaction.customId.match(/^gv:business:pay_confirm:([a-f0-9]{32}):([a-f0-9]{12}):(\d{17,20}):([A-Za-z0-9_-]{11})$/);
   if (payMatch) {
@@ -1343,12 +1495,12 @@ async function handleBusinessConfirmationButton(interaction, ctx) {
       businessId: payMatch[1], ownerId: interaction.user.id,
       employeeId: payMatch[3], idempotencyKey: `business-payroll:${payMatch[4]}`,
     });
-    return interaction.update({
-      content: result.ok
+    return interaction.update(businessManagerPayload(
+      'Salary Payment',
+      result.ok
         ? `${result.duplicate ? 'This paycheck was already processed. ' : 'Paycheck sent. '}Paid ${result.amount.toLocaleString('en-US')} to <@${payMatch[3]}>. Used ${result.walletPaid.toLocaleString('en-US')} from your wallet and ${result.bankPaid.toLocaleString('en-US')} from your bank. Remaining owner balances: wallet ${result.walletAfter.toLocaleString('en-US')}, bank ${result.bankAfter.toLocaleString('en-US')}.`
         : result.error,
-      components: [],
-    });
+    ));
   }
   const purchaseMatch = interaction.customId.match(/^gv:business:shop_confirm:([a-f0-9]{32}):([a-f0-9]{32})$/);
   if (purchaseMatch) {
@@ -1356,12 +1508,12 @@ async function handleBusinessConfirmationButton(interaction, ctx) {
       businessId: purchaseMatch[1], guildId: interaction.guildId, buyerId: interaction.user.id,
       itemId: purchaseMatch[2], idempotencyKey: interaction.id,
     });
-    return interaction.update({
-      content: result.ok
+    return interaction.update(businessManagerPayload(
+      'Shop Purchase',
+      result.ok
         ? `Purchase complete: **${result.item.name}** for ${result.total.toLocaleString('en-US')}.`
         : result.error,
-      components: [],
-    });
+    ));
   }
   return null;
 }

@@ -95,7 +95,7 @@ function businessCounts(db, businessId) {
   `).get(businessId);
   const items = db.prepare(`
     SELECT COUNT(*) AS count FROM business_shop_items
-    WHERE business_id = ? AND active = 1 AND stock != 0
+    WHERE business_id = ? AND active = 1 AND deleted = 0 AND stock != 0
   `).get(businessId).count;
   return {
     employees,
@@ -122,6 +122,7 @@ function createBusiness(db, { guildId, ownerId, ...profile }, now = new Date().t
   const defaults = [
     ['Apply for a Job', '📝', 'primary', 'apply', ''],
     ['Worker Panel', '👷', 'secondary', 'worker', ''],
+    ['Contact Staff', '🎫', 'secondary', 'contact', ''],
   ];
   try {
     const result = db.transaction(() => {
@@ -601,7 +602,7 @@ function createBusinessShopItem(db, { businessId, ownerId, name, description = '
   const itemId = makeId();
   try {
     const result = db.transaction(() => {
-      const count = db.prepare('SELECT COUNT(*) AS count FROM business_shop_items WHERE business_id = ?')
+      const count = db.prepare('SELECT COUNT(*) AS count FROM business_shop_items WHERE business_id = ? AND deleted = 0')
         .get(businessId).count;
       if (count >= 25) return { ok: false, error: 'A business can have up to 25 shop items.' };
       db.prepare(`
@@ -621,11 +622,60 @@ function createBusinessShopItem(db, { businessId, ownerId, name, description = '
   return { ok: true, item: db.prepare('SELECT * FROM business_shop_items WHERE item_id = ?').get(itemId) };
 }
 
+function updateBusinessShopItem(db, { businessId, ownerId, itemId, name, description = '', price, stock }, now = new Date().toISOString()) {
+  const cleanName = String(name ?? '').trim();
+  const cleanDescription = String(description ?? '').trim();
+  if (!cleanName || cleanName.length > 80 || cleanDescription.length > 500) {
+    return { ok: false, error: 'Shop item names must be 1–80 characters and descriptions 500 characters or fewer.' };
+  }
+  if (!Number.isSafeInteger(price) || price < 1 || price > ECONOMY_MAX_BALANCE) {
+    return { ok: false, error: `Prices must be between 1 and ${ECONOMY_MAX_BALANCE.toLocaleString('en-US')}.` };
+  }
+  if (!Number.isSafeInteger(stock) || stock < -1 || stock > 1_000_000) {
+    return { ok: false, error: 'Stock must be -1 for unlimited or between 0 and 1,000,000.' };
+  }
+  try {
+    const updated = db.transaction(() => {
+      const changed = db.prepare(`
+        UPDATE business_shop_items
+        SET name = ?, description = ?, price = ?, stock = ?, updated_at = ?
+        WHERE item_id = ? AND business_id = ? AND deleted = 0
+          AND EXISTS (SELECT 1 FROM businesses WHERE business_id = ? AND owner_id = ?)
+      `).run(cleanName, cleanDescription, price, stock, now, itemId, businessId, businessId, ownerId);
+      if (!changed.changes) return false;
+      insertBusinessAudit(db, businessId, ownerId, 'shop_item_updated', { itemId, name: cleanName, price, stock }, now);
+      return true;
+    })();
+    if (!updated) return { ok: false, error: 'That item is unavailable or you do not own this business.' };
+  } catch (error) {
+    if (String(error.message).includes('business_shop_items.business_id, business_shop_items.name')) {
+      return { ok: false, error: 'A shop item with that name already exists.' };
+    }
+    throw error;
+  }
+  return { ok: true, item: db.prepare('SELECT * FROM business_shop_items WHERE item_id = ?').get(itemId) };
+}
+
+function removeBusinessShopItem(db, { businessId, ownerId, itemId }, now = new Date().toISOString()) {
+  const removed = db.transaction(() => {
+    const changed = db.prepare(`
+      UPDATE business_shop_items SET active = 0, deleted = 1, updated_at = ?
+      WHERE item_id = ? AND business_id = ? AND deleted = 0
+        AND EXISTS (SELECT 1 FROM businesses WHERE business_id = ? AND owner_id = ?)
+    `).run(now, itemId, businessId, businessId, ownerId);
+    if (!changed.changes) return false;
+    insertBusinessAudit(db, businessId, ownerId, 'shop_item_deleted', { itemId }, now);
+    return true;
+  })();
+  if (!removed) return { ok: false, error: 'That item is unavailable or you do not own this business.' };
+  return { ok: true };
+}
+
 function setBusinessShopItemActive(db, { businessId, ownerId, itemId, active }, now = new Date().toISOString()) {
   const updated = db.transaction(() => {
     const changed = db.prepare(`
       UPDATE business_shop_items SET active = ?, updated_at = ?
-      WHERE item_id = ? AND business_id = ?
+      WHERE item_id = ? AND business_id = ? AND deleted = 0
         AND EXISTS (SELECT 1 FROM businesses WHERE business_id = ? AND owner_id = ?)
     `).run(active ? 1 : 0, now, itemId, businessId, businessId, ownerId);
     if (!changed.changes) return false;
@@ -639,7 +689,7 @@ function setBusinessShopItemActive(db, { businessId, ownerId, itemId, active }, 
 function listBusinessShopItems(db, businessId, { activeOnly = true } = {}) {
   return db.prepare(`
     SELECT * FROM business_shop_items
-    WHERE business_id = ? ${activeOnly ? 'AND active = 1 AND stock != 0' : ''}
+    WHERE business_id = ? AND deleted = 0 ${activeOnly ? 'AND active = 1 AND stock != 0' : ''}
     ORDER BY name
     LIMIT 25
   `).all(businessId);
@@ -655,7 +705,7 @@ function purchaseBusinessItem(db, { businessId, guildId, buyerId, itemId, quanti
     const item = db.prepare(`
       SELECT i.*, b.status AS business_status, b.owner_id, b.name AS business_name
       FROM business_shop_items i JOIN businesses b ON b.business_id = i.business_id
-      WHERE i.item_id = ? AND i.business_id = ? AND b.guild_id = ?
+      WHERE i.item_id = ? AND i.business_id = ? AND b.guild_id = ? AND i.deleted = 0
     `).get(itemId, businessId, guildId);
     if (!item || !item.active || item.business_status !== 'open') return { ok: false, error: 'This business item is not available right now.' };
     if (item.owner_id === buyerId) return { ok: false, error: 'Business owners cannot buy items from their own shop.' };
@@ -742,10 +792,12 @@ module.exports = {
   purchaseBusinessItem,
   rateBusiness,
   releaseBusinessLock,
+  removeBusinessShopItem,
   saveBusinessCustomFields,
   setBusinessJobActive,
   setBusinessShopItemActive,
   setBusinessStatus,
+  updateBusinessShopItem,
   updateBusinessProfile,
   validateProfile,
 };

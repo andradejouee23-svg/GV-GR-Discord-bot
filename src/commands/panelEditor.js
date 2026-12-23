@@ -10,6 +10,8 @@ const {
   LabelBuilder,
   MessageFlags,
   ModalBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   StringSelectMenuBuilder,
   StickerFormatType,
   TextDisplayBuilder,
@@ -111,7 +113,7 @@ const panelDefinitions = {
   },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
   business_hub: {
-    label: 'Business Create / Manage Hub',
+    label: 'Business Hub',
     title: '🏢 GV GR • BUSINESS HUB',
     description: 'Create a business, publish a listing, hire employees, manage payroll, and run a business shop.',
     color: '#4388D1',
@@ -120,7 +122,7 @@ const panelDefinitions = {
     buttonPosition: 'inside',
   },
   business_listing: {
-    label: 'Public Business Listing',
+    label: 'Business Listing',
     title: '{{business_name}}',
     description: '{{business_description}}',
     color: '#4388D1',
@@ -386,7 +388,9 @@ function getPanelEditorConfig(db, panelKey) {
     buttonDividerEnabled: row?.button_divider_enabled == null
       ? Boolean(defaults.buttonDividerEnabled)
       : Boolean(row.button_divider_enabled),
-    buttonPosition: ['inside', 'outside'].includes(row?.button_position) ? row.button_position : defaults.buttonPosition ?? 'auto',
+    buttonPosition: ['business_hub', 'business_listing'].includes(panelKey)
+      ? 'inside'
+      : ['inside', 'outside'].includes(row?.button_position) ? row.button_position : defaults.buttonPosition ?? 'auto',
     fields: row ? JSON.parse(row.fields_json ?? '[]') : [],
     fieldsReplace: Boolean(row?.fields_replace),
     buttonLabels: row ? JSON.parse(row.button_labels_json) : [],
@@ -671,10 +675,7 @@ function panelLayoutMenu(draft) {
     { label: 'Hide divider before buttons', value: 'button_divider_off' },
   ];
   if (['business_hub', 'business_listing'].includes(draft.panel_key)) {
-    options.push(
-      { label: 'Business buttons: inside panel', value: 'business_buttons_inside', default: data.buttonPosition !== 'outside' },
-      { label: 'Business buttons: outside panel', value: 'business_buttons_outside', default: data.buttonPosition === 'outside' },
-    );
+    options.push({ label: 'Business buttons: inside panel', value: 'business_buttons_inside', default: true });
   }
   if (reviewablePanelKeys.has(draft.panel_key)) {
     options.push(
@@ -878,7 +879,7 @@ function normalizeEditorV2Payload(interaction, draft, payload) {
   if (payload?.embeds?.length) payload = convertEmbedPayload(payload, 'outside', draft?.data ?? {});
   const status = payload?.content;
   delete payload.content;
-  if (payload?.embeds) payload.embeds = [];
+  delete payload.embeds;
   payload.flags = (payload.flags ?? 0) | MessageFlags.IsComponentsV2;
   if (status) {
     const container = payload.components?.find((component) =>
@@ -886,12 +887,12 @@ function normalizeEditorV2Payload(interaction, draft, payload) {
     if (container) {
       container.components.unshift(
         new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
-        new TextDisplayBuilder().setContent(safeText(status, 3500)),
+        new TextDisplayBuilder().setContent(String(status).slice(0, 3500)),
       );
     } else {
       payload.components = [
         new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info)
-          .addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(status, 3500))),
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(String(status).slice(0, 3500))),
         ...(payload.components ?? []),
       ];
     }
@@ -2069,7 +2070,6 @@ async function handlePanelEditorSelect(interaction, ctx) {
       button_divider_on: ['buttonDividerEnabled', true],
       button_divider_off: ['buttonDividerEnabled', false],
       business_buttons_inside: ['buttonPosition', 'inside'],
-      business_buttons_outside: ['buttonPosition', 'outside'],
     };
     if (!options[option]) {
       const payload = { content: 'Choose a valid image or button divider option.', ephemeral: true };
@@ -2732,6 +2732,7 @@ module.exports = {
   appendPanelRoleGateButton,
   applyPanelButtonPosition,
   getPanelEditorConfig,
+  normalizeEditorV2Payload,
   ensurePanelHeader,
   removeStoredPanelHeader,
   refreshExistingPanel,

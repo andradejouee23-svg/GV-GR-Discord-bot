@@ -41,6 +41,6 @@ test('legacy embeds are converted before refreshing a Components V2 interaction'
   }, 'outside', {});
 
   assert.equal(Boolean(converted.flags & MessageFlags.IsComponentsV2), true);
-  assert.deepEqual(converted.embeds, []);
+  assert.equal('embeds' in converted, false);
   assert.ok(converted.components.length > 0);
 });

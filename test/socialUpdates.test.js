@@ -165,7 +165,7 @@ test('social update payload renders author, title, thumbnail, counts, and link',
     assert.equal(likeButton.data.emoji.name, '❤️');
     assert.doesNotMatch(serialized, /Viewer\/Play count|Follower count/);
     assert.equal(payload.flags, require('discord.js').MessageFlags.IsComponentsV2);
-    assert.deepEqual(payload.embeds, []);
+    assert.equal('embeds' in payload, false);
     assert.equal(payload.components[0].toJSON().components[0].accessory.media.url,
       'https://cdn.example.com/tiktok-avatar.png');
   });
@@ -238,7 +238,7 @@ test('social update payload renders author, title, thumbnail, counts, and link',
   assert.equal(likeButton.data.label, undefined);
   assert.equal(likeButton.data.emoji.name, '❤️');
   assert.equal(payload.flags, require('discord.js').MessageFlags.IsComponentsV2);
-  assert.deepEqual(payload.embeds, []);
+  assert.equal('embeds' in payload, false);
   const container = payload.components[0].toJSON();
   assert.equal(container.components[0].accessory.media.url, 'https://cdn.example.com/avatar.png');
   const gallery = container.components.find((component) => component.type === 12);
@@ -366,7 +366,7 @@ test('social panels share the divider layout and Twitch uses purple with one hea
     .map((component) => component.content);
 
   assert.equal(payload.flags, require('discord.js').MessageFlags.IsComponentsV2);
-  assert.deepEqual(payload.embeds, []);
+  assert.equal('embeds' in payload, false);
   assert.equal(container.accent_color, 0x9146FF);
   assert.match(componentText[0], /## Greenville Roleplay/);
   assert.match(componentText[1], /GV GR is now live on Twitch · GV GR/);

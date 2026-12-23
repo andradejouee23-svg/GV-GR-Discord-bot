@@ -7,6 +7,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   EmbedBuilder,
   MessageFlags,
   StickerFormatType,
@@ -22,6 +23,7 @@ const {
   handlePanelEditorChannelSelect,
   handlePanelEditorModal,
   handlePanelEditorSelect,
+  normalizeEditorV2Payload,
   openPanelEditorForPanel,
   handlePermanentRoleGateButton,
   panelDefinitions,
@@ -83,6 +85,21 @@ function managerInteraction(env, properties = {}) {
   };
 }
 
+test('Components V2 editor updates omit the forbidden legacy embeds field', () => {
+  const converted = normalizeEditorV2Payload({
+    message: { flags: { has: () => true } },
+  }, {}, {
+    flags: MessageFlags.IsComponentsV2,
+    embeds: [],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('editor:test').setLabel('Test').setStyle(ButtonStyle.Primary),
+    )],
+  });
+
+  assert.equal(converted.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
+  assert.equal('embeds' in converted, false);
+});
+
 test('selecting Components V2 business panels opens a separate private editor response', async (t) => {
   const env = setup(t);
   for (const panelKey of ['business_hub', 'business_listing']) {
@@ -98,11 +115,69 @@ test('selecting Components V2 business panels opens a separate private editor re
     assert.equal('content' in selectorUpdate, false);
     assert.equal('embeds' in selectorUpdate, false);
     assert.ok(selectorUpdate.flags & MessageFlags.IsComponentsV2);
+    assert.equal('embeds' in selectorUpdate, false);
     assert.ok(JSON.stringify(selectorUpdate.components).includes('editor opened in a private panel below'));
     assert.ok(privateEditor.flags & MessageFlags.IsComponentsV2);
     assert.ok(privateEditor.flags & MessageFlags.Ephemeral);
     assert.ok(privateEditor.components.length > 0);
   }
+});
+
+test('Business Listing editor selects and saves a forum target, keeping listing buttons inside the panel', async (t) => {
+  const env = setup(t);
+  const business = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Editor Forum Market',
+    logoUrl: 'https://example.com/logo.png',
+  });
+  assert.equal(business.ok, true, business.error);
+
+  const forumId = '1666064708795306161';
+  const forum = {
+    id: forumId,
+    guildId: config.SERVER_ID,
+    type: ChannelType.GuildForum,
+    isTextBased: () => true,
+    threads: { create: async () => ({ id: 'listing-thread' }) },
+  };
+  env.client.channels.fetch = async (id) => id === forumId ? forum : null;
+  let preview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: 'gv:panel_editor:select',
+    values: ['business_listing'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+
+  const channelSelect = preview.components.flatMap((component) => component.components ?? [])
+    .flatMap((component) => component.components ?? [component])
+    .find((component) => component.data?.custom_id?.startsWith('gv:panel_editor:channel:'));
+  assert.ok(channelSelect);
+  assert.ok(channelSelect.data.channel_types.includes(ChannelType.GuildForum));
+  const draftId = env.db.prepare("SELECT draft_id FROM panel_editor_drafts WHERE panel_key = 'business_listing'")
+    .get().draft_id;
+  assert.equal(JSON.parse(env.db.prepare('SELECT data_json FROM panel_editor_drafts WHERE draft_id = ?')
+    .get(draftId).data_json).buttonPosition, 'inside');
+  await handlePanelEditorChannelSelect(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: `gv:panel_editor:channel:${draftId}`,
+    values: [forumId],
+    deferUpdate: async () => {},
+    editReply: async (payload) => payload,
+  }), { db: env.db });
+  await handlePanelEditorButton(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: `gv:panel_editor:save:${draftId}`,
+    deferUpdate: async () => {},
+    editReply: async (payload) => payload,
+  }), { db: env.db });
+
+  assert.equal(getConfigValue(env.db, 'BUSINESS_LISTING_FORUM_ID'), forumId);
+  assert.equal(env.db.prepare('SELECT public_thread_id FROM businesses WHERE business_id = ?')
+    .get(business.business.business_id).public_thread_id, 'listing-thread');
+  assert.equal(getPanelEditorConfig(env.db, 'business_listing').buttonPosition, 'inside');
 });
 
 test('Business Hub and Listing text editors accept optional titles and expose owner fields as variables', async (t) => {
@@ -1552,7 +1627,7 @@ test('Town Jobs editor changes text, image placement, and button layout', async 
   assert.equal(env.edits.length, 1);
   const rendered = env.edits[0];
   assert.equal(rendered.flags, 32768);
-  assert.deepEqual(rendered.embeds, []);
+  assert.equal('embeds' in rendered, false);
   const container = rendered.components[0].toJSON();
   assert.equal(container.components[0].items[0].media.url, 'https://example.com/town-jobs.png');
   const display = container.components.filter((component) => component.type === 10).map((component) => component.content).join('\n');
@@ -1988,7 +2063,7 @@ test('Panel Editor channel selection acknowledges before authorization and updat
       const env = setup(t);
       const preview = await renderPanelPayload(env.db, 'social_update_twitch', env.client);
       assert.equal(preview.flags, require('discord.js').MessageFlags.IsComponentsV2);
-      assert.deepEqual(preview.embeds, []);
+      assert.equal('embeds' in preview, false);
       assert.equal(preview.components[0].toJSON().accent_color, 0x9146FF);
       assert.match(JSON.stringify(preview), /"url":"https:\/\/www\.twitch\.tv\/gvgr"/);
       assert.match(JSON.stringify(preview), /is now live on Twitch/);

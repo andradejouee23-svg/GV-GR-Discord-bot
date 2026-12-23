@@ -1334,7 +1334,6 @@ function economyPanelPayloadFromEmbed(embed, components, accentColor, {
   for (const row of components) container.addActionRowComponents(row);
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
   };
@@ -2230,7 +2229,7 @@ function connectFourChallengePayload(db, match) {
     new ButtonBuilder().setCustomId(`gv:economy:c4_join:${match.match_id}`).setLabel('Join Challenge').setEmoji('⚔️').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId(`gv:economy:c4_cancel:${match.match_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
   ));
-  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
+  return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
 
 function connectFourActiveComponents(match) {
@@ -2282,7 +2281,7 @@ function connectFourActivePayload(db, match) {
     `**Current Turn:** <@${match.turn_user_id}>  •  **Moves:** ${match.move_count}\n**Entry Fee:** ${formatCurrency(match.entry_fee, settings.currencyName)}  •  **Prize Pool:** ${formatCurrency(match.prize_pool, settings.currencyName)}\n**Turn Timer:** ${connectFourTimerText(match)}  •  **Match:** \`${match.match_id.slice(0, 8)}\``,
   ));
   for (const row of connectFourActiveComponents(match)) container.addActionRowComponents(row);
-  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
+  return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
 
 function connectFourCompletedPayload(db, match) {
@@ -2304,7 +2303,7 @@ function connectFourCompletedPayload(db, match) {
   ));
   container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(connectFourBoardText(getBoard(match))));
-  return { flags: MessageFlags.IsComponentsV2, embeds: [], components: [container], allowedMentions: { parse: [] } };
+  return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
 
 function gameBetModal(gameType) {
@@ -3457,6 +3456,7 @@ async function handleEconomyManagementSelect(interaction, ctx) {
       )],
     });
   }
+
   if (interaction.customId !== 'gv:economy:staff:product-select') return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const itemId = interaction.values[0];
@@ -3476,6 +3476,16 @@ async function handleEconomyManagementSelect(interaction, ctx) {
       new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('gv:economy:staff:products').setLabel('Back to Products').setStyle(ButtonStyle.Secondary)),
     ],
   });
+}
+
+async function handleEconomyUserSelect(interaction, ctx) {
+  if (interaction.customId === 'gv:economy:transfer:recipient') {
+    return handleTransferUserSelect(interaction);
+  }
+  if (interaction.customId === 'gv:economy:staff:reset-person-select') {
+    return handleEconomyManagementSelect(interaction, ctx);
+  }
+  return null;
 }
 
 async function handleEconomyLeaderboard(interaction, ctx, ranking = 'wealth') {
@@ -3647,7 +3657,6 @@ function economyPublicLeaderboardPayload(db, page = 0, variables = {}) {
   if (panelSettings.buttonPosition === 'outside') {
     return {
       flags: MessageFlags.IsComponentsV2,
-      embeds: [],
       components: [container, ...reviewButtonRows],
       allowedMentions: { parse: [] },
     };
@@ -3655,7 +3664,6 @@ function economyPublicLeaderboardPayload(db, page = 0, variables = {}) {
   for (const row of reviewButtonRows) container.addActionRowComponents(row);
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
   };
@@ -4242,6 +4250,7 @@ module.exports = {
   handleEconomyModal,
   handleEconomyManagementButton,
   handleEconomyManagementSelect,
+  handleEconomyUserSelect,
   handleShopPurchaseRoleSelect,
   handleTransferUserSelect,
   listShopItems,

@@ -174,7 +174,6 @@ function townJobsPanelPayload(db, variables = {}) {
   for (const row of actionRows) container.addActionRowComponents(row);
   return applyPanelButtonPosition({
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
   }, settings.buttonPosition, settings);

@@ -501,7 +501,6 @@ function testingQuestionPayload(panel, questions, draft) {
   container.addActionRowComponents(new ActionRowBuilder().addComponents(buttons));
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     ephemeral: true,
   };
@@ -614,7 +613,6 @@ function testingResultPayload(
   }
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
   };
@@ -807,7 +805,6 @@ async function handleTestingPanelAnswer(interaction, ctx) {
     ctx.db.prepare('DELETE FROM testing_panel_drafts WHERE draft_id = ?').run(draftId);
     return interaction.update({
       flags: MessageFlags.IsComponentsV2,
-      embeds: [],
       components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.warning)
         .addTextDisplayComponents(new TextDisplayBuilder()
           .setContent('## This Testing Panel is no longer available.'))],
@@ -822,7 +819,6 @@ async function handleTestingPanelAnswer(interaction, ctx) {
     ctx.db.prepare('DELETE FROM testing_panel_drafts WHERE draft_id = ?').run(draftId);
     return interaction.update({
       flags: MessageFlags.IsComponentsV2,
-      embeds: [],
       components: [new ContainerBuilder().setAccentColor(passed ? config.EMBED_COLORS.active : config.EMBED_COLORS.error)
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(
           `## Preview complete: ${passed ? 'PASS' : 'FAIL'}\n\nScore ${score}/${questions.length} • Passing score ${panel.passing_score}. No result was recorded and no role was granted.`,

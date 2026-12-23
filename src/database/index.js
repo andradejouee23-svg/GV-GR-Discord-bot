@@ -972,6 +972,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       price INTEGER NOT NULL CHECK(price BETWEEN 1 AND 50000000000),
       stock INTEGER NOT NULL DEFAULT -1 CHECK(stock >= -1),
       active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+      deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       UNIQUE(business_id, name)
@@ -1007,7 +1008,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       label TEXT NOT NULL,
       emoji TEXT NOT NULL DEFAULT '',
       style TEXT NOT NULL DEFAULT 'secondary' CHECK(style IN ('primary', 'secondary', 'success', 'danger')),
-      action_type TEXT NOT NULL CHECK(action_type IN ('apply', 'worker', 'shop', 'link')),
+      action_type TEXT NOT NULL CHECK(action_type IN ('apply', 'worker', 'shop', 'contact', 'link')),
       action_value TEXT NOT NULL DEFAULT '',
       PRIMARY KEY(business_id, position)
     );
@@ -1625,6 +1626,35 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const shopColumns = new Set(db.pragma('table_info(economy_shop_items)').map((column) => column.name));
   if (!shopColumns.has('deleted')) {
     db.exec('ALTER TABLE economy_shop_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1))');
+  }
+  const businessShopColumns = new Set(db.pragma('table_info(business_shop_items)').map((column) => column.name));
+  if (!businessShopColumns.has('deleted')) {
+    db.exec('ALTER TABLE business_shop_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1))');
+  }
+  const businessPanelActionsSchema = db.prepare(`
+    SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'business_panel_actions'
+  `).get()?.sql ?? '';
+  if (!businessPanelActionsSchema.includes("'contact'")) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE business_panel_actions_migrated (
+          business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+          position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
+          label TEXT NOT NULL,
+          emoji TEXT NOT NULL DEFAULT '',
+          style TEXT NOT NULL DEFAULT 'secondary' CHECK(style IN ('primary', 'secondary', 'success', 'danger')),
+          action_type TEXT NOT NULL CHECK(action_type IN ('apply', 'worker', 'shop', 'contact', 'link')),
+          action_value TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY(business_id, position)
+        );
+        INSERT INTO business_panel_actions_migrated
+          (business_id, position, label, emoji, style, action_type, action_value)
+        SELECT business_id, position, label, emoji, style, action_type, action_value
+        FROM business_panel_actions;
+        DROP TABLE business_panel_actions;
+        ALTER TABLE business_panel_actions_migrated RENAME TO business_panel_actions;
+      `);
+    })();
   }
   if (!shopColumns.has('fulfillment_role_id')) {
     db.exec('ALTER TABLE economy_shop_items ADD COLUMN fulfillment_role_id TEXT');

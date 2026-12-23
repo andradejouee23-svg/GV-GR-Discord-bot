@@ -193,7 +193,6 @@ function ticketPublicPayload(db, ticket, now = new Date()) {
   }
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: panel.buttonPosition === 'outside' ? [container, ...actionRows] : [container],
     allowedMentions: { parse: [] },
   };
@@ -729,7 +728,6 @@ function policeDashboardPayload(db, variables = {}) {
   for (const row of customized.components) container.addActionRowComponents(row);
   return applyPanelButtonPosition({
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
   }, data.buttonPosition, data);

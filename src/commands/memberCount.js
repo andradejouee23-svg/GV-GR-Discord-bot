@@ -14,7 +14,6 @@ function memberCountPayload(guild) {
     ));
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
   };

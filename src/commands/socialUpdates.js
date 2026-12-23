@@ -841,7 +841,6 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
     container.addActionRowComponents(actionRow);
     return {
       flags: MessageFlags.IsComponentsV2,
-      embeds: [],
       components: [container],
       allowedMentions: { parse: [] },
     };

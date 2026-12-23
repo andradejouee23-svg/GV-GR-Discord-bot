@@ -353,7 +353,6 @@ function panelPreviewPayload(db, panel, { disabled = false, includeActionDetails
   });
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: panelComponentsV2Payload(db, panel, actions, { disabled, includeActionDetails, variables }),
     allowedMentions: { parse: [] },
   };
@@ -465,7 +464,6 @@ function customPanelInteractionUpdatePayload(interaction, content, rows = []) {
     rows.forEach((row) => container.addActionRowComponents(row));
     return {
       flags: MessageFlags.IsComponentsV2,
-      embeds: [],
       components: [container],
     };
   }
@@ -1064,7 +1062,6 @@ function reactionGatePromptPayload(db, gate, interaction) {
   container.addActionRowComponents(new ActionRowBuilder().addComponents(linkButton));
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     ephemeral: true,
     allowedMentions: { parse: [] },
@@ -1125,7 +1122,6 @@ function reactionClaimPromptPayload(gate) {
     ));
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { parse: [] },
   };
@@ -1548,7 +1544,6 @@ function supportTicketPayload(ticket, staffRoleIds, disabled = false) {
   ));
   return {
     flags: MessageFlags.IsComponentsV2,
-    embeds: [],
     components: [container],
     allowedMentions: { users: [ticket.user_id], roles: staffRoleIds },
   };

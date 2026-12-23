@@ -195,7 +195,7 @@ test('management can create and edit a custom panel and save validated buttons',
   const blankTitleModal = await handleCustomPanelButton(blankTitleEdit, { db });
   assert.equal(blankTitleModal.components[1].components[0].value, undefined);
   const blankTitlePreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panel.panel_id));
-  assert.deepEqual(blankTitlePreview.embeds, []);
+  assert.equal('embeds' in blankTitlePreview, false);
   assert.doesNotMatch(JSON.stringify(blankTitlePreview.components[0].toJSON()), /## Player tools/);
 });
 
@@ -1110,7 +1110,7 @@ test('custom panels can position buttons and independently add image and button 
   assert.equal(savedPanel.button_divider_enabled, 1);
   const preview = panelPreviewPayload(db, savedPanel);
   assert.equal(preview.flags, MessageFlags.IsComponentsV2);
-  assert.deepEqual(preview.embeds, []);
+  assert.equal('embeds' in preview, false);
   const children = preview.components[0].toJSON().components;
   assert.equal(children.filter((component) => component.type === 14).length, 2, 'expected independent image and button dividers');
   assert.ok(children.findIndex((component) => component.type === 12)
@@ -1311,7 +1311,7 @@ test('custom panel preview and layout acknowledge with the matching interaction 
   assert.equal(layoutDeferred, true);
   assert.ok(layoutReply);
   assert.equal(layoutReply.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
-  assert.deepEqual(layoutReply.embeds, []);
+  assert.equal('embeds' in layoutReply, false);
   const layoutChildren = layoutReply.components[0].toJSON().components;
   const layoutText = layoutChildren.filter((component) => component.type === 10);
   const layoutControls = layoutChildren.filter((component) => component.type === 1)
@@ -1329,7 +1329,7 @@ test('custom panel preview and layout acknowledge with the matching interaction 
   };
   await handleCustomPanelSelect(layoutSelect, { db });
   assert.equal(savedLayout.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
-  assert.deepEqual(savedLayout.embeds, []);
+  assert.equal('embeds' in savedLayout, false);
 
   let detailsPayload;
   const layoutBack = {
@@ -1339,7 +1339,7 @@ test('custom panel preview and layout acknowledge with the matching interaction 
   };
   await handleCustomPanelButton(layoutBack, { db });
   assert.equal(detailsPayload.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
-  assert.deepEqual(detailsPayload.embeds, []);
+  assert.equal('embeds' in detailsPayload, false);
 });
 
 test('panel publishing acknowledges channel selections before authorization and reports denials', async (t) => {

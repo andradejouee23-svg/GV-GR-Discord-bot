@@ -36,7 +36,7 @@ const {
   handleTownJobsManagementModal,
   handleTownJobsManagementSelect,
 } = require('./commands/townJobs');
-const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleShopPurchaseRoleSelect, handleTransferUserSelect, processConnectFourTimers, processDailyStartupBonus, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
+const { handleEconomyCommand, handleEconomyGameSelect, handleEconomyManagementButton, handleEconomyManagementSelect, handleEconomyModal, handleEconomyUserSelect, handleShopPurchaseRoleSelect, processConnectFourTimers, processDailyStartupBonus, processEconomyCashDrops, processEconomyDailyPanel } = require('./commands/economy');
 const { handleGiveawayButton, handleGiveawayCommand, processGiveaways } = require('./commands/giveaways');
 const {
   handleTestingPanelAnswer,
@@ -446,7 +446,10 @@ if (requireSetup()) {
         return handleManagementShiftActionSelect(interaction, context);
       }
       if (interaction.isUserSelectMenu()) {
-        if (interaction.customId === 'gv:economy:transfer:recipient') return handleTransferUserSelect(interaction);
+        if (interaction.customId === 'gv:economy:transfer:recipient'
+          || interaction.customId === 'gv:economy:staff:reset-person-select') {
+          return handleEconomyUserSelect(interaction, context);
+        }
         if (['gv:police:license:select', 'gv:police:create_ticket:select'].includes(interaction.customId)) {
           return handlePoliceUserSelect(interaction, context);
         }
