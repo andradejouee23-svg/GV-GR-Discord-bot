@@ -380,32 +380,41 @@ function editorPayload(draft) {
       { label: 'Edit title, description, image, and color', value: 'content' },
       { label: 'Edit additional sections', value: 'sections' },
       { label: 'Manage buttons', value: 'buttons' },
+      { label: 'Add a button', value: 'add_button' },
       { label: 'Choose panel layout', value: 'layout' },
       { label: 'Set destination channel', value: 'destination' },
       { label: `Toggle @everyone (${data.mentionEveryone ? 'on' : 'off'})`, value: 'mention' },
     );
-  const controls = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`gv:ann:preview:${draft.id}`).setLabel('Preview').setEmoji('👁️').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(`gv:ann:publish:${draft.id}`).setLabel('Review & Publish').setEmoji('📣').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`gv:ann:save_defaults:${draft.id}`).setLabel('Save as Default').setEmoji('💾').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId(`gv:ann:cancel:${draft.id}`).setLabel('Discard').setStyle(ButtonStyle.Danger),
-  );
+  const controls = [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`gv:ann:add_button:${draft.id}`).setLabel('Add Button').setEmoji('➕').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`gv:ann:preview:${draft.id}`).setLabel('Preview').setEmoji('👁️').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`gv:ann:publish:${draft.id}`).setLabel('Review & Publish').setEmoji('📣').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`gv:ann:save_defaults:${draft.id}`).setLabel('Save as Default').setEmoji('💾').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`gv:ann:cancel:${draft.id}`).setLabel('Discard').setStyle(ButtonStyle.Danger),
+    ),
+    new ActionRowBuilder().addComponents(new ButtonBuilder()
+      .setCustomId(`gv:ann:action_guide:${draft.id}`)
+      .setLabel('Button Action Guide')
+      .setEmoji('📖')
+      .setStyle(ButtonStyle.Secondary)),
+  ];
   return {
     content: `**${templateLabels[data.template] ?? 'Announcement'} draft** · Expires in 15 minutes`,
     embeds: [makeEmbed(config.EMBED_COLORS.info, data.title || 'Untitled Announcement',
       `**Destination:** ${destination}\n**@everyone:** ${data.mentionEveryone ? 'Enabled' : 'Disabled'}\n**Buttons:**\n${buttonSummary}${pending ? `\n\n${pending} optional link button(s) need a URL or can be removed.` : ''}`)],
-    components: [new ActionRowBuilder().addComponents(menu), controls],
+    components: [new ActionRowBuilder().addComponents(menu), ...controls],
     ephemeral: true,
   };
 }
 
 function editorButtonMenu(draft) {
   const options = [
-    { label: 'Add link button', value: 'add_link' },
-    { label: 'Add channel button', value: 'add_channel' },
-    { label: 'Add role contact button', value: 'add_role' },
-    { label: 'Add private DM button', value: 'add_private' },
-    { label: 'Add economy reward button', value: 'add_reward' },
+    { label: 'Add link button', value: 'add_link', description: 'Open an HTTPS destination.' },
+    { label: 'Add channel button', value: 'add_channel', description: 'Link to a text channel in this server.' },
+    { label: 'Add role contact button', value: 'add_role', description: 'Grant an eligible server role.' },
+    { label: 'Add private DM button', value: 'add_private', description: 'Send a private message to the clicker.' },
+    { label: 'Add economy reward button', value: 'add_reward', description: 'Give a cooldown-limited economy reward.' },
   ];
   draft.data.buttons.forEach((button, index) => {
     options.push({ label: `Edit ${index + 1}: ${button.label}`.slice(0, 100), value: `edit_${index}` });
@@ -423,6 +432,14 @@ function editorButtonMenu(draft) {
       new ActionRowBuilder().addComponents(new ButtonBuilder()
         .setCustomId(`gv:ann:edit:${draft.id}`).setLabel('Back to Editor').setStyle(ButtonStyle.Secondary)),
     ],
+    ephemeral: true,
+  };
+}
+
+function announcementButtonGuidePayload() {
+  return {
+    embeds: [makeEmbed(config.EMBED_COLORS.info, '📖 Announcement Button Guide',
+      '**Link** — opens a valid HTTPS URL.\n**Channel** — links to a text channel in this server.\n**Role contact** — grants the selected eligible role (the bot needs Manage Roles and a higher role).\n**Private DM** — sends the configured message only to the person who clicks.\n**Economy reward** — grants the configured amount after its per-user cooldown.\n\nUse **Add Button** or **Choose what to edit → Add a button** to start with a supported preset. You can edit or remove buttons from **Manage buttons**.')],
     ephemeral: true,
   };
 }
@@ -667,6 +684,7 @@ async function handleEditorSelect(interaction, ctx, draft) {
   if (selection === 'content') return interaction.showModal(editorModal(draft, 'content'));
   if (selection === 'sections') return interaction.showModal(editorModal(draft, 'sections'));
   if (selection === 'buttons') return replyOrUpdate(interaction, editorButtonMenu(draft));
+  if (selection === 'add_button') return replyOrUpdate(interaction, editorButtonMenu(draft));
   if (selection === 'layout') return replyOrUpdate(interaction, announcementLayoutPayload(draft));
   if (selection === 'destination') {
     const channelMenu = new ChannelSelectMenuBuilder().setCustomId(`gv:ann:destination:${draft.id}`)
@@ -871,6 +889,8 @@ async function handleButtonInteraction(interaction, ctx, draft) {
   const [,, action] = interaction.customId.split(':');
   if (action === 'preview') return replyOrUpdate(interaction, previewPayload(draft, interaction.guild.id));
   if (action === 'edit') return replyOrUpdate(interaction, editorPayload(draft));
+  if (action === 'add_button') return replyOrUpdate(interaction, editorButtonMenu(draft));
+  if (action === 'action_guide') return interaction.reply(response(announcementButtonGuidePayload()));
   if (action === 'save_defaults') {
     try {
       saveAnnouncementTemplateDefaults(ctx.db, draft.data);

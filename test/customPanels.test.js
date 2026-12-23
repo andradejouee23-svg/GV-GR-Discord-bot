@@ -132,32 +132,82 @@ test('management can create and edit a custom panel and save validated buttons',
     'End Session||danger|session_end',
   ].join('\n');
   assert.equal(parsePanelButtons(db, guildId, staffActionLines).error, undefined);
+});
 
-  const edit = managerInteraction(`gv:custom_panel:edit:${panel.panel_id}`, db, client);
+test('custom panel Add Action offers supported presets and saves a selected feature action', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'e'.repeat(32);
+  insertPanel(db, { panelId });
+  const client = {};
+
+  const groupPicker = await handleCustomPanelButton(
+    managerInteraction(`gv:custom_panel:add_action:${panelId}`, db, client),
+    { db },
+  );
+  const groupSelect = groupPicker.components[0].components[0].toJSON();
+  assert.equal(groupSelect.custom_id, `gv:custom_panel:add_action_group:${panelId}`);
+
+  const actionMenu = await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:add_action_group:${panelId}`, db, client),
+    values: ['feature_0'],
+    update: async (payload) => payload,
+  }, { db });
+  const actionSelect = actionMenu.components[0].components[0].toJSON();
+  assert.ok(actionSelect.options.some((option) => option.value === 'staff_checkin'));
+
+  let modal;
+  await handleCustomPanelSelect({
+    ...managerInteraction(`gv:custom_panel:add_action:feature_0:${panelId}`, db, client),
+    values: ['staff_checkin'],
+    showModal: async (value) => { modal = value; return value; },
+  }, { db });
+  assert.match(modal.data.custom_id, /modal:add_action_\d+:/);
+
+  await handleCustomPanelModal({
+    ...managerInteraction(modal.data.custom_id, db, client),
+    fields: {
+      getTextInputValue: (key) => ({
+        label: 'Staff Check In',
+        emoji: '🕐',
+        style: 'success',
+        action: 'staff_checkin',
+      })[key],
+    },
+  }, { db });
+  assert.deepEqual(db.prepare(`
+    SELECT label, action_type, action_value FROM custom_panel_buttons WHERE panel_id = ?
+  `).get(panelId), {
+    label: 'Staff Check In',
+    action_type: 'feature',
+    action_value: 'staff_checkin',
+  });
+
+  const edit = managerInteraction(`gv:custom_panel:edit:${panelId}`, db, client);
   edit.showModal = async (modal) => modal;
-  assert.equal((await handleCustomPanelButton(edit, { db })).toJSON().custom_id, `gv:custom_panel:modal:edit:${panel.panel_id}`);
+  assert.equal((await handleCustomPanelButton(edit, { db })).toJSON().custom_id, `gv:custom_panel:modal:edit:${panelId}`);
   const editValues = { name: 'Player panel', title: 'Player tools', description: '', color: '22AA44', footer: '' };
   await handleCustomPanelModal({
-    ...managerInteraction(`gv:custom_panel:modal:edit:${panel.panel_id}`, db, client),
+    ...managerInteraction(`gv:custom_panel:modal:edit:${panelId}`, db, client),
     fields: { getTextInputValue: (key) => editValues[key] },
   }, { db });
-  assert.equal(db.prepare('SELECT name, title FROM custom_panels WHERE panel_id = ?').get(panel.panel_id).title, 'Player tools');
+  assert.equal(db.prepare('SELECT name, title FROM custom_panels WHERE panel_id = ?').get(panelId).title, 'Player tools');
 
-  const buttonEdit = managerInteraction(`gv:custom_panel:buttons:${panel.panel_id}`, db, client);
+  const buttonEdit = managerInteraction(`gv:custom_panel:buttons:${panelId}`, db, client);
   buttonEdit.showModal = async (modal) => modal;
-  assert.equal((await handleCustomPanelButton(buttonEdit, { db })).toJSON().custom_id, `gv:custom_panel:modal:buttons:${panel.panel_id}`);
+  assert.equal((await handleCustomPanelButton(buttonEdit, { db })).toJSON().custom_id, `gv:custom_panel:modal:buttons:${panelId}`);
   await handleCustomPanelModal({
-    ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panelId}`, db, client),
     fields: { getTextInputValue: () => 'Wallet||secondary|wallet\nShop||secondary|shop', getCheckboxGroup: () => [] },
   }, { db });
-  const originalButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panel.panel_id);
+  const originalButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panelId);
   assert.equal(originalButtons.length, 2);
 
   await handleCustomPanelModal({
-    ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panelId}`, db, client),
     fields: { getTextInputValue: () => 'Shop||secondary|shop\nWallet||secondary|wallet', getCheckboxGroup: () => [] },
   }, { db });
-  const reorderedButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panel.panel_id);
+  const reorderedButtons = db.prepare('SELECT button_id, label FROM custom_panel_buttons WHERE panel_id = ? ORDER BY position').all(panelId);
   assert.deepEqual(reorderedButtons, [
     { button_id: originalButtons[1].button_id, label: 'Shop' },
     { button_id: originalButtons[0].button_id, label: 'Wallet' },
@@ -165,18 +215,18 @@ test('management can create and edit a custom panel and save validated buttons',
 
   const panelControlPreview = await handleCustomPanelSelect({
     ...managerInteraction(`gv:custom_panel:select`, db, client),
-    values: [panel.panel_id],
+    values: [panelId],
   }, { db });
   assert.ok(!panelControlPreview.components.flatMap((row) => row.components)
     .some((button) => button.data.custom_id.includes(':versions:')));
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM custom_panel_versions WHERE panel_id = ?')
-    .get(panel.panel_id).count, 0);
+    .get(panelId).count, 0);
 
   await handleCustomPanelModal({
-    ...managerInteraction(`gv:custom_panel:modal:buttons:${panel.panel_id}`, db, client),
+    ...managerInteraction(`gv:custom_panel:modal:buttons:${panelId}`, db, client),
     fields: { getTextInputValue: () => 'Website|🌐|primary|link:https://example.com/rules', getCheckboxGroup: () => [] },
   }, { db });
-  const linkPreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panel.panel_id));
+  const linkPreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId));
   const linkButton = linkPreview.components.flatMap((component) => component.components ?? [])
     .find((component) => component.data?.style === 5);
   assert.equal(linkButton.toJSON().style, 5);
@@ -187,14 +237,14 @@ test('management can create and edit a custom panel and save validated buttons',
   assert.match(parsePanelButtons(db, guildId, `Long URL||primary|link:${maximumUrl}x`).error, /valid HTTPS URL/i);
 
   await handleCustomPanelModal({
-    ...managerInteraction(`gv:custom_panel:modal:edit:${panel.panel_id}`, db, client),
+    ...managerInteraction(`gv:custom_panel:modal:edit:${panelId}`, db, client),
     fields: { getTextInputValue: (key) => ({ name: 'Player panel', title: '', description: '', color: '#4388D1', footer: '' })[key] },
   }, { db });
-  const blankTitleEdit = managerInteraction(`gv:custom_panel:edit:${panel.panel_id}`, db, client);
+  const blankTitleEdit = managerInteraction(`gv:custom_panel:edit:${panelId}`, db, client);
   blankTitleEdit.showModal = async (modal) => modal.toJSON();
   const blankTitleModal = await handleCustomPanelButton(blankTitleEdit, { db });
   assert.equal(blankTitleModal.components[1].components[0].value, undefined);
-  const blankTitlePreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panel.panel_id));
+  const blankTitlePreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId));
   assert.equal('embeds' in blankTitlePreview, false);
   assert.doesNotMatch(JSON.stringify(blankTitlePreview.components[0].toJSON()), /## Player tools/);
 });

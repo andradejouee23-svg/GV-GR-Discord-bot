@@ -101,6 +101,50 @@ const panelActionGuide = [
   ['panel:atsv', 'Open the ATSV panel.'],
   ['panel:driver_license', 'Open the Driver Application panel.'],
 ];
+const otherActionGuide = [
+  ['form:PASTE_FORM_ID', 'Open an enabled Universal Form.'],
+  ['link:https://example.com', 'Open an HTTPS link.'],
+  ['role:PASTE_ROLE_ID', 'Grant an eligible server role.'],
+  ['channel:PASTE_CHANNEL_ID', 'Open a server text channel.'],
+  ['dm:Write a private message', 'Send a private direct message.'],
+  ['reply:Write a private reply', 'Show a private confirmation.'],
+  ['reply-panel:PASTE_32_CHAR_PANEL_ID', 'Reply privately with another Custom Panel.'],
+  ['reward:100', 'Credit a fixed reward once per action.'],
+  ['checkin', 'Confirm check-in and increment this panel counter.'],
+  ['support_ticket', 'Open a private support ticket.'],
+  ['reaction_gate:MESSAGE_LINK;EMOJI;PANEL_ID', 'Require a message reaction before opening a Custom Panel.'],
+  ['role_gate:ROLE_ID;reward:100', 'Require a role before running a protected action.'],
+];
+const actionPresetGroups = [
+  ...featureActionGuide.map((group, index) => ({
+    key: `feature_${index}`,
+    name: group.name,
+    actions: group.actions.map(([token, description]) => ({
+      token,
+      description,
+      label: token.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()),
+    })),
+  })),
+  {
+    key: 'panel_navigation',
+    name: 'Open another panel',
+    actions: panelActionGuide.map(([token, description]) => ({
+      token,
+      description,
+      label: description.replace(/^Open (?:the )?/, '').replace(/\.$/, ''),
+    })),
+  },
+  {
+    key: 'other_actions',
+    name: 'Links, forms, rewards & replies',
+    actions: otherActionGuide.map(([token, description]) => ({
+      token,
+      description,
+      label: token.split(':')[0].replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()),
+    })),
+  },
+];
+const allActionPresets = actionPresetGroups.flatMap((group) => group.actions);
 
 function makeId() {
   return randomUUID().replaceAll('-', '');
@@ -376,6 +420,11 @@ function panelControls(db, panel) {
       new ButtonBuilder().setCustomId(`gv:custom_panel:delete:${panelId}`).setLabel('Delete Panel').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId(`gv:custom_panel:guide:${panelId}`).setLabel('Action Guide').setStyle(ButtonStyle.Primary),
     ),
+    new ActionRowBuilder().addComponents(new ButtonBuilder()
+      .setCustomId(`gv:custom_panel:add_action:${panelId}`)
+      .setLabel('Add Action')
+      .setEmoji('➕')
+      .setStyle(ButtonStyle.Success)),
     new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId(`gv:custom_panel:rating_style:${panelId}`)
       .setPlaceholder(`Rating design: ${reviewStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}`)
@@ -384,6 +433,57 @@ function panelControls(db, panel) {
         { label: 'Framed Meter', value: 'bar', default: reviewStyle === 'bar' },
       ])),
   ];
+}
+
+function actionPresetGroupsPayload(panelId) {
+  return {
+    content: 'Choose an action group to add a prefilled button. Target-specific examples can be edited before saving.',
+    components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId(`gv:custom_panel:add_action_group:${panelId}`)
+      .setPlaceholder('Choose a button action group')
+      .addOptions(actionPresetGroups.map((group) => ({
+        label: group.name,
+        value: group.key,
+        description: `${group.actions.length} prefilled actions`,
+      }))))],
+    ephemeral: true,
+  };
+}
+
+function actionPresetPayload(panelId, group) {
+  return {
+    content: `Choose a prefilled action from **${group.name}**.`,
+    components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId(`gv:custom_panel:add_action:${group.key}:${panelId}`)
+      .setPlaceholder('Choose an action to add')
+      .addOptions(group.actions.map((action) => ({
+        label: action.label.slice(0, 100),
+        value: action.token,
+        description: action.description.slice(0, 100),
+      }))))],
+    ephemeral: true,
+  };
+}
+
+function actionPresetModal(panelId, presetIndex) {
+  const preset = allActionPresets[presetIndex];
+  if (!preset) return null;
+  const fields = [
+    ['label', 'Button label', TextInputStyle.Short, 80, preset.label],
+    ['emoji', 'Emoji (optional)', TextInputStyle.Short, 100, ''],
+    ['style', 'Style: primary/secondary/success/danger', TextInputStyle.Short, 9, 'secondary'],
+    ['action', 'Action token (edit sample IDs)', TextInputStyle.Short, 512, preset.token],
+  ];
+  return new ModalBuilder()
+    .setCustomId(`gv:custom_panel:modal:add_action_${presetIndex}:${panelId}`)
+    .setTitle('Add Prefilled Panel Action')
+    .addComponents(fields.map(([id, label, style, maxLength, value]) => {
+      const input = new TextInputBuilder().setCustomId(id).setLabel(label)
+        .setStyle(style).setMaxLength(maxLength).setRequired(id !== 'emoji');
+      if (value) input.setValue(value);
+      if (id === 'action') input.setPlaceholder('Replace any sample IDs or message content before saving.');
+      return new ActionRowBuilder().addComponents(input);
+    }));
 }
 
 function buttonGuidePayload() {
@@ -1829,7 +1929,7 @@ async function handleCustomPanelButton(interaction, ctx) {
         : customPanelDetailsPayload(ctx.db, panel, 'Panel deletion cancelled.'))
       : interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
   }
-  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|delete|guide):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|delete|guide|add_action):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This custom panel control is not recognized.', ephemeral: true });
   const [, action, panelId] = match;
   const panel = panelById(ctx.db, panelId, interaction.guildId);
@@ -1844,6 +1944,7 @@ async function handleCustomPanelButton(interaction, ctx) {
     }
   }
   if (action === 'guide') return interaction.reply(buttonGuidePayload());
+  if (action === 'add_action') return interaction.reply(actionPresetGroupsPayload(panel.panel_id));
   if (action === 'edit') return interaction.showModal(panelEditModal(panel));
   if (action === 'buttons') return interaction.showModal(buttonListModal(ctx.db, panel));
   if (action === 'dropdown') return interaction.showModal(dropdownModal(ctx.db, panel));
@@ -1914,6 +2015,23 @@ async function handleCustomPanelSelect(interaction, ctx) {
     return executePanelAction(interaction, ctx, option.action_type, option.action_value, option.option_id, panel.panel_id);
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const actionGroupMatch = interaction.customId.match(/^gv:custom_panel:add_action_group:([a-f0-9]{32})$/);
+  if (actionGroupMatch) {
+    const panel = panelById(ctx.db, actionGroupMatch[1], interaction.guildId);
+    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    const group = actionPresetGroups.find((entry) => entry.key === interaction.values[0]);
+    if (!group) return interaction.reply({ content: 'Choose a supported action group.', ephemeral: true });
+    return interaction.update(actionPresetPayload(panel.panel_id, group));
+  }
+  const actionPresetMatch = interaction.customId.match(/^gv:custom_panel:add_action:([a-z0-9_]+):([a-f0-9]{32})$/);
+  if (actionPresetMatch) {
+    const panel = panelById(ctx.db, actionPresetMatch[2], interaction.guildId);
+    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    const group = actionPresetGroups.find((entry) => entry.key === actionPresetMatch[1]);
+    const preset = group?.actions.find((entry) => entry.token === interaction.values[0]);
+    if (!preset) return interaction.reply({ content: 'Choose a supported action from this group.', ephemeral: true });
+    return interaction.showModal(actionPresetModal(panel.panel_id, allActionPresets.indexOf(preset)));
+  }
   const ratingStyleMatch = interaction.customId.match(/^gv:custom_panel:rating_style:([a-f0-9]{32})$/);
   if (ratingStyleMatch) {
     const panel = panelById(ctx.db, ratingStyleMatch[1], interaction.guildId);
@@ -2111,6 +2229,44 @@ async function handleCustomPanelModal(interaction, ctx) {
     });
     save();
     return interaction.reply(customPanelDetailsPayload(ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId), 'Panel image saved as a draft.'));
+  }
+  const addAction = interaction.customId.match(/^gv:custom_panel:modal:add_action_(\d+):([a-f0-9]{32})$/);
+  if (addAction) {
+    const panel = panelById(ctx.db, addAction[2], interaction.guildId);
+    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    const line = [
+      interaction.fields.getTextInputValue('label').trim(),
+      interaction.fields.getTextInputValue('emoji').trim(),
+      interaction.fields.getTextInputValue('style').trim().toLowerCase(),
+      interaction.fields.getTextInputValue('action').trim(),
+    ].join('|');
+    const parsed = parsePanelButtons(ctx.db, interaction.guildId, line);
+    if (parsed.error) return interaction.reply({ content: parsed.error, ephemeral: true });
+    const existingButtons = panelButtons(ctx.db, panel.panel_id).map((button) => ({
+      label: button.label,
+      emoji: button.emoji,
+      style: button.style,
+      type: button.action_type,
+      value: button.action_value,
+    }));
+    const nextButtons = [...existingButtons, ...parsed.buttons];
+    const buttonLimit = customPanelButtonLimit(
+      panel,
+      Boolean(panelDropdown(ctx.db, panel.panel_id)),
+      true,
+    );
+    if (nextButtons.length > buttonLimit) {
+      return interaction.reply({
+        content: `This layout supports at most ${buttonLimit} buttons. Remove a button or choose a simpler layout before adding this action.`,
+        ephemeral: true,
+      });
+    }
+    savePanelButtons(ctx.db, panel.panel_id, nextButtons, interaction.user.id);
+    return interaction.reply(customPanelDetailsPayload(
+      ctx.db,
+      panelById(ctx.db, panel.panel_id, interaction.guildId),
+      'Prefilled action added as a draft. Edit Buttons to reorder or change its style.',
+    ));
   }
   const buttonsMatch = interaction.customId.match(/^gv:custom_panel:modal:buttons:([a-f0-9]{32})$/);
   if (buttonsMatch) {
@@ -2341,6 +2497,7 @@ module.exports = {
   executeRoleGateAction,
   openSupportTicket,
   openCustomPanels,
+  buttonGuidePayload,
   panelLayoutPayload,
   panelPreviewPayload,
   parsePanelButtons,

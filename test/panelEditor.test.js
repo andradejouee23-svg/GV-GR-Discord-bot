@@ -85,6 +85,16 @@ function managerInteraction(env, properties = {}) {
   };
 }
 
+function flattenComponents(payload) {
+  const result = [];
+  const visit = (component) => {
+    result.push(component);
+    component.components?.forEach(visit);
+  };
+  payload.components?.forEach(visit);
+  return result;
+}
+
 test('Components V2 editor updates omit the forbidden legacy embeds field', () => {
   const converted = normalizeEditorV2Payload({
     message: { flags: { has: () => true } },
@@ -98,6 +108,16 @@ test('Components V2 editor updates omit the forbidden legacy embeds field', () =
 
   assert.equal(converted.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
   assert.equal('embeds' in converted, false);
+
+  const recovered = normalizeEditorV2Payload({
+    message: { flags: { bitfield: MessageFlags.IsComponentsV2 } },
+  }, {}, {
+    embeds: [new EmbedBuilder().setTitle('Legacy editor response')],
+    components: [],
+  });
+  assert.ok(recovered.flags & MessageFlags.IsComponentsV2);
+  assert.equal('embeds' in recovered, false);
+  assert.match(JSON.stringify(recovered.components), /Legacy editor response/);
 });
 
 test('selecting Components V2 business panels opens a separate private editor response', async (t) => {
@@ -108,7 +128,9 @@ test('selecting Components V2 business panels opens a separate private editor re
     await handlePanelEditorSelect(managerInteraction(env, {
       customId: 'gv:panel_editor:select',
       values: [panelKey],
-      update: async (payload) => { selectorUpdate = payload; return payload; },
+      deferUpdate: async function deferUpdate() { this.deferred = true; },
+      update: async () => { throw new Error('deferred selects must use editReply'); },
+      editReply: async (payload) => { selectorUpdate = payload; return payload; },
       followUp: async (payload) => { privateEditor = payload; return payload; },
     }), { db: env.db });
 
@@ -123,6 +145,96 @@ test('selecting Components V2 business panels opens a separate private editor re
   }
 });
 
+test('Panel Editor can select every panel from a Components V2 message', async (t) => {
+  const env = setup(t);
+  for (const panelKey of Object.keys(panelDefinitions)) {
+    let response;
+    let privateEditor;
+    let acknowledgements = 0;
+    await handlePanelEditorSelect(managerInteraction(env, {
+      customId: 'gv:panel_editor:select',
+      values: [panelKey],
+      message: { flags: { bitfield: MessageFlags.IsComponentsV2 } },
+      deferUpdate: async () => { acknowledgements += 1; },
+      update: async () => { throw new Error(`Panel ${panelKey} used StringSelectMenuInteraction.update()`); },
+      editReply: async (payload) => { response = payload; return payload; },
+      followUp: async (payload) => { privateEditor = payload; return payload; },
+    }), { db: env.db });
+
+    assert.equal(acknowledgements, 1, `${panelKey} selection should be acknowledged`);
+    assert.ok(response, `${panelKey} selection should update the editor message`);
+    assert.equal('embeds' in response, false, `${panelKey} response must not include legacy embeds`);
+    assert.ok(response.flags & MessageFlags.IsComponentsV2, `${panelKey} response should preserve Components V2`);
+    if (privateEditor) {
+      assert.equal('embeds' in privateEditor, false);
+      assert.ok(privateEditor.flags & MessageFlags.IsComponentsV2);
+    }
+  }
+});
+
+test('business editor can reset its unsaved draft and contact staff', async (t) => {
+  const env = setup(t);
+  let preview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['business_hub'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+  const draft = env.db.prepare("SELECT * FROM panel_editor_drafts WHERE panel_key = 'business_hub'").get();
+  const data = JSON.parse(draft.data_json);
+  data.title = 'Broken unsaved title';
+  data.publishChannelId = channelId;
+  env.db.prepare('UPDATE panel_editor_drafts SET data_json = ? WHERE draft_id = ?')
+    .run(JSON.stringify(data), draft.draft_id);
+
+  const reset = await handlePanelEditorButton(managerInteraction(env, {
+    customId: `gv:panel_editor:reset:${draft.draft_id}`,
+    message: { flags: { bitfield: MessageFlags.IsComponentsV2 } },
+    update: async (payload) => payload,
+  }), { db: env.db });
+  const resetDraft = JSON.parse(env.db.prepare('SELECT data_json FROM panel_editor_drafts WHERE draft_id = ?')
+    .get(draft.draft_id).data_json);
+  assert.equal(resetDraft.title, panelDefinitions.business_hub.title);
+  assert.equal(resetDraft.publishChannelId, channelId);
+  assert.doesNotMatch(JSON.stringify(reset.components), /Broken unsaved title/);
+
+  const supportButton = flattenComponents(preview).find((component) =>
+    component.data?.custom_id === `gv:panel_editor:business_support:${draft.draft_id}`);
+  assert.ok(supportButton);
+  const customPanels = require('../src/commands/customPanels');
+  const originalOpenSupportTicket = customPanels.openSupportTicket;
+  let supportInteraction;
+  customPanels.openSupportTicket = async (interaction) => {
+    supportInteraction = interaction;
+    return 'support ticket opened';
+  };
+  try {
+    const supportResult = await handlePanelEditorButton(managerInteraction(env, {
+      customId: supportButton.data.custom_id,
+    }), { db: env.db });
+    assert.equal(supportResult, 'support ticket opened');
+    assert.ok(supportInteraction);
+  } finally {
+    customPanels.openSupportTicket = originalOpenSupportTicket;
+  }
+});
+
+test('Panel Editor home exposes the Custom Panel Action Guide', async (t) => {
+  const env = setup(t);
+  const menu = await handlePanelEditorCommand(managerInteraction(env, {
+    commandName: 'panel-editor',
+  }), { db: env.db });
+  const guideButton = menu.components.flatMap((row) => row.components)
+    .find((button) => button.data.custom_id === 'gv:panel_editor:action_guide');
+  assert.ok(guideButton);
+  const guide = await handlePanelEditorButton(managerInteraction(env, {
+    customId: guideButton.data.custom_id,
+  }), { db: env.db });
+  assert.match(guide.embeds[0].data.title, /Custom Panel Action Guide/);
+  assert.match(guide.embeds[0].data.fields.map((field) => field.value).join('\n'), /support_ticket/);
+});
+
 test('Business Listing editor selects and saves a forum target, keeping listing buttons inside the panel', async (t) => {
   const env = setup(t);
   const business = createBusiness(env.db, {
@@ -134,12 +246,18 @@ test('Business Listing editor selects and saves a forum target, keeping listing 
   assert.equal(business.ok, true, business.error);
 
   const forumId = '1666064708795306161';
+  const thread = {
+    id: 'listing-thread',
+    parentId: forumId,
+    fetchStarterMessage: async () => ({ author: { id: botId } }),
+    send: async () => ({ id: 'listing-reply' }),
+  };
   const forum = {
     id: forumId,
     guildId: config.SERVER_ID,
     type: ChannelType.GuildForum,
     isTextBased: () => true,
-    threads: { create: async () => ({ id: 'listing-thread' }) },
+    threads: { create: async () => thread },
   };
   env.client.channels.fetch = async (id) => id === forumId ? forum : null;
   let preview;
@@ -232,6 +350,161 @@ test('Business Hub and Listing text editors accept optional titles and expose ow
     assert.equal(JSON.parse(savedDraft.data_json).description, 'Updated business information');
     assert.equal(JSON.parse(savedDraft.data_json).title, '');
   }
+});
+
+test('business-specific fields and buttons edit only the selected business and reject stale forms', async (t) => {
+  const env = setup(t);
+  const business = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Panel Editor Tire Shop',
+    description: 'A shop for editor testing.',
+    logoUrl: 'https://example.com/tire-logo.png',
+  });
+  assert.equal(business.ok, true, business.error);
+
+  let preview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: 'gv:panel_editor:select',
+    values: ['business_listing'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+  const draftId = env.db.prepare("SELECT draft_id FROM panel_editor_drafts WHERE panel_key = 'business_listing'")
+    .get().draft_id;
+  const fieldsButton = flattenComponents(preview)
+    .find((component) => component.data?.label === 'Fields & Buttons');
+  assert.ok(fieldsButton);
+  assert.match(fieldsButton.data.custom_id, new RegExp(business.business.business_id));
+
+  let fieldsModal;
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: fieldsButton.data.custom_id,
+    showModal: async (modal) => { fieldsModal = modal; return modal; },
+  }), { db: env.db });
+  assert.ok(fieldsModal);
+  assert.ok(fieldsModal.toJSON().components.length <= 5);
+  let response;
+  await handlePanelEditorModal(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: fieldsModal.data.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      fields: 'Phone | 555-0100\nHours | Daily',
+      actions: 'Apply | 📝 | primary | apply\nContact Staff | 🎫 | secondary | contact',
+    })[key] },
+    reply: async (payload) => { response = payload; return payload; },
+  }), { db: env.db });
+  assert.match(response.content, /Fields and buttons saved for \*\*Panel Editor Tire Shop\*\*/);
+  assert.deepEqual(env.db.prepare(`
+    SELECT label, value FROM business_custom_fields WHERE business_id = ? ORDER BY position
+  `).all(business.business.business_id), [
+    { label: 'Phone', value: '555-0100' },
+    { label: 'Hours', value: 'Daily' },
+  ]);
+  assert.deepEqual(env.db.prepare(`
+    SELECT label, action_type FROM business_panel_actions WHERE business_id = ? ORDER BY position
+  `).all(business.business.business_id), [
+    { label: 'Apply', action_type: 'apply' },
+    { label: 'Contact Staff', action_type: 'contact' },
+  ]);
+
+  let staleResponse;
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: fieldsButton.data.custom_id,
+    reply: async (payload) => { staleResponse = payload; return payload; },
+  }), { db: env.db });
+  assert.match(staleResponse.content, /not the latest version/i);
+  assert.ok(env.db.prepare('SELECT 1 FROM panel_editor_drafts WHERE draft_id = ?').get(draftId));
+});
+
+test('Business Open Announcement is editable separately and saves its announcement channel', async (t) => {
+  const env = setup(t);
+  let preview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: 'gv:panel_editor:select',
+    values: ['business_open'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+  assert.match(JSON.stringify(preview.components), /business_session_name/);
+  assert.match(JSON.stringify(preview.components), /TIRE\+LOGO/);
+
+  const openChannelId = '1666064708795306162';
+  const channel = {
+    id: openChannelId,
+    guildId: config.SERVER_ID,
+    type: ChannelType.GuildText,
+    isTextBased: () => true,
+  };
+  env.client.channels.fetch = async (id) => id === openChannelId ? channel : null;
+  const draftId = env.db.prepare("SELECT draft_id FROM panel_editor_drafts WHERE panel_key = 'business_open'")
+    .get().draft_id;
+  let channelPreview;
+  await handlePanelEditorChannelSelect(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: `gv:panel_editor:channel:${draftId}`,
+    values: [openChannelId],
+    deferUpdate: async () => {},
+    editReply: async (payload) => { channelPreview = payload; return payload; },
+  }), { db: env.db });
+  const saveButton = flattenComponents(channelPreview)
+    .find((component) => component.data?.custom_id === `gv:panel_editor:save:${draftId}`);
+  let saved;
+  await handlePanelEditorButton(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: saveButton.data.custom_id,
+    deferUpdate: async () => {},
+    editReply: async (payload) => { saved = payload; return payload; },
+  }), { db: env.db });
+  assert.equal(getConfigValue(env.db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID'), openChannelId);
+  assert.match(saved.content, /Business Open Announcement customization saved/);
+  assert.deepEqual(saved.components, []);
+});
+
+test('older Panel Editor drafts cannot overwrite a newer saved version', async (t) => {
+  const env = setup(t);
+  const previews = [];
+  for (let index = 0; index < 2; index += 1) {
+    await handlePanelEditorSelect(managerInteraction(env, {
+      guildId: config.SERVER_ID,
+      customId: 'gv:panel_editor:select',
+      values: ['business_listing'],
+      update: async () => {},
+      followUp: async (payload) => { previews.push(payload); return payload; },
+    }), { db: env.db });
+  }
+  const drafts = env.db.prepare(`
+    SELECT draft_id, data_json FROM panel_editor_drafts
+    WHERE panel_key = 'business_listing' ORDER BY created_at, rowid
+  `).all();
+  assert.equal(drafts.length, 2);
+  const firstData = JSON.parse(drafts[0].data_json);
+  const secondData = JSON.parse(drafts[1].data_json);
+  firstData.title = 'Latest Listing Template';
+  secondData.title = 'Old Listing Template';
+  env.db.prepare('UPDATE panel_editor_drafts SET data_json = ? WHERE draft_id = ?')
+    .run(JSON.stringify(firstData), drafts[0].draft_id);
+  env.db.prepare('UPDATE panel_editor_drafts SET data_json = ? WHERE draft_id = ?')
+    .run(JSON.stringify(secondData), drafts[1].draft_id);
+
+  await handlePanelEditorButton(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: `gv:panel_editor:save:${drafts[0].draft_id}`,
+    deferUpdate: async () => {},
+    editReply: async () => {},
+  }), { db: env.db });
+  let staleSave;
+  await handlePanelEditorButton(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: `gv:panel_editor:save:${drafts[1].draft_id}`,
+    deferUpdate: async () => {},
+    editReply: async (payload) => { staleSave = payload; return payload; },
+  }), { db: env.db });
+  assert.match(staleSave.content, /not the latest version.*reopen/i);
+  assert.deepEqual(staleSave.components, []);
+  assert.equal(getPanelEditorConfig(env.db, 'business_listing').title, 'Latest Listing Template');
 });
 
 test('panel editor previews and saves separate HEX/image/text settings while refreshing existing buttons', async (t) => {
@@ -378,7 +651,7 @@ test('Panel Editor acknowledges its command before checking management access', 
   }, { db: env.db });
 
   assert.equal(result, opened);
-  assert.equal(opened.components.length, 3);
+  assert.equal(opened.components.length, 4);
   assert.ok(opened.components.every((row) => row.components.length === 1));
   assert.ok(opened.components.slice(0, 2).every((row) => row.components[0].options.length <= 25));
 });

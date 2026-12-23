@@ -12,6 +12,7 @@ const {
   applyForBusinessJob,
   businessCounts,
   createBusiness,
+  createDemoBusinesses,
   createBusinessJob,
   createBusinessShopItem,
   decideBusinessApplication,
@@ -29,6 +30,8 @@ const {
 } = require('../src/services/businesses');
 const {
   businessPublicPayload,
+  businessOpenPayload,
+  businessForumThumbnailPayload,
   businessVariables,
   handleBusinessButton,
   handleBusinessModal,
@@ -36,6 +39,8 @@ const {
   hubPayload,
   publishBusinessPanel,
   refreshBusinessListings,
+  parseBusinessActions,
+  saveBusinessActions,
 } = require('../src/commands/businesses');
 const panelEditor = require('../src/commands/panelEditor');
 const { ensureEconomyAccount } = require('../src/commands/economy');
@@ -133,6 +138,73 @@ test('business creation validates required HTTPS media and unique server names',
   }).ok, true);
 });
 
+test('demo business setup creates complete tire and police samples and safely reuses them', (t) => {
+  const db = createEnvironment(t);
+  const result = createDemoBusinesses(db, { guildId, ownerId });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.createdCount, 2);
+  assert.deepEqual(result.businesses.map((business) => business.name), [
+    'GV GR Demo Tire Shop',
+    'GV GR Demo Police Department',
+  ]);
+  for (const business of result.businesses) {
+    assert.equal(business.owner_id, ownerId);
+    assert.equal(business.status, 'closed');
+    assert.match(business.logo_url, /placehold\.co\/128x128/);
+    assert.match(business.banner_url, /placehold\.co\/1200x360/);
+    assert.ok(businessVariables(db, business).business_custom_services
+      || businessVariables(db, business).business_custom_dispatch);
+    assert.ok(listBusinessShopItems(db, business.business_id).length >= 2);
+    assert.ok(db.prepare('SELECT COUNT(*) AS count FROM business_jobs WHERE business_id = ?')
+      .get(business.business_id).count >= 2);
+    assert.ok(db.prepare("SELECT 1 FROM business_panel_actions WHERE business_id = ? AND action_type = 'shop'")
+      .get(business.business_id));
+  }
+  const retry = createDemoBusinesses(db, { guildId, ownerId });
+  assert.equal(retry.ok, true, retry.error);
+  assert.equal(retry.createdCount, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM businesses WHERE guild_id = ? AND owner_id = ?')
+    .get(guildId, ownerId).count, 2);
+});
+
+test('Business Hub creates the confirmed demo pair for the clicking user', async (t) => {
+  const db = createEnvironment(t);
+  let confirmPrompt;
+  await handleBusinessButton({
+    customId: 'gv:business:demo',
+    guildId,
+    user: { id: workerId },
+    reply: async (payload) => { confirmPrompt = payload; return payload; },
+  }, { db });
+  assert.match(panelText(confirmPrompt), /uses two of your three business slots/i);
+
+  let createdPanel;
+  await handleBusinessButton({
+    customId: 'gv:business:demo_confirm',
+    guildId,
+    user: { id: workerId },
+    deferUpdate: async () => {},
+    editReply: async (payload) => { createdPanel = payload; return payload; },
+  }, { db });
+  assert.match(panelText(createdPanel), /Created 2 sample businesses/i);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM businesses WHERE guild_id = ? AND owner_id = ?')
+    .get(guildId, workerId).count, 2);
+  const picker = panelRows(createdPanel).flatMap((row) => row.components)
+    .find((component) => component.type === 3);
+  assert.ok(picker);
+  assert.equal(picker.options.length, 2);
+
+  let dashboard;
+  await handleBusinessSelect({
+    customId: 'gv:business:choose_demo',
+    guildId,
+    user: { id: workerId },
+    values: [picker.options[0].value],
+    reply: async (payload) => { dashboard = payload; return payload; },
+  }, { db });
+  assert.match(panelText(dashboard), /Owner Dashboard/);
+});
+
 test('business panel supports Contact Staff and routes it to support tickets', async (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
@@ -146,33 +218,12 @@ test('business panel supports Contact Staff and routes it to support tickets', a
     ['Contact Staff', 'contact'],
   ]);
 
-  let dashboard;
-  await handleBusinessButton({
-    customId: 'gv:business:manage', guildId, user: { id: ownerId },
-    reply: async (payload) => { dashboard = payload; return payload; },
-  }, { db });
-  const editListing = panelRows(dashboard).flatMap((row) => row.components)
-    .find((button) => button.label === 'Edit Listing');
-  let editorModal;
-  await handleBusinessButton({
-    customId: editListing.custom_id,
-    guildId,
-    user: { id: ownerId },
-    showModal: async (modal) => { editorModal = modal; return modal; },
-  }, { db });
-  let editorResponse;
-  await handleBusinessModal({
-    customId: editorModal.data.custom_id,
-    guildId,
-    user: { id: ownerId },
-    client: {},
-    fields: { getTextInputValue: (key) => ({
-      fields: '',
-      actions: 'Contact Staff | 🎫 | secondary | contact',
-    })[key] },
-    reply: async (payload) => { editorResponse = payload; return payload; },
-  }, { db });
-  assert.match(panelText(editorResponse), /business information fields and panel actions updated/i);
+  const parsedActions = parseBusinessActions('Contact Staff | 🎫 | secondary | contact');
+  assert.ok(parsedActions.actions);
+  assert.equal(saveBusinessCustomFields(db, {
+    businessId: business.business_id, ownerId, fields: [],
+  }).ok, true);
+  assert.equal(saveBusinessActions(db, business.business_id, ownerId, parsedActions.actions).ok, true);
   assert.deepEqual(db.prepare(`
     SELECT label, action_type FROM business_panel_actions
     WHERE business_id = ? ORDER BY position
@@ -188,7 +239,7 @@ test('business panel supports Contact Staff and routes it to support tickets', a
   try {
     let result;
     const interaction = {
-      customId: `gv:business:action:${business.business_id}:0`,
+      customId: `gv:business:action:${business.business_id}:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}:0`,
       guildId,
       user: { id: workerId },
       reply: async (payload) => { result = payload; return payload; },
@@ -245,7 +296,7 @@ test('business panel actions are rendered in V2 containers with internal control
 
   let workerPanel;
   await handleBusinessButton({
-    customId: `gv:business:do:${business.business_id}:worker`,
+    customId: `gv:business:do:${business.business_id}:worker:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}`,
     guildId, user: { id: workerId }, member: { roles: { cache: new Map() } },
     reply: async (payload) => { workerPanel = payload; return payload; },
   }, { db });
@@ -256,7 +307,7 @@ test('business panel actions are rendered in V2 containers with internal control
   for (const action of ['apply', 'shop', 'rate']) {
     let panel;
     await handleBusinessButton({
-      customId: `gv:business:do:${business.business_id}:${action}`,
+      customId: `gv:business:do:${business.business_id}:${action}:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}`,
       guildId, user: { id: buyerId },
       reply: async (payload) => { panel = payload; return payload; },
     }, { db });
@@ -264,7 +315,7 @@ test('business panel actions are rendered in V2 containers with internal control
   }
   let applyPanel;
   await handleBusinessButton({
-    customId: `gv:business:do:${business.business_id}:apply`,
+    customId: `gv:business:do:${business.business_id}:apply:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}`,
     guildId, user: { id: buyerId },
     reply: async (payload) => { applyPanel = payload; return payload; },
   }, { db });
@@ -359,11 +410,44 @@ test('Create Business opens a valid Discord modal and hub buttons stay inside th
   assert.match(JSON.stringify(hub.components[0].toJSON()), /Manage Business/);
 });
 
+test('failed business creation offers a fresh blank form retry', async (t) => {
+  const db = createEnvironment(t);
+  let failure;
+  await handleBusinessModal({
+    customId: 'gv:business:modal:create',
+    guildId,
+    user: { id: ownerId },
+    fields: {
+      getTextInputValue: (key) => ({
+        name: 'Bad Image Business',
+        description: '',
+        industry: '',
+        location: '',
+        logo: 'http://example.com/logo.png',
+      })[key],
+    },
+    reply: async (payload) => { failure = payload; return payload; },
+  }, { db });
+  assert.match(failure.content, /Start Fresh/);
+  const retry = panelRows(failure).flatMap((row) => row.components)
+    .find((button) => button.label === 'Start Fresh');
+  assert.equal(retry.custom_id, 'gv:business:create');
+
+  let freshModal;
+  await handleBusinessButton({
+    customId: retry.custom_id,
+    guildId,
+    user: { id: ownerId },
+    showModal: async (modal) => { freshModal = modal; return modal; },
+  }, { db });
+  assert.equal(freshModal.data.title, 'Create a Business');
+});
+
 test('business management forms stay within Discord modal limits', async (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
   const sessionId = 'a'.repeat(12);
-  for (const action of ['edit_profile', 'edit_images', 'edit_panel', 'fund', 'create_job', 'create_item']) {
+  for (const action of ['edit_profile', 'edit_images', 'fund', 'create_job', 'create_item']) {
     let modal;
     await handleBusinessButton({
       customId: `gv:business:manage:${business.business_id}:${sessionId}:${action}`,
@@ -437,7 +521,7 @@ test('business owner shop selection opens edit and delete controls', async (t) =
   }, { db });
   const dashboardLabels = panelRows(dashboard).flatMap((row) => row.components)
     .map((button) => button.label);
-  assert.ok(dashboardLabels.includes('Edit Listing'));
+  assert.ok(!dashboardLabels.includes('Edit Listing'));
   assert.ok(dashboardLabels.includes('Open & Announce'));
   assert.ok(!dashboardLabels.includes('Open in Current Session'));
   const sessionId = panelRows(dashboard).flatMap((row) => row.components)
@@ -776,25 +860,22 @@ test('ratings are updatable per user and public panels render business variables
   const titleIndex = components.findIndex((component) => component.type === 10 && component.content.startsWith('## '));
   const bodyIndex = components.findIndex((component) => component.type === 10 && component.content.includes('Updated business description.'));
   const businessInfoIndex = components.findIndex((component) => component.type === 9);
-  const ratingIndex = components.findIndex((component) => component.type === 10 && component.content.startsWith('**Rating:**'));
   const buttonIndex = components.findIndex((component) => component.type === 1);
-  assert.equal(titleIndex, 0);
+  assert.equal(mediaIndices.length, 1);
+  assert.equal(mediaIndices[0], 0);
+  assert.match(JSON.stringify(components[mediaIndices[0]]), /updated-banner\.png/);
+  assert.equal(titleIndex, 1);
   assert.equal(components[titleIndex + 1].type, 14);
   assert.ok(bodyIndex > titleIndex);
   assert.equal(components[bodyIndex + 1].type, 14);
   assert.ok(businessInfoIndex > bodyIndex);
-  assert.ok(businessInfoIndex < mediaIndices[0]);
-  assert.ok(mediaIndices.length >= 2);
   assert.match(JSON.stringify(components[businessInfoIndex]), /https:\/\/example\.com\/updated-logo\.png/);
   assert.match(JSON.stringify(components[businessInfoIndex]), /Updated Retail/);
   assert.match(JSON.stringify(components[businessInfoIndex]), /North Greenville/);
-  assert.match(JSON.stringify(components[mediaIndices[0]]), /https:\/\/example\.com\/updated-logo\.png/);
-  assert.match(JSON.stringify(components[mediaIndices[1]]), /https:\/\/example\.com\/updated-banner\.png/);
-  assert.ok(mediaIndices[0] < mediaIndices[1]);
-  assert.ok(mediaIndices[1] < ratingIndex);
-  assert.ok(ratingIndex < buttonIndex);
+  assert.match(JSON.stringify(components[businessInfoIndex]), /80%/);
+  assert.match(JSON.stringify(components[businessInfoIndex]), /Downtown Greenville/);
+  assert.ok(businessInfoIndex < buttonIndex);
   assert.equal(components[buttonIndex - 1].type, 14);
-  assert.match(components[ratingIndex].content, /80%/);
   assert.match(serializedComponents, /North Greenville/);
   assert.match(serializedComponents, /Parking is available/);
   assert.match(serializedComponents, /Listing for Greenville Market Updated/);
@@ -825,17 +906,96 @@ test('ratings are updatable per user and public panels render business variables
     });
 });
 
-test('updating a business refreshes its existing forum starter with current variables and logo', async (t) => {
+test('Open Announcement is a separate variable-driven panel and stale listing buttons are rejected', async (t) => {
+    const db = createEnvironment(t);
+    const business = createSampleBusiness(db);
+    const openPanel = businessOpenPayload(db, business, 'Quick Start', { includeVariableGuide: true });
+    assert.equal(openPanel.flags, 32768);
+    const serialized = JSON.stringify(openPanel.components[0].toJSON());
+    assert.match(serialized, /Greenville Market is Open/);
+    assert.match(serialized, /Quick Start/);
+    assert.match(serialized, /business_session_name/);
+    assert.match(serialized, /logo\.png/);
+    assert.match(serialized, /View Listing/);
+
+    const listing = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
+    const staleButton = panelRows(listing).flatMap((row) => row.components)
+      .find((button) => button.custom_id?.includes(':action:'));
+    assert.ok(staleButton);
+    assert.equal(setBusinessStatus(db, {
+      businessId: business.business_id, guildId, ownerId, status: 'open',
+    }).ok, true);
+    let staleReply;
+    await handleBusinessButton({
+      customId: staleButton.custom_id,
+      guildId,
+      user: { id: buyerId },
+      reply: async (payload) => { staleReply = payload; return payload; },
+    }, { db });
+    assert.match(staleReply.content, /out of date.*latest listing/i);
+});
+
+test('Open & Announce publishes the configured open panel with active-session variables', async (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const sessionName = 'Quick Start';
+  const channelId = '723456789012345678';
+  const posted = [];
+  const channel = {
+    id: channelId,
+    type: ChannelType.GuildText,
+    isTextBased: () => true,
+    send: async (payload) => {
+      posted.push(payload);
+      return { id: 'open-announcement-message' };
+    },
+  };
+  db.prepare(`
+    INSERT INTO sessions (name, host_id, host_name, started_at, status)
+    VALUES (?, ?, ?, ?, 'active')
+  `).run(sessionName, ownerId, 'Business Owner', new Date().toISOString());
+  setConfigValue(db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID', channelId);
+
+  let dashboard;
+  await handleBusinessButton({
+    customId: `gv:business:manage:${business.business_id}:${'a'.repeat(12)}:toggle_status`,
+    guildId,
+    user: { id: ownerId },
+    client: { channels: { fetch: async (id) => id === channelId ? channel : null } },
+    deferUpdate: async () => {},
+    editReply: async (payload) => { dashboard = payload; return payload; },
+  }, { db });
+
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].flags, 32768);
+  const announcement = JSON.stringify(posted[0].components[0].toJSON());
+  assert.match(announcement, /Greenville Market/);
+  assert.match(announcement, new RegExp(sessionName));
+  assert.doesNotMatch(announcement, /A neighborhood store\./);
+  assert.match(panelText(dashboard), /active-session announcement was posted/i);
+});
+
+test('business listings keep a logo forum thumbnail and refresh one current public listing message', async (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
   const forumId = '523456789012345678';
   const botId = '623456789012345678';
   let createdPayload;
-  let editedPayload;
+  let listingPayload;
+  let editedStarterPayload;
+  let editedListingPayload;
   const starterMessage = {
     author: { id: botId },
     edit: async (payload) => {
-      editedPayload = payload;
+      editedStarterPayload = payload;
+      return payload;
+    },
+  };
+  const listingMessage = {
+    id: 'business-listing-message',
+    author: { id: botId },
+    edit: async (payload) => {
+      editedListingPayload = payload;
       return payload;
     },
   };
@@ -843,6 +1003,11 @@ test('updating a business refreshes its existing forum starter with current vari
     id: 'business-forum-thread',
     parentId: forumId,
     fetchStarterMessage: async () => starterMessage,
+    messages: { fetch: async () => listingMessage },
+    send: async (payload) => {
+      listingPayload = payload;
+      return listingMessage;
+    },
   };
   const forum = {
     id: forumId,
@@ -851,7 +1016,7 @@ test('updating a business refreshes its existing forum starter with current vari
     threads: {
       create: async ({ message }) => {
         createdPayload = message;
-        return { id: 'business-forum-thread' };
+        return thread;
       },
     },
   };
@@ -871,6 +1036,10 @@ test('updating a business refreshes its existing forum starter with current vari
   assert.equal(published.ok, true);
   assert.equal(published.updated, false);
   assert.match(JSON.stringify(createdPayload.components[0].toJSON()), /Greenville Market/);
+  assert.match(JSON.stringify(createdPayload.components[0].toJSON()), /logo\.png/);
+  assert.match(JSON.stringify(listingPayload.components[0].toJSON()), /A neighborhood store\./);
+  assert.equal(db.prepare('SELECT public_message_id FROM businesses WHERE business_id = ?')
+    .get(business.business_id).public_message_id, 'business-listing-message');
 
   const changed = updateBusinessProfile(db, {
     businessId: business.business_id,
@@ -888,6 +1057,15 @@ test('updating a business refreshes its existing forum starter with current vari
     const forumId = '523456789012345679';
     const botId = '623456789012345678';
     const published = [];
+    const thread = {
+      id: 'thread-1',
+      parentId: forumId,
+      fetchStarterMessage: async () => ({ author: { id: botId } }),
+      send: async (message) => {
+        published.push({ reply: message });
+        return { id: 'listing-reply' };
+      },
+    };
     const forum = {
       id: forumId,
       guildId,
@@ -895,7 +1073,7 @@ test('updating a business refreshes its existing forum starter with current vari
       threads: {
         create: async ({ name, message }) => {
           published.push({ name, message });
-          return { id: `thread-${published.length}` };
+          return thread;
         },
       },
     };
@@ -916,7 +1094,8 @@ test('updating a business refreshes its existing forum starter with current vari
   assert.equal(refreshed.total, 1);
   assert.equal(refreshed.updated, 1);
   assert.equal(refreshed.failed, 0);
-  const refreshedListing = JSON.stringify(editedPayload.components[0].toJSON());
+  assert.match(JSON.stringify(editedStarterPayload.components[0].toJSON()), /refreshed-logo\.png/);
+  const refreshedListing = JSON.stringify(editedListingPayload.components[0].toJSON());
   assert.match(refreshedListing, /Updated Forum Market/);
   assert.match(refreshedListing, /The current public profile description\./);
   assert.match(refreshedListing, /refreshed-logo\.png/);

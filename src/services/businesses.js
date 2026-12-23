@@ -161,6 +161,118 @@ function createBusiness(db, { guildId, ownerId, ...profile }, now = new Date().t
   return { ok: true, business: getBusiness(db, businessId, guildId) };
 }
 
+function createDemoBusinesses(db, { guildId, ownerId }, now = new Date().toISOString()) {
+  const definitions = [
+    {
+      name: 'GV GR Demo Tire Shop',
+      description: 'A sample Greenville tire and auto service shop for testing business panels.',
+      industry: 'Automotive',
+      location: 'Downtown Greenville',
+      logoUrl: 'https://placehold.co/128x128/4388D1/FFFFFF.png?text=TIRE+LOGO',
+      bannerUrl: 'https://placehold.co/1200x360/2B2D31/4388D1.png?text=DEMO+TIRE+SHOP',
+      fields: [
+        { label: 'Services', value: 'Tire changes, repairs, and towing' },
+        { label: 'Hours', value: 'Daily, 9 AM–8 PM' },
+        { label: 'Phone', value: '555-0100' },
+      ],
+      jobs: [
+        { title: 'Tire Technician', description: 'Repair and replace customer tires.', salary: 50, slots: 3 },
+        { title: 'Tow Operator', description: 'Provide roadside assistance around Greenville.', salary: 60, slots: 2 },
+      ],
+      items: [
+        { name: 'Tire Replacement', description: 'A complete tire replacement service.', price: 500, stock: -1 },
+        { name: 'Roadside Repair Kit', description: 'A sample repair kit from the demo shop.', price: 250, stock: 10 },
+      ],
+    },
+    {
+      name: 'GV GR Demo Police Department',
+      description: 'A sample Greenville Police Department for testing business panels and workflows.',
+      industry: 'Public Safety',
+      location: 'Greenville Police Station',
+      logoUrl: 'https://placehold.co/128x128/244A73/FFFFFF.png?text=POLICE+LOGO',
+      bannerUrl: 'https://placehold.co/1200x360/2B2D31/244A73.png?text=DEMO+POLICE+DEPARTMENT',
+      fields: [
+        { label: 'Dispatch', value: 'Call 911 for emergencies' },
+        { label: 'Recruitment', value: 'Applications are open' },
+        { label: 'Patrol Area', value: 'Greenville and surrounding roads' },
+      ],
+      jobs: [
+        { title: 'Police Officer', description: 'Patrol Greenville and respond to calls.', salary: 75, slots: 4 },
+        { title: 'Dispatcher', description: 'Coordinate emergency calls and patrol units.', salary: 60, slots: 2 },
+      ],
+      items: [
+        { name: 'Police Radio', description: 'A sample radio for testing the business shop.', price: 100, stock: -1 },
+        { name: 'Safety Vest', description: 'A sample reflective vest for testing shop inventory.', price: 75, stock: 10 },
+      ],
+    },
+  ];
+  const existing = definitions.map((definition) => db.prepare(`
+    SELECT * FROM businesses WHERE guild_id = ? AND owner_id = ? AND name_key = ?
+  `).get(guildId, ownerId, definition.name.toLocaleLowerCase('en-US')));
+  for (const [index, definition] of definitions.entries()) {
+    if (existing[index]) continue;
+    const collision = db.prepare(`
+      SELECT owner_id FROM businesses WHERE guild_id = ? AND name_key = ?
+    `).get(guildId, definition.name.toLocaleLowerCase('en-US'));
+    if (collision) return { ok: false, error: `The sample name "${definition.name}" is already in use in this server.` };
+  }
+  const missingCount = existing.filter((business) => !business).length;
+  const ownedCount = db.prepare('SELECT COUNT(*) AS count FROM businesses WHERE guild_id = ? AND owner_id = ?')
+    .get(guildId, ownerId).count;
+  if (ownedCount + missingCount > MAX_OWNED_BUSINESSES) {
+    return {
+      ok: false,
+      error: `Creating these two samples needs ${missingCount} free business slot${missingCount === 1 ? '' : 's'}. You can own up to ${MAX_OWNED_BUSINESSES} businesses.`,
+    };
+  }
+  try {
+    const businesses = db.transaction(() => definitions.map((definition, index) => {
+      let business = existing[index];
+      if (!business) {
+        const created = createBusiness(db, {
+          guildId,
+          ownerId,
+          name: definition.name,
+          description: definition.description,
+          industry: definition.industry,
+          location: definition.location,
+          logoUrl: definition.logoUrl,
+          bannerUrl: definition.bannerUrl,
+        }, now);
+        if (!created.ok) throw new Error(`DEMO_BUSINESS_SETUP:${created.error}`);
+        business = created.business;
+        const fields = saveBusinessCustomFields(db, {
+          businessId: business.business_id,
+          ownerId,
+          fields: definition.fields,
+        }, now);
+        if (!fields.ok) throw new Error(`DEMO_BUSINESS_SETUP:${fields.error}`);
+        const addShopAction = db.prepare(`
+          INSERT INTO business_panel_actions
+            (business_id, position, label, emoji, style, action_type, action_value)
+          VALUES (?, 3, 'Shop', '🛍️', 'secondary', 'shop', '')
+        `);
+        addShopAction.run(business.business_id);
+        for (const job of definition.jobs) {
+          const result = createBusinessJob(db, { businessId: business.business_id, ownerId, ...job }, now);
+          if (!result.ok) throw new Error(`DEMO_BUSINESS_SETUP:${result.error}`);
+        }
+        for (const item of definition.items) {
+          const result = createBusinessShopItem(db, { businessId: business.business_id, ownerId, ...item }, now);
+          if (!result.ok) throw new Error(`DEMO_BUSINESS_SETUP:${result.error}`);
+        }
+      }
+      return getBusiness(db, business.business_id, guildId);
+    }))();
+    return { ok: true, businesses, createdCount: missingCount };
+  } catch (error) {
+    if (error.message.startsWith('DEMO_BUSINESS_SETUP:')) {
+      return { ok: false, error: error.message.slice('DEMO_BUSINESS_SETUP:'.length) };
+    }
+    throw error;
+  }
+}
+
 function updateBusinessProfile(db, { businessId, guildId, ownerId, expectedRevision, ...changes }, now = new Date().toISOString()) {
   const current = getBusiness(db, businessId, guildId);
   if (!current || current.owner_id !== ownerId) return { ok: false, error: 'Only this business owner can edit its profile.' };
@@ -776,6 +888,7 @@ module.exports = {
   applyForBusinessJob,
   businessCounts,
   createBusiness,
+  createDemoBusinesses,
   createBusinessJob,
   createBusinessShopItem,
   decideBusinessApplication,

@@ -100,6 +100,56 @@ test('stale Create Announcement buttons still open a fresh draft', async (t) => 
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM announcement_drafts WHERE status = 'draft'").get().count, 1);
 });
 
+test('Create Announcement offers a direct Add Button path and an action guide', async (t) => {
+  const db = createTestDatabase(t);
+  const draftId = createDraft(db, managerId);
+  const draft = db.prepare('SELECT data_json FROM announcement_drafts WHERE id = ?').get(draftId);
+  const data = JSON.parse(draft.data_json);
+  data.template = 'custom';
+  data.title = 'Community Update';
+  db.prepare('UPDATE announcement_drafts SET data_json = ? WHERE id = ?')
+    .run(JSON.stringify(data), draftId);
+  const guild = createGuild();
+
+  const addMenu = await handleAnnouncementManagerInteraction({
+    ...openInteraction(guild),
+    customId: `gv:ann:add_button:${draftId}`,
+    message: {},
+    isButton: () => true,
+    isModalSubmit: () => false,
+    update: async (payload) => payload,
+  }, { db });
+  const actionOptions = addMenu.components[0].components[0].toJSON().options;
+  assert.deepEqual(actionOptions.slice(0, 5).map((option) => option.value), [
+    'add_link', 'add_channel', 'add_role', 'add_private', 'add_reward',
+  ]);
+
+  const selectedAdd = await handleAnnouncementManagerInteraction({
+    ...openInteraction(guild),
+    customId: `gv:ann:edit:${draftId}`,
+    message: {},
+    values: ['add_button'],
+    isStringSelectMenu: () => true,
+    isButton: () => false,
+    isModalSubmit: () => false,
+    update: async (payload) => payload,
+  }, { db });
+  assert.equal(selectedAdd.components[0].components[0].toJSON().custom_id, `gv:ann:buttons:${draftId}`);
+
+  let guide;
+  await handleAnnouncementManagerInteraction({
+    ...openInteraction(guild),
+    customId: `gv:ann:action_guide:${draftId}`,
+    message: {},
+    isButton: () => true,
+    isModalSubmit: () => false,
+    reply: async (payload) => { guide = payload; return payload; },
+  }, { db });
+  assert.equal(guide.ephemeral, true);
+  assert.match(guide.embeds[0].data.description, /HTTPS URL/);
+  assert.match(guide.embeds[0].data.description, /economy reward/i);
+});
+
 test('all templates load and draft validation rejects unsafe URLs and invalid colors', async (t) => {
   const db = createTestDatabase(t);
   const ctx = { db };

@@ -131,6 +131,16 @@ const panelDefinitions = {
     buttonDividerEnabled: true,
     buttonPosition: 'inside',
   },
+  business_open: {
+    label: 'Business Open Announcement',
+    title: '🟢 {{business_name}} is Open',
+    description: 'Now open during **{{business_session_name}}**.\n**Industry:** {{business_industry}} • **Location:** {{business_location}}',
+    color: '#36A765',
+    titleDividerEnabled: true,
+    imageDividerEnabled: true,
+    buttonDividerEnabled: true,
+    buttonPosition: 'inside',
+  },
 };
 const reactionGatePanelKeys = new Set([
   'staff',
@@ -184,6 +194,20 @@ const panelTemplateVariableGuide = {
     '{{business_banner_url}}, {{business_logo_url}}, {{business_custom_info}} — business media and additional info',
     '{{business_shop_item_count}} — active shop items that are in stock or unlimited',
     '{{business_custom_<field_key>}} — value of a custom field; key is its lowercase label with spaces replaced by underscores',
+  ],
+  business_open: [
+    '{{business_id}} — stable business ID',
+    '{{business_name}} — business name',
+    '{{business_desc}} and {{business_description}} — business description',
+    '{{business_industry}} and {{business_location}} — industry and Greenville location',
+    '{{business_owner}} and {{business_owner_id}} — owner mention and ID',
+    '{{business_employee_count}} and {{business_open_job_count}} — current team/job counts',
+    '{{business_rating_percent}}, {{business_rating_stars}}, {{business_rating_count}} — current rating',
+    '{{business_status}} — Open or Closed',
+    '{{business_banner_url}}, {{business_logo_url}}, {{business_custom_info}} — business media and additional info',
+    '{{business_shop_item_count}} — active shop items that are in stock or unlimited',
+    '{{business_session_name}} — active RP session name',
+    '{{business_custom_<field_key>}} — value of a custom field',
   ],
   economy: ['{{currency}} — economy currency name'],
   economy_daily: ['{{currency}} — economy currency name'],
@@ -552,11 +576,17 @@ function createDraft(db, actorId, panelKey, now = new Date()) {
     data.headerImageAltText = data.headerImageAltText ?? '';
   }
   data.publishChannelId = panelTarget(db, panelKey)?.channelId ?? '';
-  if (panelKey === 'business_listing') {
-    data.currentBusinessId = db.prepare(`
-      SELECT business_id FROM businesses WHERE guild_id = ? ORDER BY updated_at DESC LIMIT 1
-    `).get(config.SERVER_ID)?.business_id ?? '';
+  if (panelKey === 'business_open') {
+    data.publishChannelId = getConfigValue(db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID') ?? '';
   }
+  if (['business_listing', 'business_open'].includes(panelKey)) {
+    data.currentBusinessId = db.prepare(`
+      SELECT business_id FROM businesses WHERE guild_id = ? ORDER BY name LIMIT 1
+    `).get(config.SERVER_ID)?.business_id ?? '';
+    data.businessPage = 0;
+  }
+  data.baseConfigUpdatedAt = db.prepare('SELECT updated_at FROM panel_editor_configs WHERE panel_key = ?')
+    .get(panelKey)?.updated_at ?? null;
   const createdAt = now.toISOString();
   db.prepare('INSERT INTO panel_editor_drafts (draft_id, actor_id, panel_key, data_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(id, actorId, panelKey, JSON.stringify(data), new Date(now.getTime() + draftLifetimeMs).toISOString(), createdAt);
@@ -674,7 +704,7 @@ function panelLayoutMenu(draft) {
     { label: 'Show divider before buttons', value: 'button_divider_on' },
     { label: 'Hide divider before buttons', value: 'button_divider_off' },
   ];
-  if (['business_hub', 'business_listing'].includes(draft.panel_key)) {
+  if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
     options.push({ label: 'Business buttons: inside panel', value: 'business_buttons_inside', default: true });
   }
   if (reviewablePanelKeys.has(draft.panel_key)) {
@@ -872,11 +902,20 @@ function socialLikeModal(db, draft) {
 }
 
 function normalizeEditorV2Payload(interaction, draft, payload) {
+  const messageFlags = interaction.message?.flags;
+  const messageFlagBits = Number(messageFlags?.bitfield ?? messageFlags ?? 0);
   const originalIsV2 = interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)
-    || interaction.message?.flags?.has?.(32768)
+    || Boolean(messageFlagBits & MessageFlags.IsComponentsV2)
+    || interaction.message?.components?.some((component) => (
+      Number(component?.data?.type ?? component?.type) === 17
+    ))
     || Boolean(payload?.flags & MessageFlags.IsComponentsV2);
   if (!originalIsV2) return payload;
-  if (payload?.embeds?.length) payload = convertEmbedPayload(payload, 'outside', draft?.data ?? {});
+  if (payload?.embeds?.length) {
+    const buttonRows = payload.components?.filter((component) => component.data?.type === 1).length ?? 0;
+    const position = draft?.data?.buttonPosition === 'outside' && buttonRows <= 4 ? 'outside' : 'inside';
+    payload = convertEmbedPayload(payload, position, draft?.data ?? {});
+  }
   const status = payload?.content;
   delete payload.content;
   delete payload.embeds;
@@ -904,8 +943,30 @@ async function editEditorReply(interaction, draft, payload) {
   return interaction.editReply(normalizeEditorV2Payload(interaction, draft, payload));
 }
 
+async function updateEditorMessage(interaction, draft, payload) {
+  const normalized = normalizeEditorV2Payload(interaction, draft, payload);
+  return interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(normalized)
+    : interaction.update(normalized);
+}
+
+async function panelEditorSelectNotice(interaction, content) {
+  const payload = { content, embeds: [], components: [] };
+  if (interaction.deferred && typeof interaction.editReply === 'function') {
+    return editEditorReply(interaction, null, payload);
+  }
+  if (interaction.replied && typeof interaction.followUp === 'function') {
+    return interaction.followUp({ content, ephemeral: true });
+  }
+  return interaction.reply({ content, ephemeral: true });
+}
+
 function businessEditorPreview(db, draft) {
   const data = draft.data;
+  const selectedBusiness = data.currentBusinessId
+    ? db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
+      .get(data.currentBusinessId, config.SERVER_ID)
+    : null;
   const panelSettings = {
     ...data,
     footer: data.footerText,
@@ -913,6 +974,12 @@ function businessEditorPreview(db, draft) {
   let payload;
   if (draft.panel_key === 'business_hub') {
     payload = require('./businesses').hubPayload(db, { preview: true, settingsOverride: panelSettings });
+  } else if (draft.panel_key === 'business_open') {
+    payload = require('./businesses').businessOpenPayload(db, selectedBusiness, 'Example RP Session', {
+      preview: true,
+      includeVariableGuide: true,
+      settingsOverride: panelSettings,
+    });
   } else {
     payload = require('./businesses').businessPublicPayload(db, data.currentBusinessId, {
       preview: true,
@@ -927,11 +994,13 @@ function businessEditorPreview(db, draft) {
       flags: MessageFlags.IsComponentsV2,
       components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info)
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-          '## Business Listing Preview\nCreate a business first to preview its live business-specific variables and listing layout.',
+          `## ${panelDefinitions[draft.panel_key].label} Preview\nCreate a business first to preview live business-specific variables and actions.`,
         ))],
     };
   }
   const businessListing = draft.panel_key === 'business_listing';
+  const businessOpen = draft.panel_key === 'business_open';
+  const businessPanel = businessListing || businessOpen;
   const editButtons = [
     new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Text & Variables').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId(`gv:panel_editor:color:${draft.draft_id}`).setLabel('Edit HEX Color').setStyle(ButtonStyle.Secondary),
@@ -940,21 +1009,30 @@ function businessEditorPreview(db, draft) {
     editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`)
       .setLabel(data.headerImageUrl ? 'Replace / Remove Header Image' : 'Add Header Image')
       .setStyle(ButtonStyle.Secondary));
+  } else if (businessPanel) {
+    editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`)
+      .setLabel(data.headerImageUrl ? 'Replace / Remove Header Image' : 'Add Header Image')
+      .setStyle(ButtonStyle.Secondary));
   }
   if (businessListing) {
-    const businessId = data.currentBusinessId;
-    if (businessId) {
+    if (selectedBusiness) {
       editButtons.push(
-        new ButtonBuilder().setCustomId(`gv:panel_editor:business_config:${draft.draft_id}:fields`)
-          .setLabel('Business Fields & Actions').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`gv:panel_editor:business_config:${draft.draft_id}:role`)
+        new ButtonBuilder().setCustomId(`gv:panel_editor:bf:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
+          .setLabel('Fields & Buttons').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:br:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
           .setLabel('Employee Role ID').setStyle(ButtonStyle.Secondary),
       );
     }
   }
   editButtons.push(
+    new ButtonBuilder().setCustomId(`gv:panel_editor:reset:${draft.draft_id}`)
+      .setLabel('Reset Draft').setEmoji('↩️').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`gv:panel_editor:business_support:${draft.draft_id}`)
+      .setLabel('Contact Staff').setEmoji('🎫').setStyle(ButtonStyle.Secondary),
+  );
+  editButtons.push(
     new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`)
-      .setLabel(businessListing ? 'Save & Update Listings' : 'Save & Update Hub').setEmoji('✅').setStyle(ButtonStyle.Success),
+      .setLabel(businessListing ? 'Save & Update Listings' : businessOpen ? 'Save Open Panel' : 'Save & Update Hub').setEmoji('✅').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
   );
   const controls = [];
@@ -967,24 +1045,34 @@ function businessEditorPreview(db, draft) {
     : [ChannelType.GuildText, ChannelType.GuildAnnouncement];
   controls.push(new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
     .setCustomId(`gv:panel_editor:channel:${draft.draft_id}`)
-    .setPlaceholder(businessListing ? 'Choose the business listing forum' : 'Choose the Business Hub text channel')
+    .setPlaceholder(businessListing ? 'Choose the business listing forum'
+      : businessOpen ? 'Choose the open announcement channel' : 'Choose the Business Hub text channel')
     .setChannelTypes(...channelTypes)
     .setMinValues(1)
     .setMaxValues(1)));
-  if (businessListing) {
+  if (businessPanel) {
     const businesses = db.prepare(`
-      SELECT business_id, name FROM businesses
-      WHERE guild_id = ? ORDER BY name LIMIT 25
+      SELECT business_id, name, industry FROM businesses
+      WHERE guild_id = ? ORDER BY name
     `).all(config.SERVER_ID);
     if (businesses.length) {
-      controls.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-        .setCustomId(`gv:panel_editor:business:${draft.draft_id}`)
-        .setPlaceholder('Preview a different business')
-        .addOptions(businesses.map((business) => ({
+      const pageSize = 23;
+      const pageCount = Math.ceil(businesses.length / pageSize);
+      const page = Math.min(Math.max(0, Number(data.businessPage) || 0), pageCount - 1);
+      data.businessPage = page;
+      const pageOptions = businesses.slice(page * pageSize, (page + 1) * pageSize)
+        .map((business) => ({
           label: business.name.slice(0, 100),
           value: business.business_id,
+          description: business.industry?.slice(0, 100) || 'Business listing',
           default: business.business_id === data.currentBusinessId,
-        })))));
+        }));
+      if (page > 0) pageOptions.push({ label: 'Previous businesses', value: '__page_prev__' });
+      if (page + 1 < pageCount) pageOptions.push({ label: 'More businesses', value: '__page_next__' });
+      controls.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:panel_editor:business:${draft.draft_id}`)
+        .setPlaceholder(`Select business to preview/edit (${page + 1}/${pageCount})`)
+        .addOptions(pageOptions)));
     }
   }
   return {
@@ -995,7 +1083,7 @@ function businessEditorPreview(db, draft) {
 
 function editorPreview(draft, db) {
   const data = draft.data;
-  if (['business_hub', 'business_listing'].includes(draft.panel_key)) {
+  if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
     return businessEditorPreview(db, draft);
   }
   if (draft.panel_key === 'session_quick_start') {
@@ -1226,7 +1314,7 @@ function editorPreview(draft, db) {
 
 function textModal(draft) {
   const data = draft.data;
-  if (draft.panel_key === 'business_hub' || draft.panel_key === 'business_listing') {
+  if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
     return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle(`Edit ${panelDefinitions[draft.panel_key].label}`)
       .addComponents(
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Panel title (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(data.title)),
@@ -1448,11 +1536,20 @@ async function removeStoredPanelHeader(client, db, panelKey) {
 async function renderPanelPayload(db, key, client, variables = {}) {
   const settings = getPanelEditorConfig(db, key);
   if (key === 'business_hub') return require('./businesses').hubPayload(db);
-  if (key === 'business_listing') {
+  if (key === 'business_listing' || key === 'business_open') {
     const businessId = variables.business_id ?? db.prepare(`
       SELECT business_id FROM businesses WHERE guild_id = ? ORDER BY updated_at DESC LIMIT 1
     `).get(config.SERVER_ID)?.business_id;
-    return businessId
+    const business = businessId
+      ? db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
+        .get(businessId, config.SERVER_ID)
+      : null;
+    if (key === 'business_open') {
+      const session = db.prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY rowid DESC LIMIT 1").get();
+      return require('./businesses').businessOpenPayload(db, business,
+        session?.name ?? session?.session_name ?? 'Example RP Session', { preview: !business });
+    }
+    return business
       ? require('./businesses').businessPublicPayload(db, businessId, {
         variables: { guild_id: config.SERVER_ID, ...variables },
       })
@@ -1566,6 +1663,7 @@ async function refreshExistingPanel(client, db, panelKey, data) {
       error: failures.map((entry) => entry.error).filter(Boolean).join('; '),
     };
   }
+  if (panelKey === 'business_open') return { refreshed: false, reason: 'no-existing-panel' };
   if (panelKey === 'session_quick_start') {
     const sessions = db.prepare(`
       SELECT id, channel_id, message_id, panel_config_json, checkin_count,
@@ -1698,6 +1796,19 @@ async function refreshExistingPanel(client, db, panelKey, data) {
 
 async function saveConfiguration(interaction, ctx, draft) {
   const data = draft.data;
+  if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
+    const currentVersion = ctx.db.prepare('SELECT updated_at FROM panel_editor_configs WHERE panel_key = ?')
+      .get(draft.panel_key)?.updated_at ?? null;
+    if (currentVersion !== (data.baseConfigUpdatedAt ?? null)) {
+      ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
+      releaseEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
+      return editEditorReply(interaction, draft, {
+        content: 'This editor is not the latest version. Your changes were not saved. Reopen `/panel-editor`, select the current panel, and submit again.',
+        embeds: [],
+        components: [],
+      });
+    }
+  }
   if (draft.panel_key === 'session_quick_start') {
     for (const [key, value] of [
       ['SESSION_QUICK_START_IMAGE_POSITION', data.headerImagePosition === 'bottom' ? 'bottom' : 'top'],
@@ -1717,7 +1828,9 @@ async function saveConfiguration(interaction, ctx, draft) {
       ? editEditorReply(interaction, draft, payload)
       : interaction.update(normalizeEditorV2Payload(interaction, draft, payload));
   }
-  const now = new Date().toISOString();
+  const previousUpdatedAt = ctx.db.prepare('SELECT updated_at FROM panel_editor_configs WHERE panel_key = ?')
+    .get(draft.panel_key)?.updated_at;
+  const now = new Date(Math.max(Date.now(), previousUpdatedAt ? Date.parse(previousUpdatedAt) + 1 : 0)).toISOString();
   ctx.db.prepare(`
     INSERT INTO panel_editor_configs (panel_key, title, description, footer_text, author_text, color_hex,
       header_image_url, header_image_alt_text, header_image_position, image_divider_enabled, title_divider_enabled, button_divider_enabled, button_position,
@@ -1741,6 +1854,9 @@ async function saveConfiguration(interaction, ctx, draft) {
   releaseEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
   const target = panelTarget(ctx.db, draft.panel_key);
   if (target && validId(data.publishChannelId)) setConfigValue(ctx.db, target.channelKey, data.publishChannelId);
+  if (draft.panel_key === 'business_open' && validId(data.publishChannelId)) {
+    setConfigValue(ctx.db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID', data.publishChannelId);
+  }
   let refreshed = { refreshed: false, reason: 'no-existing-panel' };
   try { refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, data); }
   catch (error) {
@@ -1754,14 +1870,11 @@ async function saveConfiguration(interaction, ctx, draft) {
       : refreshed.reason === 'no-existing-panel'
       ? ' The customization will apply the next time this panel is generated.'
       : ' Settings were saved; refresh the panel after checking its channel and bot permissions.';
-  const preview = editorPreview(draft, ctx.db);
-  const payload = preview && typeof preview === 'object'
-    ? preview
-    : { flags: MessageFlags.IsComponentsV2, components: [
-      new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info)
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${panelDefinitions[draft.panel_key].label} customization saved.`)),
-    ] };
-  payload.content = `${panelDefinitions[draft.panel_key].label} customization saved.${note}`;
+  const payload = {
+    content: `${panelDefinitions[draft.panel_key].label} customization saved.${note} Reopen \`/panel-editor\` to make more changes.`,
+    embeds: [],
+    components: [],
+  };
   return interaction.deferred && typeof interaction.editReply === 'function'
     ? editEditorReply(interaction, draft, payload)
     : interaction.update(normalizeEditorV2Payload(interaction, draft, payload));
@@ -1791,7 +1904,15 @@ async function openPanelEditor(interaction, ctx) {
   const payload = {
     embeds: [makeEmbed(config.EMBED_COLORS.management, '🎨 GV GR • PANEL EDITOR',
       'Customize an existing panel or create a new custom panel. Custom panels support safe feature actions, Universal Form links, preview, and message updates.')],
-    components: [...panelMenu(), ...customPanels.customPanelMenu(ctx.db, interaction.guildId)],
+    components: [
+      ...panelMenu(),
+      ...customPanels.customPanelMenu(ctx.db, interaction.guildId),
+      new ActionRowBuilder().addComponents(new ButtonBuilder()
+        .setCustomId('gv:panel_editor:action_guide')
+        .setLabel('Custom Panel Action Guide')
+        .setEmoji('📖')
+        .setStyle(ButtonStyle.Secondary)),
+    ],
   };
   return interaction.deferred && typeof interaction.editReply === 'function'
     ? interaction.editReply(payload)
@@ -1876,18 +1997,34 @@ function sessionActionsModal(draft) {
 }
 
 async function handlePanelEditorButton(interaction, ctx) {
-  const businessConfigMatch = interaction.customId.match(/^gv:panel_editor:business_config:([a-f0-9]{32}):(fields|role)$/);
+  const businessSupportMatch = interaction.customId.match(/^gv:panel_editor:business_support:([a-f0-9]{32})$/);
+  if (businessSupportMatch) {
+    if (!await ensureManagement(interaction, ctx.db)) return;
+    const draft = getDraft(ctx.db, businessSupportMatch[1], interaction.user.id);
+    if (!draft || !['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
+      return interaction.reply({ content: 'This business editor is out of date. Reopen Panel Editor and select it again.', ephemeral: true });
+    }
+    return require('./customPanels').openSupportTicket(interaction, ctx);
+  }
+  if (interaction.customId === 'gv:panel_editor:action_guide') {
+    if (!await ensureManagement(interaction, ctx.db)) return;
+    return interaction.reply(require('./customPanels').buttonGuidePayload());
+  }
+  const businessConfigMatch = interaction.customId.match(/^gv:panel_editor:(bf|br):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
   if (businessConfigMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
-    const draft = getDraft(ctx.db, businessConfigMatch[1], interaction.user.id);
-    if (!draft || draft.panel_key !== 'business_listing' || !draft.data.currentBusinessId) {
-      return interaction.reply({ content: 'Select a business in the listing preview first.', ephemeral: true });
+    const [, action, draftId, businessId, expectedRevision] = businessConfigMatch;
+    const draft = getDraft(ctx.db, draftId, interaction.user.id);
+    if (!draft || draft.panel_key !== 'business_listing' || draft.data.currentBusinessId !== businessId) {
+      return interaction.reply({ content: 'This business editor is out of date. Reopen Panel Editor and select the business again.', ephemeral: true });
     }
     const business = ctx.db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
-      .get(draft.data.currentBusinessId, config.SERVER_ID);
-    if (!business) return interaction.reply({ content: 'That business is no longer available.', ephemeral: true });
-    if (businessConfigMatch[2] === 'role') {
-      const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:business_role:${draft.draft_id}`)
+      .get(businessId, config.SERVER_ID);
+    if (!business || business.revision !== Number(expectedRevision)) {
+      return interaction.reply({ content: 'This business editor is not the latest version. Reopen Panel Editor and select the business again.', ephemeral: true });
+    }
+    if (action === 'br') {
+      const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:br:${draft.draft_id}:${business.business_id}:${business.revision}`)
         .setTitle('Configure Employee Role')
         .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
           .setCustomId('role_id').setLabel('Employee role ID').setStyle(TextInputStyle.Short)
@@ -1896,8 +2033,8 @@ async function handlePanelEditorButton(interaction, ctx) {
       return interaction.showModal(modal);
     }
     const businesses = require('./businesses');
-    const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:business_fields:${draft.draft_id}`)
-      .setTitle('Business Fields & Actions')
+    const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:bf:${draft.draft_id}:${business.business_id}:${business.revision}`)
+      .setTitle('Listing Fields & Buttons')
       .addComponents(
         new ActionRowBuilder().addComponents(new TextInputBuilder()
           .setCustomId('fields').setLabel('Custom fields: label | value (max 5)').setStyle(TextInputStyle.Paragraph)
@@ -1910,7 +2047,10 @@ async function handlePanelEditorButton(interaction, ctx) {
       );
     return interaction.showModal(modal);
   }
-  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
+  if (/^gv:panel_editor:business_config:/.test(interaction.customId)) {
+    return interaction.reply({ content: 'This business editor is an older version. Reopen `/panel-editor` and select the business again.', ephemeral: true });
+  }
+  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|reset|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (match[1] === 'save' && typeof interaction.deferUpdate === 'function') {
     await interaction.deferUpdate();
@@ -1918,7 +2058,12 @@ async function handlePanelEditorButton(interaction, ctx) {
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
-  if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+  if (!draft) {
+    const payload = { content: 'This panel edit expired. Reopen `/panel-editor` and submit the latest version.', ephemeral: true };
+    return interaction.deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.reply(payload);
+  }
   const lock = acquireEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
   if (!lock.acquired) {
     return interaction.reply({ content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true });
@@ -1929,6 +2074,23 @@ async function handlePanelEditorButton(interaction, ctx) {
         '**Join reward reaction check**\nUse **Edit Join Reward**. Set a reward amount, check the reaction option, then provide the Discord message link and exact emoji. Members react to that message and press the same check-in button again. Without the reaction, neither check-in nor reward is recorded. This check never opens another panel.\n\n**Rating**\nUse **Review Rating** to enable or disable a five-person rating button and meter. Disabling removes it from the active session announcement, or the next one if none is active.\n\n**Custom actions**\nUse **Edit Custom Actions** with one action per line: `label|emoji|style|action`. Example: `Wallet|💰|secondary|wallet`. Custom emojis can be used in the emoji field. The `reaction_gate:<message-link>;<emoji>;<panel-id>` action is a separate action that opens a destination panel.')],
       ephemeral: true,
     });
+  }
+  if (match[1] === 'reset') {
+    if (!['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
+      return interaction.reply({ content: 'Draft reset is only available for business panels.', ephemeral: true });
+    }
+    const savedData = getPanelEditorConfig(ctx.db, draft.panel_key);
+    const savedAt = ctx.db.prepare('SELECT updated_at FROM panel_editor_configs WHERE panel_key = ?')
+      .get(draft.panel_key)?.updated_at ?? null;
+    draft.data = {
+      ...savedData,
+      publishChannelId: draft.data.publishChannelId ?? savedData.publishChannelId ?? '',
+      currentBusinessId: draft.data.currentBusinessId ?? savedData.currentBusinessId ?? '',
+      businessPage: draft.data.businessPage ?? 0,
+      baseConfigUpdatedAt: savedAt,
+    };
+    saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+    return interaction.update(normalizeEditorV2Payload(interaction, draft, editorPreview(draft, ctx.db)));
   }
   if (draft.panel_key === 'townjobs' && ['color', 'sections'].includes(match[1])) {
     return interaction.reply({ content: 'Town Jobs only supports editing its display text and top image.', ephemeral: true });
@@ -1987,27 +2149,47 @@ async function handlePanelEditorSelect(interaction, ctx) {
     && !interaction.customId.startsWith('gv:panel_editor:button_position:')
     && !interaction.customId.startsWith('gv:panel_editor:layout:')
     && !interaction.customId.startsWith('gv:panel_editor:business:')) return null;
+  let selectionDeferred = Boolean(interaction.deferred);
+  if (!interaction.deferred && !interaction.replied && typeof interaction.deferUpdate === 'function') {
+    await interaction.deferUpdate();
+    interaction.deferred = true;
+    selectionDeferred = true;
+  }
+  const updateSelectionReply = (draft, payload) => selectionDeferred
+    ? editEditorReply(interaction, draft, payload)
+    : updateEditorMessage(interaction, draft, payload);
   if (!await ensureManagement(interaction, ctx.db)) return;
   const businessMatch = interaction.customId.match(/^gv:panel_editor:business:([a-f0-9]{32})$/);
   if (businessMatch) {
     const draft = getDraft(ctx.db, businessMatch[1], interaction.user.id);
-    if (!draft || draft.panel_key !== 'business_listing') {
-      return interaction.reply({ content: 'This business listing edit expired. Run `/panel-editor` again.', ephemeral: true });
+    if (!draft || !['business_listing', 'business_open'].includes(draft.panel_key)) {
+      return panelEditorSelectNotice(interaction, 'This business listing edit expired. Run `/panel-editor` again.');
+    }
+    if (interaction.values[0] === '__page_prev__' || interaction.values[0] === '__page_next__') {
+      draft.data.businessPage = Math.max(0, (Number(draft.data.businessPage) || 0)
+        + (interaction.values[0] === '__page_next__' ? 1 : -1));
+      saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+      return updateSelectionReply(draft, editorPreview(draft, ctx.db));
     }
     const business = ctx.db.prepare('SELECT business_id FROM businesses WHERE business_id = ? AND guild_id = ?')
       .get(interaction.values[0], config.SERVER_ID);
-    if (!business) return interaction.reply({ content: 'That business is no longer available.', ephemeral: true });
+    if (!business) return panelEditorSelectNotice(interaction, 'That business is no longer available.');
     draft.data.currentBusinessId = business.business_id;
+    const position = ctx.db.prepare(`
+      SELECT COUNT(*) AS position FROM businesses
+      WHERE guild_id = ? AND name < (SELECT name FROM businesses WHERE business_id = ?)
+    `).get(config.SERVER_ID, business.business_id).position;
+    draft.data.businessPage = Math.floor(position / 23);
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-    return interaction.update(normalizeEditorV2Payload(interaction, draft, editorPreview(draft, ctx.db)));
+    return updateSelectionReply(draft, editorPreview(draft, ctx.db));
   }
   const layoutMatch = interaction.customId.match(/^gv:panel_editor:layout:([a-f0-9]{32})$/);
   if (layoutMatch) {
     const draft = getDraft(ctx.db, layoutMatch[1], interaction.user.id);
-    if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+    if (!draft) return panelEditorSelectNotice(interaction, 'This panel edit expired. Run `/panel-editor` again.');
     const lock = acquireEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
     if (!lock.acquired) {
-      return interaction.reply({ content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true });
+      return panelEditorSelectNotice(interaction, 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.');
     }
     const [option] = interaction.values;
     const liveRatingStyle = {
@@ -2016,12 +2198,12 @@ async function handlePanelEditorSelect(interaction, ctx) {
     }[option];
     if (liveRatingStyle) {
       if (draft.panel_key !== 'social_update') {
-        return interaction.reply({ content: 'YouTube LIVE rating styles are only available in the YouTube Social Update editor.', ephemeral: true });
+        return panelEditorSelectNotice(interaction, 'YouTube LIVE rating styles are only available in the YouTube Social Update editor.');
       }
       setConfigValue(ctx.db, 'SOCIAL_YOUTUBE_LIVE_RATING_STYLE', liveRatingStyle);
       draft.data.liveRatingStyle = liveRatingStyle;
       saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-      if (typeof interaction.deferUpdate === 'function') {
+      if (!interaction.deferred && typeof interaction.deferUpdate === 'function') {
         await interaction.deferUpdate();
         interaction.deferred = true;
       }
@@ -2029,7 +2211,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
       preview.content = `YouTube LIVE rating saved as ${liveRatingStyle === 'live' ? 'Green goal meter' : 'Regular post meter'}. It applies to future YouTube LIVE updates.`;
       return interaction.deferred && typeof interaction.editReply === 'function'
         ? editEditorReply(interaction, draft, preview)
-        : interaction.update(preview);
+        : updateSelectionReply(draft, preview);
     }
     const reviewStyle = {
       review_style_stars: 'stars',
@@ -2037,14 +2219,17 @@ async function handlePanelEditorSelect(interaction, ctx) {
     }[option];
     if (reviewStyle) {
       if (!reviewablePanelKeys.has(draft.panel_key)) {
-        return interaction.reply({ content: 'This panel does not support review ratings.', ephemeral: true });
+        return panelEditorSelectNotice(interaction, 'This panel does not support review ratings.');
       }
       require('./panelReviews').setPanelReviewDisplayStyle(
         ctx.db, interaction.guildId ?? config.SERVER_ID, draft.panel_key, reviewStyle, interaction.user.id,
       );
       draft.data.reviewStyle = reviewStyle;
       saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-      if (typeof interaction.deferUpdate === 'function') await interaction.deferUpdate();
+      if (!interaction.deferred && typeof interaction.deferUpdate === 'function') {
+        await interaction.deferUpdate();
+        interaction.deferred = true;
+      }
       let refreshed = { refreshed: false };
       try {
         refreshed = await refreshExistingPanel(interaction.client, ctx.db, draft.panel_key, draft.data);
@@ -2056,9 +2241,9 @@ async function handlePanelEditorSelect(interaction, ctx) {
         ? ' The published panel was updated.'
         : ' It will appear when the panel is next published.'}`;
       if (typeof interaction.editReply === 'function') return editEditorReply(interaction, draft, preview);
-      return interaction.update(preview);
+      return updateSelectionReply(draft, preview);
     }
-    if (typeof interaction.deferUpdate === 'function') {
+    if (!interaction.deferred && typeof interaction.deferUpdate === 'function') {
       await interaction.deferUpdate();
       interaction.deferred = true;
     }
@@ -2072,10 +2257,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
       business_buttons_inside: ['buttonPosition', 'inside'],
     };
     if (!options[option]) {
-      const payload = { content: 'Choose a valid image or button divider option.', ephemeral: true };
-      return interaction.deferred && typeof interaction.editReply === 'function'
-        ? interaction.editReply(payload)
-        : interaction.reply(payload);
+      return panelEditorSelectNotice(interaction, 'Choose a valid image or button divider option.');
     }
     const [key, value] = options[option];
     if (key === 'buttonPosition' && !['business_hub', 'business_listing'].includes(draft.panel_key)) {
@@ -2090,31 +2272,26 @@ async function handlePanelEditorSelect(interaction, ctx) {
       const payload = await renderPanelPayload(ctx.db, draft.panel_key, interaction.client);
       if (payload) applyPanelButtonPosition(payload, draft.data.buttonPosition, draft.data);
     } catch (error) {
-      const payload = { content: error.message, ephemeral: true };
-      return interaction.deferred && typeof interaction.editReply === 'function'
-        ? interaction.editReply(payload)
-        : interaction.reply(payload);
+      return panelEditorSelectNotice(interaction, error.message);
     }
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
     const payload = editorPreview(draft, ctx.db);
-    return interaction.deferred && typeof interaction.editReply === 'function'
-      ? editEditorReply(interaction, draft, payload)
-      : interaction.update(normalizeEditorV2Payload(interaction, draft, payload));
+    return updateSelectionReply(draft, payload);
   }
   const positionMatch = interaction.customId.match(/^gv:panel_editor:button_position:([a-f0-9]{32})$/);
   if (positionMatch) {
     const draft = getDraft(ctx.db, positionMatch[1], interaction.user.id);
-    if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+    if (!draft) return panelEditorSelectNotice(interaction, 'This panel edit expired. Run `/panel-editor` again.');
     const lock = acquireEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
     if (!lock.acquired) {
-      return interaction.reply({ content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true });
+      return panelEditorSelectNotice(interaction, 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.');
     }
     const [position] = interaction.values;
     if (!['inside', 'outside'].includes(position)) {
       const payload = { content: 'Choose inside or outside placement.', ephemeral: true };
-      return interaction.reply(payload);
+      return panelEditorSelectNotice(interaction, payload.content);
     }
-    if (typeof interaction.deferUpdate === 'function') {
+    if (!interaction.deferred && typeof interaction.deferUpdate === 'function') {
       await interaction.deferUpdate();
       interaction.deferred = true;
     }
@@ -2122,29 +2299,24 @@ async function handlePanelEditorSelect(interaction, ctx) {
       const payload = await renderPanelPayload(ctx.db, draft.panel_key, interaction.client);
       if (payload) applyPanelButtonPosition(payload, position, draft.data);
     } catch (error) {
-      const payload = { content: error.message, ephemeral: true };
-      return interaction.deferred && typeof interaction.editReply === 'function'
-        ? interaction.editReply(payload)
-        : interaction.reply(payload);
+      return panelEditorSelectNotice(interaction, error.message);
     }
     draft.data.buttonPosition = position;
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
     const payload = editorPreview(draft, ctx.db);
-    return interaction.deferred && typeof interaction.editReply === 'function'
-      ? editEditorReply(interaction, draft, payload)
-      : interaction.update(normalizeEditorV2Payload(interaction, draft, payload));
+    return updateSelectionReply(draft, payload);
   }
   const panelKey = interaction.values[0];
-  if (!panelDefinitions[panelKey]) return interaction.reply({ content: 'That panel type is not supported.', ephemeral: true });
+  if (!panelDefinitions[panelKey]) return panelEditorSelectNotice(interaction, 'That panel type is not supported.');
   const lock = acquireEditLock(ctx.db, 'panel_editor', panelKey, interaction.user.id);
   if (!lock.acquired) {
-    return interaction.reply({ content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true });
+    return panelEditorSelectNotice(interaction, 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.');
   }
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
   const draft = getDraft(ctx.db, draftId, interaction.user.id);
   const preview = editorPreview(draft, ctx.db);
   if (preview.flags & MessageFlags.IsComponentsV2) {
-    await interaction.update({
+    await updateSelectionReply(draft, {
       flags: MessageFlags.IsComponentsV2,
       components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info)
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(
@@ -2156,7 +2328,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
       flags: preview.flags | MessageFlags.Ephemeral,
     });
   }
-  return interaction.update(preview);
+  return updateSelectionReply(draft, preview);
 }
 
 async function handlePanelEditorChannelSelect(interaction, ctx) {
@@ -2177,16 +2349,21 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
   let channel;
   try { channel = await interaction.client.channels.fetch(channelId); } catch {}
   const isForum = channel?.type === ChannelType.GuildForum;
+  const isTextChannel = Boolean(channel?.isTextBased() && !isForum);
   const validTargetType = draft.panel_key === 'business_listing'
     ? isForum
     : draft.panel_key === 'business_hub'
-      ? Boolean(channel?.isTextBased() && !isForum)
-      : Boolean(channel?.isTextBased() || isForum);
+      ? isTextChannel
+      : draft.panel_key === 'business_open'
+        ? isTextChannel
+        : Boolean(channel?.isTextBased() || isForum);
   if (!validTargetType || channel.guildId !== interaction.guildId) {
     const targetLabel = draft.panel_key === 'business_listing'
       ? 'Choose a forum channel in this server.'
       : draft.panel_key === 'business_hub'
         ? 'Choose a text or announcement channel in this server.'
+        : draft.panel_key === 'business_open'
+          ? 'Choose a text or announcement channel in this server.'
         : 'Choose a text, announcement, or forum channel in this server.';
     return editEditorReply(interaction, draft, {
       content: targetLabel,
@@ -2200,27 +2377,40 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
-  const businessModalMatch = interaction.customId.match(/^gv:panel_editor:modal:business_(fields|role):([a-f0-9]{32})$/);
+  const businessModalMatch = interaction.customId.match(/^gv:panel_editor:modal:(bf|br):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
   if (businessModalMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
-    const draft = getDraft(ctx.db, businessModalMatch[2], interaction.user.id);
-    if (!draft || draft.panel_key !== 'business_listing' || !draft.data.currentBusinessId) {
-      return interaction.reply({ content: 'This business listing edit expired. Run `/panel-editor` again.', ephemeral: true });
+    const [, action, draftId, businessId, expectedRevision] = businessModalMatch;
+    const draft = getDraft(ctx.db, draftId, interaction.user.id);
+    if (!draft || draft.panel_key !== 'business_listing' || draft.data.currentBusinessId !== businessId) {
+      return interaction.reply({ content: 'This business editor is out of date. Reopen Panel Editor and select the business again.', ephemeral: true });
     }
-    const businessId = draft.data.currentBusinessId;
-    if (businessModalMatch[1] === 'role') {
+    const business = ctx.db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
+      .get(businessId, config.SERVER_ID);
+    if (!business || business.revision !== Number(expectedRevision)) {
+      return interaction.reply({ content: 'This business changed after the editor opened. No changes were saved; reopen Panel Editor and select the latest version.', ephemeral: true });
+    }
+    if (action === 'br') {
       const roleId = interaction.fields.getTextInputValue('role_id').trim();
       if (roleId && !/^\d{17,20}$/.test(roleId)) {
         return interaction.reply({ content: 'Enter a numeric Discord role ID or leave it blank to clear it.', ephemeral: true });
       }
-      ctx.db.prepare('UPDATE businesses SET employee_role_id = ?, updated_at = ? WHERE business_id = ?')
-        .run(roleId, new Date().toISOString(), businessId);
+      const changed = ctx.db.prepare(`
+        UPDATE businesses SET employee_role_id = ?, revision = revision + 1, updated_at = ?
+        WHERE business_id = ? AND guild_id = ? AND revision = ?
+      `).run(roleId, new Date().toISOString(), businessId, config.SERVER_ID, Number(expectedRevision));
+      if (!changed.changes) {
+        return interaction.reply({ content: 'This business changed after the editor opened. No changes were saved; reopen Panel Editor and select the latest version.', ephemeral: true });
+      }
+      let listingNote = '';
       try {
-        await require('./businesses').publishBusinessPanel(interaction.client, ctx.db, businessId, config.SERVER_ID);
+        const result = await require('./businesses').publishBusinessPanel(interaction.client, ctx.db, businessId, config.SERVER_ID);
+        if (!result.ok) listingNote = ` Listing refresh failed: ${result.error}`;
       } catch (error) {
         console.error('Could not refresh business listing after employee role update:', error);
+        listingNote = ` Listing refresh failed: ${error.message}`;
       }
-      return interaction.reply({ content: roleId ? `Employee role set to <@&${roleId}>.` : 'Employee role cleared.', ephemeral: true });
+      return interaction.reply({ content: `${roleId ? `Employee role set to <@&${roleId}>.` : 'Employee role cleared.'}${listingNote}`, ephemeral: true });
     }
     const businesses = require('./businesses');
     const parsed = businesses.parseBusinessActions(interaction.fields.getTextInputValue('actions'));
@@ -2233,19 +2423,39 @@ async function handlePanelEditorModal(interaction, ctx) {
         value: line.slice(separatorIndex + 1).trim(),
       };
     }).filter((field) => field.label || field.value);
-    const owner = ctx.db.prepare('SELECT owner_id FROM businesses WHERE business_id = ?').get(businessId);
-    const fieldResult = businesses.saveBusinessCustomFields
-      ? require('../services/businesses').saveBusinessCustomFields(ctx.db, { businessId, ownerId: owner?.owner_id, fields })
-      : { ok: true };
-    if (!fieldResult.ok) return interaction.reply({ content: fieldResult.error, ephemeral: true });
-    const actionResult = businesses.saveBusinessActions(ctx.db, businessId, owner?.owner_id, parsed.actions);
-    if (!actionResult.ok) return interaction.reply({ content: actionResult.error, ephemeral: true });
+    let saveResult;
     try {
-      await require('./businesses').publishBusinessPanel(interaction.client, ctx.db, businessId, config.SERVER_ID);
+      saveResult = ctx.db.transaction(() => {
+        const fieldResult = require('../services/businesses').saveBusinessCustomFields(ctx.db, {
+          businessId,
+          ownerId: business.owner_id,
+          fields,
+        });
+        if (!fieldResult.ok) throw new Error(`BUSINESS_EDITOR_VALIDATION:${fieldResult.error}`);
+        const actionResult = businesses.saveBusinessActions(ctx.db, businessId, business.owner_id, parsed.actions);
+        if (!actionResult.ok) throw new Error(`BUSINESS_EDITOR_VALIDATION:${actionResult.error}`);
+        return { ok: true };
+      })();
+    } catch (error) {
+      if (!error.message.startsWith('BUSINESS_EDITOR_VALIDATION:')) throw error;
+      return interaction.reply({ content: error.message.slice('BUSINESS_EDITOR_VALIDATION:'.length), ephemeral: true });
+    }
+    if (!saveResult.ok) return interaction.reply({ content: 'Business fields and buttons were not saved.', ephemeral: true });
+    let listingNote = '';
+    try {
+      const result = await require('./businesses').publishBusinessPanel(interaction.client, ctx.db, businessId, config.SERVER_ID);
+      if (!result.ok) listingNote = ` Listing refresh failed: ${result.error}`;
     } catch (error) {
       console.error('Could not refresh business listing after Panel Editor update:', error);
+      listingNote = ` Listing refresh failed: ${error.message}`;
     }
-    return interaction.reply({ content: 'Business fields and actions updated. The public listing refresh was attempted.', ephemeral: true });
+    return interaction.reply({
+      content: `Fields and buttons saved for **${business.name}**.${listingNote || ' The latest listing was refreshed.'}`,
+      ephemeral: true,
+    });
+  }
+  if (/^gv:panel_editor:modal:business_(?:fields|role):/.test(interaction.customId)) {
+    return interaction.reply({ content: 'This business form is an older version. Reopen Panel Editor and submit the latest form.', ephemeral: true });
   }
   const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_reward|session_link|session_actions|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
   if (!match) return null;
