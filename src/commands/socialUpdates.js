@@ -20,7 +20,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
-const { getConfigValue, validId } = require('../utils/discord');
+const { getConfigValue, setConfigValue, validId } = require('../utils/discord');
 const {
   createTikTokAuthorizationUrl,
   fetchTikTokDisplayLatest,
@@ -893,10 +893,22 @@ async function postSocialUpdate(client, db, channel, update) {
     likeReply: getSocialLikeReply(db, update.platform, likeReward, update.contentType),
   };
   const eventId = savedUpdate.eventId ?? savedUpdate.contentId;
+  const savedStreamPingRole = db.prepare('SELECT value FROM settings WHERE key = ?')
+    .get('SOCIAL_STREAM_PING_ROLE_ID');
+  const savedVideoPingRole = db.prepare('SELECT value FROM settings WHERE key = ?')
+    .get('SOCIAL_YOUTUBE_VIDEO_PING_ROLE_ID');
+  const streamPingRoleId = savedStreamPingRole
+    ? JSON.parse(savedStreamPingRole.value)
+    : channel.stream_ping_role_id;
+  const videoPingRoleId = savedVideoPingRole
+    ? JSON.parse(savedVideoPingRole.value)
+    : channel.video_ping_role_id;
   const pingRoleId = update.platform === 'twitch'
-    ? (update.contentType === 'live' ? channel.stream_ping_role_id : '')
+    ? (update.contentType === 'live' ? streamPingRoleId : '')
     : update.platform === 'youtube'
-      ? (update.contentType === 'live' ? channel.stream_ping_role_id : channel.video_ping_role_id)
+      ? (update.contentType === 'live'
+        ? streamPingRoleId
+        : videoPingRoleId)
       : '';
   const payload = socialUpdatePayload(db, {
     ...savedUpdate,
@@ -1353,10 +1365,7 @@ function socialPingRolesModal() {
     .setTitle('Edit Social Ping Roles')
     .addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder()
-        .setCustomId('channel-key').setLabel('Social channel key').setStyle(TextInputStyle.Short)
-        .setRequired(true).setMaxLength(32).setPlaceholder('Get the key with the channel list')),
-      new ActionRowBuilder().addComponents(new TextInputBuilder()
-        .setCustomId('stream-role').setLabel('Stream ping role ID (blank removes)')
+        .setCustomId('stream-role').setLabel('YouTube/Twitch stream role ID (blank removes)')
         .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(20)),
       new ActionRowBuilder().addComponents(new TextInputBuilder()
         .setCustomId('video-role').setLabel('YouTube video ping role ID (blank removes)')
@@ -1390,17 +1399,25 @@ function manualSocialModal() {
 
 function socialDashboardPayload(db, guildId) {
   const channels = getSocialChannels(db, guildId);
-  const description = channels.length
+  const hasGlobalStreamRole = Boolean(db.prepare('SELECT 1 FROM settings WHERE key = ?')
+    .get('SOCIAL_STREAM_PING_ROLE_ID'));
+  const hasGlobalVideoRole = Boolean(db.prepare('SELECT 1 FROM settings WHERE key = ?')
+    .get('SOCIAL_YOUTUBE_VIDEO_PING_ROLE_ID'));
+  const channelDescription = channels.length
     ? channels.map((channel) => {
-      const streamPing = channel.stream_ping_role_id ? ` • Stream ping <@&${channel.stream_ping_role_id}>` : '';
-      const videoPing = channel.video_ping_role_id ? ` • Video ping <@&${channel.video_ping_role_id}>` : '';
+      const streamPing = !hasGlobalStreamRole && channel.stream_ping_role_id
+        ? ` • Stream ping <@&${channel.stream_ping_role_id}>` : '';
+      const videoPing = !hasGlobalVideoRole && channel.video_ping_role_id
+        ? ` • Video ping <@&${channel.video_ping_role_id}>` : '';
       return `**${channel.channel_name}** • ${channel.platform}\n<${channel.channel_url}> → <#${channel.destination_channel_id}>${streamPing}${videoPing}`;
     }).join('\n\n')
     : 'No YouTube, TikTok, or Twitch channels are configured.';
+  const streamRole = getConfigValue(db, 'SOCIAL_STREAM_PING_ROLE_ID') || 'Not set';
+  const videoRole = getConfigValue(db, 'SOCIAL_YOUTUBE_VIDEO_PING_ROLE_ID') || 'Not set';
   const embed = {
     color: config.EMBED_COLORS.info,
     title: '📡 GV GR • SOCIAL UPDATE CHANNELS',
-    description,
+    description: `**Global stream ping:** ${streamRole === 'Not set' ? streamRole : `<@&${streamRole}>`}\n**Global YouTube video ping:** ${videoRole === 'Not set' ? videoRole : `<@&${videoRole}>`}\n\n${channelDescription}`,
   };
   const components = [
     new ActionRowBuilder().addComponents(
@@ -1505,7 +1522,6 @@ async function handleSocialManagementModal(interaction, ctx) {
     }
   }
   if (interaction.customId === 'mgmt:social:modal:ping_roles') {
-    const channelKey = interaction.fields.getTextInputValue('channel-key').trim();
     const streamRoleId = interaction.fields.getTextInputValue('stream-role').trim();
     const videoRoleId = interaction.fields.getTextInputValue('video-role').trim();
     if (streamRoleId && !validId(streamRoleId)) {
@@ -1514,15 +1530,9 @@ async function handleSocialManagementModal(interaction, ctx) {
     if (videoRoleId && !validId(videoRoleId)) {
       return interaction.reply({ content: 'Enter a valid YouTube video ping role ID or leave it blank.', ephemeral: true });
     }
-    const changed = ctx.db.prepare(`
-      UPDATE social_channels
-      SET stream_ping_role_id = ?, video_ping_role_id = ?, updated_at = ?
-      WHERE channel_key = ? AND guild_id = ?
-    `).run(streamRoleId, videoRoleId, new Date().toISOString(), channelKey, interaction.guildId);
-    if (!changed.changes) {
-      return interaction.reply({ content: 'That social channel key was not found.', ephemeral: true });
-    }
-    return interaction.reply({ content: 'Social stream and video ping roles updated.', ephemeral: true });
+    setConfigValue(ctx.db, 'SOCIAL_STREAM_PING_ROLE_ID', streamRoleId);
+    setConfigValue(ctx.db, 'SOCIAL_YOUTUBE_VIDEO_PING_ROLE_ID', videoRoleId);
+    return interaction.reply({ content: 'Global social stream and YouTube video ping roles updated.', ephemeral: true });
   }
   if (interaction.customId === 'mgmt:social:modal:manual') {
     const platform = interaction.fields.getTextInputValue('platform').trim().toLowerCase();

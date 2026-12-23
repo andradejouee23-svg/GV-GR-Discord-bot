@@ -1725,7 +1725,43 @@ async function handleCustomPanelButton(interaction, ctx) {
     await interaction.deferUpdate();
     interaction.deferred = true;
   }
+  const forumMode = interaction.customId.match(/^gv:custom_panel:forum_mode:([a-f0-9]{32}):(\d{17,20}):(create|existing)$/);
+  if (forumMode && !interaction.deferred && !interaction.replied) {
+    await interaction.deferUpdate();
+    interaction.deferred = true;
+  }
   if (!await ensureManagement(interaction, ctx.db)) return;
+  if (forumMode) {
+    const [, panelId, forumId, mode] = forumMode;
+    const panel = panelById(ctx.db, panelId, interaction.guildId);
+    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    const forum = await interaction.client.channels.fetch(forumId).catch((error) => {
+      console.error(`Could not fetch custom panel forum ${forumId}:`, error.message);
+      return null;
+    });
+    if (forum?.type !== ChannelType.GuildForum || forum.guildId !== interaction.guildId) {
+      return interaction.editReply({ content: 'That forum is no longer available in this server.', embeds: [], components: [] });
+    }
+    if (mode === 'existing') {
+      return interaction.editReply({
+        content: 'Choose an existing post inside the selected forum.',
+        embeds: [],
+        components: [new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
+          .setCustomId(`gv:custom_panel:forum_post:${panelId}:${forumId}`)
+          .setChannelTypes(ChannelType.PublicThread)
+          .setMinValues(1)
+          .setMaxValues(1))],
+      });
+    }
+    return publishCustomPanelToDestination(interaction, ctx, panel, forum, async (payload) => {
+      try {
+        return await interaction.editReply(payload);
+      } catch (error) {
+        console.error('Could not update the custom panel publishing response:', error);
+        return null;
+      }
+    });
+  }
   if (interaction.customId === 'gv:custom_panel:create') return interaction.showModal(createPanelModal());
   const archiveConfirm = interaction.customId.match(/^gv:custom_panel:archive_confirm:([a-f0-9]{32})$/);
   if (archiveConfirm) {
@@ -1845,7 +1881,7 @@ async function handleCustomPanelButton(interaction, ctx) {
       content: 'Choose a text channel, forum, or existing forum post where the panel should be posted or updated.',
       components: [new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
         .setCustomId(`gv:custom_panel:channel:${panelId}`)
-        .setChannelTypes(ChannelType.GuildText, ChannelType.GuildForum, ChannelType.PublicThread)
+        .setChannelTypes(ChannelType.GuildText, ChannelType.GuildForum)
         .setMinValues(1)
         .setMaxValues(1))],
       ephemeral: true,
@@ -2143,7 +2179,8 @@ async function handleCustomPanelModal(interaction, ctx) {
 
 async function handleCustomPanelChannelSelect(interaction, ctx) {
   const match = interaction.customId.match(/^gv:custom_panel:channel:([a-f0-9]{32})$/);
-  if (!match) return null;
+  const forumPostMatch = interaction.customId.match(/^gv:custom_panel:forum_post:([a-f0-9]{32}):(\d{17,20})$/);
+  if (!match && !forumPostMatch) return null;
   await interaction.deferUpdate();
   interaction.deferred = true;
   const finish = async (payload) => {
@@ -2155,8 +2192,8 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
     }
   };
   if (!await ensureManagement(interaction, ctx.db)) return;
-  await finish({ content: 'Publishing custom panel…', embeds: [], components: [] });
-  const panel = panelById(ctx.db, match[1], interaction.guildId);
+  const panelId = match?.[1] ?? forumPostMatch[1];
+  const panel = panelById(ctx.db, panelId, interaction.guildId);
   if (!panel) return finish({ content: 'This custom panel is not available.', embeds: [], components: [] });
   const emojiError = await validatePanelEmojiAvailability(ctx.db, interaction.guild, panel);
   if (emojiError) return finish({ content: emojiError, embeds: [], components: [] });
@@ -2167,7 +2204,23 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   });
   const isForum = channel?.type === ChannelType.GuildForum;
   const isForumPost = channel?.type === ChannelType.PublicThread;
-  if ((!channel?.isTextBased() && !isForum) || (!channel.send && !isForum) || channel.guildId !== interaction.guildId) {
+  if (match && isForum) {
+    return finish({
+      content: `Choose how to publish **${panel.name}** in this forum.`,
+      embeds: [],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`gv:custom_panel:forum_mode:${panel.panel_id}:${channelId}:create`)
+          .setLabel('Create a new post')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`gv:custom_panel:forum_mode:${panel.panel_id}:${channelId}:existing`)
+          .setLabel('Add to an existing post')
+          .setStyle(ButtonStyle.Secondary),
+      )],
+    });
+  }
+  if (!channel || (!channel.isTextBased?.() && !isForum) || (!channel.send && !isForum) || channel.guildId !== interaction.guildId) {
     return finish({ content: 'I could not access that text or forum channel in this server.', embeds: [], components: [] });
   }
   if (isForumPost) {
@@ -2175,10 +2228,20 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
       console.error(`Could not fetch forum parent for custom panel destination ${channelId}:`, error.message);
       return null;
     });
-    if (parentForum?.type !== ChannelType.GuildForum) {
+    if (parentForum?.type !== ChannelType.GuildForum
+      || (forumPostMatch && parentForum.id !== forumPostMatch[2])) {
       return finish({ content: 'Choose a forum channel or an existing post inside a forum channel.', embeds: [], components: [] });
     }
   }
+  return publishCustomPanelToDestination(interaction, ctx, panel, channel, finish);
+}
+
+async function publishCustomPanelToDestination(interaction, ctx, panel, channel, finish) {
+  const channelId = channel.id;
+  const isForum = channel.type === ChannelType.GuildForum;
+  const emojiError = await validatePanelEmojiAvailability(ctx.db, interaction.guild, panel);
+  if (emojiError) return finish({ content: emojiError, embeds: [], components: [] });
+  await finish({ content: 'Publishing custom panel…', embeds: [], components: [] });
   let oldMessage;
   let publicationNotice = '';
   if (panel.channel_id && panel.message_id) {

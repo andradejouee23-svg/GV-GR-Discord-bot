@@ -110,6 +110,25 @@ const panelDefinitions = {
     buttonDividerEnabled: true,
   },
   forms: { label: 'Forms', title: 'GV GR Forms', description: 'Select a form to submit.', color: '#4388D1' },
+  business_hub: {
+    label: 'Business Create / Manage Hub',
+    title: '🏢 GV GR • BUSINESS HUB',
+    description: 'Create a business, publish a listing, hire employees, manage payroll, and run a business shop.',
+    color: '#4388D1',
+    titleDividerEnabled: true,
+    buttonDividerEnabled: true,
+    buttonPosition: 'inside',
+  },
+  business_listing: {
+    label: 'Public Business Listing',
+    title: '{{business_name}}',
+    description: '{{business_description}}',
+    color: '#4388D1',
+    titleDividerEnabled: true,
+    imageDividerEnabled: true,
+    buttonDividerEnabled: true,
+    buttonPosition: 'inside',
+  },
 };
 const reactionGatePanelKeys = new Set([
   'staff',
@@ -148,6 +167,22 @@ const socialTemplateVariables = [
   '{{published_at}} — post time or stream start (example: Just now)',
 ];
 const panelTemplateVariableGuide = {
+  business_hub: [],
+  business_listing: [
+    '{{business_id}} — stable business ID',
+    '{{business_name}} — business name',
+    '{{business_desc}} — business description alias',
+    '{{business_description}} — business description',
+    '{{business_industry}} — industry',
+    '{{business_location}} — Greenville location',
+    '{{business_owner}} and {{business_owner_id}} — owner mention and ID',
+    '{{business_employee_count}} and {{business_open_job_count}} — current team/job counts',
+    '{{business_rating_percent}}, {{business_rating_stars}}, {{business_rating_count}} — editable star rating as a percentage and summary',
+    '{{business_status}} — Open or Closed',
+    '{{business_banner_url}}, {{business_logo_url}}, {{business_custom_info}} — business media and additional info',
+    '{{business_shop_item_count}} — active shop items that are in stock or unlimited',
+    '{{business_custom_<field_key>}} — value of a custom field; key is its lowercase label with spaces replaced by underscores',
+  ],
   economy: ['{{currency}} — economy currency name'],
   economy_daily: ['{{currency}} — economy currency name'],
   economy_leaderboard: ['{{currency}} — economy currency name'],
@@ -342,7 +377,9 @@ function getPanelEditorConfig(db, panelKey) {
     headerImageUrl: row?.header_image_url ?? defaults.headerImageUrl ?? '',
     headerImageAltText: row?.header_image_alt_text ?? '',
     headerImagePosition: row?.header_image_position === 'bottom' ? 'bottom' : 'top',
-    imageDividerEnabled: Boolean(row?.image_divider_enabled),
+    imageDividerEnabled: row?.image_divider_enabled == null
+      ? Boolean(defaults.imageDividerEnabled)
+      : Boolean(row.image_divider_enabled),
     titleDividerEnabled: row?.title_divider_enabled == null
       ? Boolean(defaults.titleDividerEnabled)
       : Boolean(row.title_divider_enabled),
@@ -511,6 +548,11 @@ function createDraft(db, actorId, panelKey, now = new Date()) {
     data.headerImageAltText = data.headerImageAltText ?? '';
   }
   data.publishChannelId = panelTarget(db, panelKey)?.channelId ?? '';
+  if (panelKey === 'business_listing') {
+    data.currentBusinessId = db.prepare(`
+      SELECT business_id FROM businesses WHERE guild_id = ? ORDER BY updated_at DESC LIMIT 1
+    `).get(config.SERVER_ID)?.business_id ?? '';
+  }
   const createdAt = now.toISOString();
   db.prepare('INSERT INTO panel_editor_drafts (draft_id, actor_id, panel_key, data_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(id, actorId, panelKey, JSON.stringify(data), new Date(now.getTime() + draftLifetimeMs).toISOString(), createdAt);
@@ -617,6 +659,9 @@ function panelLayoutMenu(draft) {
       ? `YouTube LIVE: ${data.liveRatingStyle === 'regular' ? 'regular' : 'green meter'}`
       : '',
   ].filter(Boolean).join(' • ');
+  const imageDividerLabel = ['business_hub', 'business_listing'].includes(draft.panel_key)
+    ? 'Image'
+    : 'Image divider';
   const options = [
     { label: 'Show divider after title', value: 'title_divider_on' },
     { label: 'Hide divider after title', value: 'title_divider_off' },
@@ -625,6 +670,12 @@ function panelLayoutMenu(draft) {
     { label: 'Show divider before buttons', value: 'button_divider_on' },
     { label: 'Hide divider before buttons', value: 'button_divider_off' },
   ];
+  if (['business_hub', 'business_listing'].includes(draft.panel_key)) {
+    options.push(
+      { label: 'Business buttons: inside panel', value: 'business_buttons_inside', default: data.buttonPosition !== 'outside' },
+      { label: 'Business buttons: outside panel', value: 'business_buttons_outside', default: data.buttonPosition === 'outside' },
+    );
+  }
   if (reviewablePanelKeys.has(draft.panel_key)) {
     options.push(
       { label: 'Rating design: Classic Stars', value: 'review_style_stars', default: data.reviewStyle !== 'bar' },
@@ -639,7 +690,9 @@ function panelLayoutMenu(draft) {
   }
   return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
     .setCustomId(`gv:panel_editor:layout:${draft.draft_id}`)
-    .setPlaceholder(`Dividers: Image divider ${data.imageDividerEnabled ? 'on' : 'off'}${ratingLabel}`)
+    .setPlaceholder(`Dividers: ${imageDividerLabel} ${data.imageDividerEnabled ? 'on' : 'off'}${['business_hub', 'business_listing'].includes(draft.panel_key)
+      ? ` • Buttons ${data.buttonPosition === 'outside' ? 'outside' : 'inside'}`
+      : ''}${ratingLabel}`)
     .addOptions(options));
 }
 
@@ -828,8 +881,85 @@ async function editEditorReply(interaction, draft, payload) {
   return interaction.editReply(payload);
 }
 
-function editorPreview(draft) {
+function businessEditorPreview(db, draft) {
   const data = draft.data;
+  const panelSettings = {
+    ...data,
+    footer: data.footerText,
+  };
+  let payload;
+  if (draft.panel_key === 'business_hub') {
+    payload = require('./businesses').hubPayload(db, { preview: true, settingsOverride: panelSettings });
+  } else {
+    payload = require('./businesses').businessPublicPayload(db, data.currentBusinessId, {
+      preview: true,
+      includeVariableGuide: true,
+      includeActions: false,
+      variables: { guild_id: config.SERVER_ID },
+      settingsOverride: panelSettings,
+    });
+  }
+  if (!payload) {
+    payload = {
+      flags: MessageFlags.IsComponentsV2,
+      components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info)
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+          '## Business Listing Preview\nCreate a business first to preview its live business-specific variables and listing layout.',
+        ))],
+    };
+  }
+  const businessListing = draft.panel_key === 'business_listing';
+  const editButtons = [
+    new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Text & Variables').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`gv:panel_editor:color:${draft.draft_id}`).setLabel('Edit HEX Color').setStyle(ButtonStyle.Secondary),
+  ];
+  if (businessListing) {
+    editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`)
+      .setLabel(`Banner: ${data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`).setStyle(ButtonStyle.Secondary));
+  }
+  editButtons.push(
+    new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`)
+      .setLabel(businessListing ? 'Save & Update Listings' : 'Save & Update Hub').setEmoji('✅').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`gv:panel_editor:cancel:${draft.draft_id}`).setLabel('Cancel').setStyle(ButtonStyle.Danger),
+  );
+  const controls = [new ActionRowBuilder().addComponents(editButtons)];
+  controls.push(panelLayoutMenu(draft));
+  const channelTypes = businessListing
+    ? [ChannelType.GuildForum]
+    : [ChannelType.GuildText, ChannelType.GuildAnnouncement];
+  controls.push(new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
+    .setCustomId(`gv:panel_editor:channel:${draft.draft_id}`)
+    .setPlaceholder(businessListing ? 'Choose the business listing forum' : 'Choose the Business Hub text channel')
+    .setChannelTypes(...channelTypes)
+    .setMinValues(1)
+    .setMaxValues(1)));
+  if (businessListing) {
+    const businesses = db.prepare(`
+      SELECT business_id, name FROM businesses
+      WHERE guild_id = ? ORDER BY name LIMIT 25
+    `).all(config.SERVER_ID);
+    if (businesses.length) {
+      controls.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:panel_editor:business:${draft.draft_id}`)
+        .setPlaceholder('Preview a different business')
+        .addOptions(businesses.map((business) => ({
+          label: business.name.slice(0, 100),
+          value: business.business_id,
+          default: business.business_id === data.currentBusinessId,
+        })))));
+    }
+  }
+  return {
+    flags: payload.flags ?? MessageFlags.IsComponentsV2,
+    components: [...payload.components, ...controls],
+  };
+}
+
+function editorPreview(draft, db) {
+  const data = draft.data;
+  if (['business_hub', 'business_listing'].includes(draft.panel_key)) {
+    return businessEditorPreview(db, draft);
+  }
   if (draft.panel_key === 'session_quick_start') {
     const color = data.color;
     const operations = require('./operations');
@@ -1229,6 +1359,8 @@ function panelTarget(db, key) {
     vehicle: ['VEHICLE_REGISTRATION_CHANNEL_ID', 'vehicle_panel_message_id'],
     atsv: ['ATSV_PANEL_CHANNEL_ID', 'ATSV_PANEL_MESSAGE_ID', 'ATSV_PANEL_MESSAGE_CHANNEL_ID'],
     driver_license: ['DRIVER_LICENSE_PANEL_CHANNEL_ID', 'DRIVER_LICENSE_PANEL_MESSAGE_ID', 'DRIVER_LICENSE_PANEL_MESSAGE_CHANNEL_ID'],
+    business_hub: ['BUSINESS_HUB_PANEL_CHANNEL_ID', 'BUSINESS_HUB_PANEL_MESSAGE_ID'],
+    business_listing: ['BUSINESS_LISTING_FORUM_ID', 'BUSINESS_LISTING_PANEL_MESSAGE_ID'],
   };
   if (!targets[key]) return null;
   const [channelKey, messageKey, messageChannelKey] = targets[key];
@@ -1268,6 +1400,17 @@ async function removeStoredPanelHeader(client, db, panelKey) {
 
 async function renderPanelPayload(db, key, client, variables = {}) {
   const settings = getPanelEditorConfig(db, key);
+  if (key === 'business_hub') return require('./businesses').hubPayload(db);
+  if (key === 'business_listing') {
+    const businessId = variables.business_id ?? db.prepare(`
+      SELECT business_id FROM businesses WHERE guild_id = ? ORDER BY updated_at DESC LIMIT 1
+    `).get(config.SERVER_ID)?.business_id;
+    return businessId
+      ? require('./businesses').businessPublicPayload(db, businessId, {
+        variables: { guild_id: config.SERVER_ID, ...variables },
+      })
+      : null;
+  }
   let guild = client.guilds?.cache?.get(config.SERVER_ID);
   if (!guild && client.guilds?.fetch) {
     try { guild = await client.guilds.fetch(config.SERVER_ID); } catch {}
@@ -1358,6 +1501,24 @@ async function handlePermanentRoleGateButton(interaction, ctx) {
 }
 
 async function refreshExistingPanel(client, db, panelKey, data) {
+  if (panelKey === 'business_hub') {
+    const result = await require('./businesses').publishBusinessHub(client, db, data.publishChannelId);
+    return result.ok
+      ? { refreshed: true, count: 1 }
+      : { refreshed: false, reason: 'publish', error: result.error };
+  }
+  if (panelKey === 'business_listing') {
+    const result = await require('./businesses').refreshBusinessListings(client, db, config.SERVER_ID);
+    if (!result.total) return { refreshed: false, reason: 'no-existing-panel' };
+    const failures = result.results.filter((entry) => !entry.ok);
+    return {
+      refreshed: result.failed < result.total,
+      count: result.updated + result.published,
+      failed: result.failed,
+      reason: result.failed === result.total ? 'publish' : null,
+      error: failures.map((entry) => entry.error).filter(Boolean).join('; '),
+    };
+  }
   if (panelKey === 'session_quick_start') {
     const sessions = db.prepare(`
       SELECT id, channel_id, message_id, panel_config_json, checkin_count,
@@ -1618,7 +1779,7 @@ async function openPanelEditorForPanel(interaction, ctx, panelKey) {
   }
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
   const draft = getDraft(ctx.db, draftId, interaction.user.id);
-  const payload = editorPreview(draft);
+  const payload = editorPreview(draft, ctx.db);
   return interaction.deferred && typeof interaction.editReply === 'function'
     ? interaction.editReply(payload)
     : interaction.reply({ ...payload, ephemeral: true });
@@ -1718,7 +1879,7 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (match[1] === 'position') {
     draft.data.headerImagePosition = draft.data.headerImagePosition === 'bottom' ? 'top' : 'bottom';
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-    return interaction.update(editorPreview(draft));
+    return interaction.update(editorPreview(draft, ctx.db));
   }
   if (match[1] === 'sections') return interaction.showModal(sectionsModal(draft));
   if (match[1] === 'cancel') {
@@ -1732,8 +1893,22 @@ async function handlePanelEditorButton(interaction, ctx) {
 async function handlePanelEditorSelect(interaction, ctx) {
   if (!interaction.customId.startsWith('gv:panel_editor:select')
     && !interaction.customId.startsWith('gv:panel_editor:button_position:')
-    && !interaction.customId.startsWith('gv:panel_editor:layout:')) return null;
+    && !interaction.customId.startsWith('gv:panel_editor:layout:')
+    && !interaction.customId.startsWith('gv:panel_editor:business:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const businessMatch = interaction.customId.match(/^gv:panel_editor:business:([a-f0-9]{32})$/);
+  if (businessMatch) {
+    const draft = getDraft(ctx.db, businessMatch[1], interaction.user.id);
+    if (!draft || draft.panel_key !== 'business_listing') {
+      return interaction.reply({ content: 'This business listing edit expired. Run `/panel-editor` again.', ephemeral: true });
+    }
+    const business = ctx.db.prepare('SELECT business_id FROM businesses WHERE business_id = ? AND guild_id = ?')
+      .get(interaction.values[0], config.SERVER_ID);
+    if (!business) return interaction.reply({ content: 'That business is no longer available.', ephemeral: true });
+    draft.data.currentBusinessId = business.business_id;
+    saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+    return interaction.update(editorPreview(draft, ctx.db));
+  }
   const layoutMatch = interaction.customId.match(/^gv:panel_editor:layout:([a-f0-9]{32})$/);
   if (layoutMatch) {
     const draft = getDraft(ctx.db, layoutMatch[1], interaction.user.id);
@@ -1758,7 +1933,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
         await interaction.deferUpdate();
         interaction.deferred = true;
       }
-      const preview = editorPreview(draft);
+      const preview = editorPreview(draft, ctx.db);
       preview.content = `YouTube LIVE rating saved as ${liveRatingStyle === 'live' ? 'Green goal meter' : 'Regular post meter'}. It applies to future YouTube LIVE updates.`;
       return interaction.deferred && typeof interaction.editReply === 'function'
         ? editEditorReply(interaction, draft, preview)
@@ -1784,7 +1959,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
       } catch (error) {
         console.error(`Could not refresh ${draft.panel_key} rating design:`, error);
       }
-      const preview = editorPreview(draft);
+      const preview = editorPreview(draft, ctx.db);
       preview.content = `Rating design saved as ${reviewStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}.${refreshed.refreshed
         ? ' The published panel was updated.'
         : ' It will appear when the panel is next published.'}`;
@@ -1802,6 +1977,8 @@ async function handlePanelEditorSelect(interaction, ctx) {
       image_divider_off: ['imageDividerEnabled', false],
       button_divider_on: ['buttonDividerEnabled', true],
       button_divider_off: ['buttonDividerEnabled', false],
+      business_buttons_inside: ['buttonPosition', 'inside'],
+      business_buttons_outside: ['buttonPosition', 'outside'],
     };
     if (!options[option]) {
       const payload = { content: 'Choose a valid image or button divider option.', ephemeral: true };
@@ -1810,6 +1987,9 @@ async function handlePanelEditorSelect(interaction, ctx) {
         : interaction.reply(payload);
     }
     const [key, value] = options[option];
+    if (key === 'buttonPosition' && !['business_hub', 'business_listing'].includes(draft.panel_key)) {
+      return interaction.editReply({ content: 'Button placement is not available for this panel.' });
+    }
     draft.data[key] = value;
     try {
       const payload = await renderPanelPayload(ctx.db, draft.panel_key, interaction.client);
@@ -1821,7 +2001,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
         : interaction.reply(payload);
     }
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-    const payload = editorPreview(draft);
+    const payload = editorPreview(draft, ctx.db);
     return interaction.deferred && typeof interaction.editReply === 'function'
       ? interaction.editReply(payload)
       : interaction.update(payload);
@@ -1854,7 +2034,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
     }
     draft.data.buttonPosition = position;
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-    const payload = editorPreview(draft);
+    const payload = editorPreview(draft, ctx.db);
     return interaction.deferred && typeof interaction.editReply === 'function'
       ? interaction.editReply(payload)
       : interaction.update(payload);
@@ -1867,7 +2047,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
   }
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
   const draft = getDraft(ctx.db, draftId, interaction.user.id);
-  return interaction.update(editorPreview(draft));
+  return interaction.update(editorPreview(draft, ctx.db));
 }
 
 async function handlePanelEditorChannelSelect(interaction, ctx) {
@@ -1884,12 +2064,22 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
   let channel;
   try { channel = await interaction.client.channels.fetch(channelId); } catch {}
   const isForum = channel?.type === ChannelType.GuildForum;
-  if ((!channel?.isTextBased() && !isForum) || channel.guildId !== interaction.guildId) {
-    return interaction.editReply({ content: 'Choose a text, announcement, or forum channel in this server.', embeds: [], components: [] });
+  const validTargetType = draft.panel_key === 'business_listing'
+    ? isForum
+    : draft.panel_key === 'business_hub'
+      ? Boolean(channel?.isTextBased() && !isForum)
+      : Boolean(channel?.isTextBased() || isForum);
+  if (!validTargetType || channel.guildId !== interaction.guildId) {
+    const targetLabel = draft.panel_key === 'business_listing'
+      ? 'Choose a forum channel in this server.'
+      : draft.panel_key === 'business_hub'
+        ? 'Choose a text or announcement channel in this server.'
+        : 'Choose a text, announcement, or forum channel in this server.';
+    return interaction.editReply({ content: targetLabel, embeds: [], components: [] });
   }
   draft.data.publishChannelId = channel.id;
   saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-  return editEditorReply(interaction, draft, editorPreview(draft));
+  return editEditorReply(interaction, draft, editorPreview(draft, ctx.db));
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
@@ -2007,7 +2197,7 @@ async function handlePanelEditorModal(interaction, ctx) {
       data.buttonUrlEmoji = emoji;
     }
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-    return interaction.update(editorPreview(draft));
+    return interaction.update(editorPreview(draft, ctx.db));
   }
   if (match[1] === 'review') {
     if (!reviewablePanelKeys.has(draft.panel_key)) {
@@ -2164,7 +2354,7 @@ async function handlePanelEditorModal(interaction, ctx) {
     const buttonKeys = socialLikeButtonSettingKeys(platform);
     setConfigValue(ctx.db, buttonKeys.emoji, buttonEmoji);
     setConfigValue(ctx.db, buttonKeys.label, buttonLabel);
-    return interaction.update(editorPreview(draft));
+    return interaction.update(editorPreview(draft, ctx.db));
   }
   if (match[1] === 'reaction_gate') {
     if (!reactionGatePanelKeys.has(draft.panel_key)) {
@@ -2349,7 +2539,7 @@ async function handlePanelEditorModal(interaction, ctx) {
     data.fieldsReplace = true;
   }
   saveDraft(ctx.db, draft.draft_id, interaction.user.id, data);
-  return interaction.reply({ ...editorPreview({ ...draft, data }), ephemeral: true });
+  return interaction.reply({ ...editorPreview({ ...draft, data }, ctx.db), ephemeral: true });
 }
 
 module.exports = {
@@ -2370,6 +2560,7 @@ module.exports = {
   handlePanelEditorModal,
   handlePanelEditorSelect,
   panelDefinitions,
+  editorPreview,
   renderPanelPayload,
   interpolatePanelText,
   renderPanelEmbed,

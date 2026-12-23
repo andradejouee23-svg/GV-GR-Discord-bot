@@ -327,7 +327,11 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
       ...openInteraction(guild, { id: userId, username: 'Manager' }),
       customId: `gv:ann:${action}:${draftId}`,
       client,
-      message: {},
+      message: {
+        flags: {
+          has: (flag) => action === 'confirm' && flag === MessageFlags.IsComponentsV2,
+        },
+      },
       isButton: () => true,
       get deferred() { return deferred; },
       deferUpdate: async () => { deferred = true; },
@@ -362,12 +366,15 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
 
   const deniedInteraction = interaction('confirm', 'unauthorized-user');
   await handleAnnouncementManagerInteraction(deniedInteraction, { db });
-  assert.match(deniedInteraction.lastUpdate.content, /management roles only/i);
+  assert.ok(deniedInteraction.lastUpdate.flags & MessageFlags.IsComponentsV2);
+  assert.match(deniedInteraction.lastUpdate.components[0].toJSON().components[0].content, /management roles only/i);
   assert.equal(publishedMessages, 0);
 
   const publishInteraction = interaction('confirm');
   const published = await handleAnnouncementManagerInteraction(publishInteraction, { db, client });
-  assert.match(published.content, /Announcement published/);
+  assert.ok(published.flags & MessageFlags.IsComponentsV2);
+  assert.equal(Object.hasOwn(published, 'content'), false);
+  assert.match(published.components[0].toJSON().components[0].content, /Announcement published/);
   assert.equal(publishedMessages, 1);
   assert.equal(publishInteraction.deferred, true);
   assert.equal(publishedPayload.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
@@ -375,7 +382,7 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
   assert.equal(publishedPayload.components[0].toJSON().type, 17);
   const duplicateInteraction = interaction('confirm');
   await handleAnnouncementManagerInteraction(duplicateInteraction, { db, client });
-  assert.match(duplicateInteraction.lastUpdate.content, /already been published/i);
+  assert.match(duplicateInteraction.lastUpdate.components[0].toJSON().components[0].content, /already been published/i);
   assert.equal(publishedMessages, 1);
 });
 

@@ -1203,12 +1203,17 @@ test('management dashboard exposes economy controls and persists settings, adjus
   const confirmResetId = resetPrompt.components[0].components[0].data.custom_id;
   assert.match(resetPrompt.embeds[0].data.description, /Current wallet/);
   let resetReply;
-  await handleEconomyManagementButton({
+  let resetAcknowledged = false;
+  const resetInteraction = {
     customId: confirmResetId,
     guild: env.guild,
     user: { id: managerId },
-    update: async (payload) => { resetReply = payload; return payload; },
-  }, { db: store.db });
+    deferred: false,
+    deferUpdate: async () => { resetAcknowledged = true; resetInteraction.deferred = true; },
+    editReply: async (payload) => { resetReply = payload; return payload; },
+    update: async () => { throw new Error('Deferred reset interaction must edit the acknowledged reply.'); },
+  };
+  await handleEconomyManagementButton(resetInteraction, { db: store.db });
   const resetAccount = store.db.prepare(`
     SELECT wallet_balance, bank_balance, lifetime_earnings, total_spent
     FROM economy_accounts WHERE user_id = ?
@@ -1220,6 +1225,7 @@ test('management dashboard exposes economy controls and persists settings, adjus
     total_spent: 4321,
   });
   assert.match(resetReply.content, /balances reset/);
+  assert.equal(resetAcknowledged, true);
 
   let dashboard;
   let updatedDashboard = false;
@@ -2041,6 +2047,10 @@ test('transaction history paginates all rows newest-first and keeps each viewer 
       new Date(Date.parse('2026-11-01T10:00:00.000Z') + index * 60_000).toISOString(),
       JSON.stringify({ description: `Reason ${index}` }));
   }
+  store.db.prepare(`
+    INSERT INTO economy_transactions (id, user_id, type, amount, wallet_after, bank_after, created_at, metadata_json)
+    VALUES ('business-paycheck', ?, 'business_salary_paid', 75, 0, 0, ?, ?)
+  `).run(userId, '2026-11-01T12:30:00.000Z', JSON.stringify({ description: 'Salary paid to employee.' }));
   insert.run('other-history-1', otherUserId, 999, 999, '2026-11-01T12:00:00.000Z', JSON.stringify({ description: 'Private other account' }));
 
   let firstPage;
@@ -2049,9 +2059,10 @@ test('transaction history paginates all rows newest-first and keeps each viewer 
     user: { id: userId },
     reply: async (payload) => { firstPage = payload; return payload; },
   }, { db: store.db });
-  assert.match(firstPage.embeds[0].data.footer.text, /Page 1 of 2 • 17 transactions/);
-  assert.ok(firstPage.embeds[0].data.description.indexOf('Reason 17') < firstPage.embeds[0].data.description.indexOf('Reason 8'));
-  assert.doesNotMatch(firstPage.embeds[0].data.description, /Reason 7/);
+  assert.match(firstPage.embeds[0].data.footer.text, /Page 1 of 2 • 18 transactions/);
+  assert.match(firstPage.embeds[0].data.description, /business salary paid\*\* • -\$75/);
+  assert.ok(firstPage.embeds[0].data.description.indexOf('Reason 17') < firstPage.embeds[0].data.description.indexOf('Reason 9'));
+  assert.doesNotMatch(firstPage.embeds[0].data.description, /Reason 8/);
   const nextId = firstPage.components[0].components[1].data.custom_id;
 
   let secondPage;
@@ -2060,12 +2071,13 @@ test('transaction history paginates all rows newest-first and keeps each viewer 
     user: { id: userId },
     update: async (payload) => { secondPage = payload; return payload; },
   }, { db: store.db });
-  assert.match(secondPage.embeds[0].data.footer.text, /Page 2 of 2 • 17 transactions/);
+  assert.match(secondPage.embeds[0].data.footer.text, /Page 2 of 2 • 18 transactions/);
   assert.match(secondPage.embeds[0].data.description, /Reason 7/);
+  assert.match(secondPage.embeds[0].data.description, /Reason 8/);
   assert.match(secondPage.embeds[0].data.description, /Reason 1/);
   assert.equal(secondPage.components[0].components[0].data.disabled, false);
   assert.equal(secondPage.components[0].components[1].data.disabled, true);
-  assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM economy_transactions WHERE user_id = ?').get(userId).count, 17);
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM economy_transactions WHERE user_id = ?').get(userId).count, 18);
 
   let denied;
   await handleButton({

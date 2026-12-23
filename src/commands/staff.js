@@ -1,5 +1,5 @@
 const config = require('../../config');
-const { ButtonBuilder } = require('discord.js');
+const { ButtonBuilder, MessageFlags } = require('discord.js');
 const { getShiftSummary } = require('../services/activity');
 const { logAudit } = require('../services/staffRewards');
 const { formatDuration } = require('../utils/format');
@@ -16,6 +16,19 @@ const {
   unixTime,
 } = require('../utils/discord');
 const { isManagement, isOwner } = require('./staffCenter');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
+
+function managementDenialPayload(interaction, content) {
+  const flags = interaction.message?.flags;
+  const isComponentsV2 = typeof flags?.has === 'function'
+    ? flags.has(MessageFlags.IsComponentsV2)
+    : Boolean((Number(flags?.bitfield ?? flags ?? 0) & MessageFlags.IsComponentsV2) !== 0);
+  const payload = { content };
+  if (interaction.deferred && isComponentsV2) {
+    return applyPanelButtonPosition({ ...payload, embeds: [], components: [] }, 'inside', { compactText: true });
+  }
+  return payload;
+}
 
 async function ensureManagement(interaction, db, ownerOnly = false) {
   const member = await getInteractionMember(interaction);
@@ -27,7 +40,7 @@ async function ensureManagement(interaction, db, ownerOnly = false) {
     ? 'This configuration command is reserved for the configured Owner and Co-Owner roles.'
     : 'This command is available to configured management roles only.';
   if (interaction.deferred) {
-    await interaction.editReply({ content });
+    await interaction.editReply(managementDenialPayload(interaction, content));
   } else if (interaction.replied) {
     await interaction.followUp({ content, ephemeral: true });
   } else {

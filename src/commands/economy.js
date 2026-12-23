@@ -2118,11 +2118,12 @@ function economyTransactionsEmbed(db, userId, title = 'Your Transactions', page 
   const safePage = Math.max(0, Math.min(Number.isSafeInteger(page) ? page : 0, pageCount - 1));
   const rows = getEconomyTransactions(db, userId, pageSize, safePage * pageSize);
   const settings = getEconomySettings(db);
+  const debitTypes = new Set(['bank_deposit', 'player_transfer', 'shop_purchase', 'admin_debit', 'bank_fee', 'business_salary_paid']);
   const description = rows.length
     ? rows.map((row) => {
       let note = '';
       try { note = JSON.parse(row.metadata_json).description || ''; } catch {}
-      const direction = ['bank_deposit', 'player_transfer', 'shop_purchase', 'admin_debit', 'bank_fee'].includes(row.type) || row.type.endsWith('_bet') ? '-' : '+';
+      const direction = debitTypes.has(row.type) || row.type.endsWith('_bet') ? '-' : '+';
       const reason = String(note).replace(/\s+/g, ' ').trim().slice(0, 72);
       const timestamp = Math.floor(new Date(row.created_at).getTime() / 1000);
       return `**${row.type.replaceAll('_', ' ')}** • ${direction}${formatCurrency(row.amount, settings.currencyName)} • <t:${timestamp}:f>${reason ? `\n${reason}` : ''}`;
@@ -3336,11 +3337,14 @@ function economyBalanceModal() {
 
 async function handleEconomyManagementButton(interaction, ctx, routedCustomId = interaction.customId) {
   if (routedCustomId !== 'mgmt:economy' && !routedCustomId.startsWith('gv:economy:staff:')) return null;
+  const resetPerson = routedCustomId.match(/^gv:economy:staff:reset-person-confirm:([^:]+)$/);
+  if (resetPerson && !interaction.deferred && !interaction.replied && typeof interaction.deferUpdate === 'function') {
+    await interaction.deferUpdate();
+  }
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (routedCustomId === 'mgmt:economy') {
     return interaction.reply({ embeds: [economyStaffEmbed(ctx.db)], components: economyStaffComponents(), ephemeral: true });
   }
-  const resetPerson = routedCustomId.match(/^gv:economy:staff:reset-person-confirm:([^:]+)$/);
   if (resetPerson) {
     const userId = resetPerson[1];
     const result = ctx.db.transaction(() => {
@@ -3357,11 +3361,12 @@ async function handleEconomyManagementButton(interaction, ctx, routedCustomId = 
       });
       return { reset: true };
     })();
-    return interaction.update({
+    const payload = {
       embeds: [economyStaffEmbed(ctx.db)],
       components: economyStaffComponents(),
       content: result.reset ? `Wallet and bank balances reset for <@${userId}>.` : 'That person has no economy account to reset.',
-    });
+    };
+    return interaction.deferred ? interaction.editReply(payload) : interaction.update(payload);
   }
   const productAction = routedCustomId.match(/^gv:economy:staff:product:(edit|toggle|remove|image):([a-f0-9-]{36})$/);
   if (productAction) {

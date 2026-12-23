@@ -6,6 +6,7 @@ const {
   EmbedBuilder,
   ChannelSelectMenuBuilder,
   ChannelType,
+  MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
   RoleSelectMenuBuilder,
@@ -496,6 +497,13 @@ function response(payload) {
 }
 
 async function replyOrUpdate(interaction, payload) {
+  const messageFlags = interaction.message?.flags;
+  const messageIsComponentsV2 = typeof messageFlags?.has === 'function'
+    ? messageFlags.has(MessageFlags.IsComponentsV2)
+    : Boolean((Number(messageFlags?.bitfield ?? messageFlags ?? 0) & MessageFlags.IsComponentsV2) !== 0);
+  if (messageIsComponentsV2 && !(payload.flags & MessageFlags.IsComponentsV2)) {
+    payload = applyPanelButtonPosition(payload, 'inside', { compactText: true });
+  }
   if (interaction.deferred && typeof interaction.editReply === 'function') return interaction.editReply(payload);
   if (interaction.replied && typeof interaction.followUp === 'function') return interaction.followUp(response(payload));
   if (typeof interaction.update === 'function' && interaction.message) return interaction.update(payload);

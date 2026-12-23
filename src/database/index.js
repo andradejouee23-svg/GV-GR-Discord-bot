@@ -859,6 +859,181 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       PRIMARY KEY (guild_id, panel_key)
     );
 
+    CREATE TABLE IF NOT EXISTS businesses (
+      business_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      owner_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      name_key TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      industry TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      banner_url TEXT NOT NULL,
+      logo_url TEXT NOT NULL DEFAULT '',
+      custom_info TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'closed' CHECK(status IN ('open', 'closed')),
+      revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
+      public_channel_id TEXT,
+      public_thread_id TEXT,
+      public_message_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(guild_id, name_key)
+    );
+    CREATE INDEX IF NOT EXISTS businesses_owner_updated
+      ON businesses(guild_id, owner_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS businesses_guild_status
+      ON businesses(guild_id, status, name_key);
+
+    CREATE TABLE IF NOT EXISTS business_jobs (
+      job_id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      salary INTEGER NOT NULL DEFAULT 0 CHECK(salary >= 0 AND salary <= 50000000000),
+      slots INTEGER NOT NULL DEFAULT 1 CHECK(slots BETWEEN 1 AND 100),
+      active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(business_id, title)
+    );
+    CREATE INDEX IF NOT EXISTS business_jobs_available
+      ON business_jobs(business_id, active, created_at);
+
+    CREATE TABLE IF NOT EXISTS business_applications (
+      application_id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES business_jobs(job_id),
+      applicant_id TEXT NOT NULL,
+      message TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'accepted', 'rejected', 'withdrawn')),
+      reviewer_id TEXT,
+      decision_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS business_applications_one_pending
+      ON business_applications(business_id, job_id, applicant_id) WHERE status = 'pending';
+    CREATE INDEX IF NOT EXISTS business_applications_queue
+      ON business_applications(business_id, status, created_at);
+    CREATE INDEX IF NOT EXISTS business_applications_user
+      ON business_applications(applicant_id, status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS business_employees (
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      job_id TEXT NOT NULL REFERENCES business_jobs(job_id),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'suspended', 'left')),
+      joined_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY(business_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS business_employees_active
+      ON business_employees(business_id, status, joined_at);
+    CREATE INDEX IF NOT EXISTS business_employees_user
+      ON business_employees(user_id, status);
+
+    CREATE TABLE IF NOT EXISTS business_ratings (
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY(business_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS business_accounts (
+      business_id TEXT PRIMARY KEY REFERENCES businesses(business_id) ON DELETE CASCADE,
+      balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0 AND balance <= 50000000000),
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS business_ledger (
+      ledger_id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      actor_id TEXT NOT NULL,
+      related_user_id TEXT,
+      type TEXT NOT NULL CHECK(type IN ('deposit', 'sale', 'payroll', 'refund')),
+      amount INTEGER NOT NULL CHECK(amount > 0),
+      balance_after INTEGER NOT NULL CHECK(balance_after >= 0 AND balance_after <= 50000000000),
+      idempotency_key TEXT UNIQUE,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS business_ledger_history
+      ON business_ledger(business_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS business_shop_items (
+      item_id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      price INTEGER NOT NULL CHECK(price BETWEEN 1 AND 50000000000),
+      stock INTEGER NOT NULL DEFAULT -1 CHECK(stock >= -1),
+      active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(business_id, name)
+    );
+    CREATE INDEX IF NOT EXISTS business_shop_items_active
+      ON business_shop_items(business_id, active, name);
+
+    CREATE TABLE IF NOT EXISTS business_shop_purchases (
+      purchase_id TEXT PRIMARY KEY,
+      item_id TEXT NOT NULL REFERENCES business_shop_items(item_id),
+      business_id TEXT NOT NULL REFERENCES businesses(business_id),
+      buyer_id TEXT NOT NULL,
+      quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 100),
+      total INTEGER NOT NULL CHECK(total > 0),
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS business_shop_purchases_history
+      ON business_shop_purchases(business_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS business_custom_fields (
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      field_key TEXT NOT NULL,
+      label TEXT NOT NULL,
+      value TEXT NOT NULL,
+      position INTEGER NOT NULL CHECK(position >= 0),
+      PRIMARY KEY(business_id, field_key),
+      UNIQUE(business_id, position)
+    );
+
+    CREATE TABLE IF NOT EXISTS business_panel_actions (
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
+      label TEXT NOT NULL,
+      emoji TEXT NOT NULL DEFAULT '',
+      style TEXT NOT NULL DEFAULT 'secondary' CHECK(style IN ('primary', 'secondary', 'success', 'danger')),
+      action_type TEXT NOT NULL CHECK(action_type IN ('apply', 'worker', 'shop', 'link')),
+      action_value TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(business_id, position)
+    );
+
+    CREATE TABLE IF NOT EXISTS business_locks (
+      lock_type TEXT NOT NULL CHECK(lock_type IN ('edit', 'publish')),
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      token TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(lock_type, business_id)
+    );
+    CREATE INDEX IF NOT EXISTS business_locks_expiry
+      ON business_locks(expires_at);
+
+    CREATE TABLE IF NOT EXISTS business_audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      actor_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS business_audit_history
+      ON business_audit_log(business_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS social_channels (
       channel_key TEXT PRIMARY KEY,
       guild_id TEXT NOT NULL,

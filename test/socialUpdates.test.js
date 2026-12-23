@@ -16,6 +16,7 @@ const {
   handleVideoReportAutocomplete,
   refreshSocialCountersForLike,
   handleSocialOpenButton,
+  handleSocialManagementButton,
   handleSocialManagementModal,
   processSocialUpdates,
   socialDashboardPayload,
@@ -1065,6 +1066,8 @@ test('YouTube livestream transition posts one LIVE panel for the existing video'
   const db = createStore(t);
   const channelUrl = 'https://www.youtube.com/channel/UC123456789012345678901';
   addSocialChannel(db, guildId, 'youtube', channelUrl, 'GV GR Creator', destinationChannelId);
+  setConfigValue(db, 'SOCIAL_STREAM_PING_ROLE_ID', '1666064708795306161');
+  setConfigValue(db, 'SOCIAL_YOUTUBE_VIDEO_PING_ROLE_ID', '1666064708795306162');
   const sent = [];
   let live = false;
   const originalFetch = global.fetch;
@@ -1102,6 +1105,10 @@ test('YouTube livestream transition posts one LIVE panel for the existing video'
   await processSocialUpdates(client, db);
   assert.equal(sent.length, 2);
   assert.match(JSON.stringify(sent[1]), /GV GR is now live on YouTube/);
+  assert.equal(sent[0].content, '<@&1666064708795306162>');
+  assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: ['1666064708795306162'] });
+  assert.equal(sent[1].content, '<@&1666064708795306161>');
+  assert.deepEqual(sent[1].allowedMentions, { parse: [], roles: ['1666064708795306161'] });
   const liveThumbnail = sent[1].components[0].toJSON().components
     .find((component) => component.type === 12).items[0].media.url;
   assert.notEqual(liveThumbnail, firstThumbnail);
@@ -1659,6 +1666,30 @@ test('social channel management saves a channel and exposes editor controls', as
   assert.match(JSON.stringify(dashboard), /mgmt:social:add:twitch/);
   assert.match(JSON.stringify(dashboard), /mgmt:social:editor:twitch/);
   assert.match(JSON.stringify(dashboard), /mgmt:social:remove:/);
+
+  let rolesModal;
+  await handleSocialManagementButton({
+    customId: 'mgmt:social:ping_roles',
+    guildId,
+    user: { id: 'manager-id' },
+    member: { roles: { cache: new Map([['1666064708795306158', {}]]) } },
+    showModal: async (modal) => { rolesModal = modal; return modal; },
+  }, { db });
+  const roleFieldIds = rolesModal.components.map((row) => row.components[0].data.custom_id);
+  assert.deepEqual(roleFieldIds, ['stream-role', 'video-role']);
+  await handleSocialManagementModal({
+    customId: 'mgmt:social:modal:ping_roles',
+    guildId,
+    user: { id: 'manager-id' },
+    member: { roles: { cache: new Map([['1666064708795306158', {}]]) } },
+    fields: { getTextInputValue: (key) => ({
+      'stream-role': '1666064708795306161',
+      'video-role': '1666064708795306162',
+    }[key]) },
+    reply: async (payload) => { reply = payload; return payload; },
+  }, { db });
+  assert.match(reply.content, /Global social stream and YouTube video ping roles updated/);
+  assert.equal(JSON.stringify(socialDashboardPayload(db, guildId)).includes('<@&1666064708795306161>'), true);
 });
 
 test('social dashboard lays out removal buttons for four channels without dropping any', (t) => {

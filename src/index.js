@@ -61,6 +61,11 @@ const {
 const { handlePanelEditorButton, handlePanelEditorChannelSelect, handlePanelEditorCommand, handlePanelEditorModal, handlePanelEditorSelect } = require('./commands/panelEditor');
 const { handlePanelReviewButton } = require('./commands/panelReviews');
 const {
+  handleBusinessButton,
+  handleBusinessModal,
+  handleBusinessSelect,
+} = require('./commands/businesses');
+const {
   handleCustomPanelButton,
   handleCustomPanelChannelSelect,
   handleCustomPanelModal,
@@ -351,6 +356,7 @@ if (requireSetup()) {
         }
         if (interaction.customId.startsWith('gv:formreview:')) return handleFormReviewButton(interaction, context);
         if (interaction.customId.startsWith('gv:panel_editor:')) return handlePanelEditorButton(interaction, context);
+        if (interaction.customId.startsWith('gv:business:')) return handleBusinessButton(interaction, context);
         if (interaction.customId.startsWith('gv:clear-bots:')) return handleClearBotMessagesButton(interaction, context);
         if (interaction.customId.startsWith('mgmt:testing:')) {
           const actionResult = await handleTestingPanelAction(interaction, context);
@@ -380,6 +386,9 @@ if (requireSetup()) {
       }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:panel_editor:')) {
         return handlePanelEditorSelect(interaction, context);
+      }
+      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:business:')) {
+        return handleBusinessSelect(interaction, context);
       }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('gv:economy:staff:')) {
         return handleEconomyManagementSelect(interaction, context);
@@ -456,6 +465,7 @@ if (requireSetup()) {
         if (interaction.customId.startsWith('mgmt:uf:modal:')) return handleUniversalFormsModal(interaction, context);
         if (interaction.customId.startsWith('gv:custom_panel:modal:')) return handleCustomPanelModal(interaction, context);
         if (interaction.customId.startsWith('gv:panel_editor:')) return handlePanelEditorModal(interaction, context);
+        if (interaction.customId.startsWith('gv:business:')) return handleBusinessModal(interaction, context);
         if (interaction.customId.startsWith('mgmt:forms:')) return handleFormsModal(interaction, context);
         if (interaction.customId.startsWith('gv:economy:')) return handleEconomyModal(interaction, context);
         if (interaction.customId === 'gv:report_submit') return submitReport(interaction, context);

@@ -1404,6 +1404,7 @@ test('custom panels publish to a forum and refresh the same permanent forum post
   let creates = 0;
   let edits = 0;
   let createOptions;
+  let forumPostOptions;
   const thread = {
     id: threadId,
     parentId: forumId,
@@ -1422,7 +1423,7 @@ test('custom panels publish to a forum and refresh the same permanent forum post
     type: ChannelType.GuildForum,
     guildId,
     isTextBased: () => true,
-    threads: { create: async (options) => { creates += 1; createOptions = options; return thread; } },
+    threads: { create: async (options) => { creates += 1; forumPostOptions = options; return thread; } },
   };
   const client = {
     user: { id: 'bot-id' },
@@ -1432,15 +1433,29 @@ test('custom panels publish to a forum and refresh the same permanent forum post
     ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
     values: [forumId],
     deferUpdate: async () => {},
-    followUp: async (payload) => payload,
+    followUp: async (payload) => { forumChoice = payload; return payload; },
   });
 
+  let forumChoice;
   await handleCustomPanelChannelSelect(publish(), { db });
-  const forumContainer = createOptions.message.components[0].toJSON();
+  assert.match(forumChoice.content, /Choose how to publish/);
+  const createPost = managerInteraction(
+    forumChoice.components[0].components[0].data.custom_id, db, client,
+  );
+  createPost.deferUpdate = async () => { createPost.deferred = true; };
+  createPost.editReply = async (payload) => { createOptions = payload; return payload; };
+  await handleCustomPanelButton(createPost, { db });
+  const forumContainer = forumPostOptions.message.components[0].toJSON();
   assert.ok(forumContainer.components.some((component) => component.type === 10
     && component.content.trim() === 'This panel has no text or image content configured.'));
   assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?').get(panelId).channel_id, threadId);
   await handleCustomPanelChannelSelect(publish(), { db });
+  const refreshPost = managerInteraction(
+    forumChoice.components[0].components[0].data.custom_id, db, client,
+  );
+  refreshPost.deferUpdate = async () => { refreshPost.deferred = true; };
+  refreshPost.editReply = async (payload) => { createOptions = payload; return payload; };
+  await handleCustomPanelButton(refreshPost, { db });
   assert.equal(creates, 1);
   assert.equal(edits, 1);
 });
@@ -1477,11 +1492,29 @@ test('custom panels can be published into an existing forum post', async (t) => 
   };
   await handleCustomPanelButton(publishButton, { db });
   const channelTypes = publishPrompt.components[0].components[0].toJSON().channel_types;
-  assert.ok(channelTypes.includes(ChannelType.PublicThread));
+  assert.ok(!channelTypes.includes(ChannelType.PublicThread));
+  assert.ok(channelTypes.includes(ChannelType.GuildForum));
 
   const replies = [];
+  let forumChoice;
   await handleCustomPanelChannelSelect({
     ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
+    values: [forumId],
+    deferUpdate: async () => {},
+    followUp: async (payload) => { forumChoice = payload; replies.push(payload); return payload; },
+  }, { db });
+  assert.match(forumChoice.content, /Choose how to publish/);
+  const existingPostButtonId = forumChoice.components[0].components[1].data.custom_id;
+  let existingPostSelector;
+  await handleCustomPanelButton({
+    ...managerInteraction(existingPostButtonId, db, client),
+    editReply: async (payload) => { existingPostSelector = payload; return payload; },
+  }, { db });
+  const threadSelectCustomId = existingPostSelector.components[0].components[0].data.custom_id;
+  assert.match(threadSelectCustomId, /forum_post/);
+  assert.ok(existingPostSelector.components[0].components[0].toJSON().channel_types.includes(ChannelType.PublicThread));
+  await handleCustomPanelChannelSelect({
+    ...managerInteraction(threadSelectCustomId, db, client),
     values: [threadId],
     deferUpdate: async () => {},
     followUp: async (payload) => { replies.push(payload); return payload; },

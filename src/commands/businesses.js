@@ -1,0 +1,1360 @@
+const {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelType,
+  ContainerBuilder,
+  EmbedBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
+  ModalBuilder,
+  SectionBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  StringSelectMenuBuilder,
+  TextDisplayBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  ThumbnailBuilder,
+} = require('discord.js');
+const { randomBytes, randomUUID } = require('node:crypto');
+const config = require('../../config');
+const {
+  acquireBusinessLock,
+  applyForBusinessJob,
+  businessCounts,
+  createBusiness,
+  createBusinessJob,
+  createBusinessShopItem,
+  decideBusinessApplication,
+  fundBusiness,
+  getBusiness,
+  listBusinessesForOwner,
+  listBusinessJobs,
+  listBusinessShopItems,
+  makeId,
+  payBusinessEmployee,
+  purchaseBusinessItem,
+  rateBusiness,
+  releaseBusinessLock,
+  saveBusinessCustomFields,
+  setBusinessJobActive,
+  setBusinessShopItemActive,
+  setBusinessStatus,
+  updateBusinessProfile,
+} = require('../services/businesses');
+const { getConfigValue, setConfigValue } = require('../utils/discord');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
+
+const businessSessionLifetimeMs = 10 * 60_000;
+const buttonStyles = {
+  primary: ButtonStyle.Primary,
+  secondary: ButtonStyle.Secondary,
+  success: ButtonStyle.Success,
+  danger: ButtonStyle.Danger,
+};
+
+function editor() {
+  return require('./panelEditor');
+}
+
+function panelConfig(db, key) {
+  return editor().getPanelEditorConfig(db, key);
+}
+
+function interpolate(value, variables) {
+  return editor().interpolatePanelText(value ?? '', variables);
+}
+
+function customId(action, ...parts) {
+  return `gv:business:${action}${parts.length ? `:${parts.join(':')}` : ''}`;
+}
+
+function makeButton(label, id, style = ButtonStyle.Secondary, emoji = null, disabled = false) {
+  const button = new ButtonBuilder().setLabel(label.slice(0, 80)).setCustomId(id).setStyle(style).setDisabled(disabled);
+  if (emoji) button.setEmoji(emoji);
+  return button;
+}
+
+function separator() {
+  return new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small);
+}
+
+function safeText(value, maxLength = 4000) {
+  const text = String(value ?? '').trim();
+  return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
+}
+
+function businessVariables(db, business) {
+  const counts = businessCounts(db, business.business_id);
+  const customFields = db.prepare(`
+    SELECT field_key, value FROM business_custom_fields
+    WHERE business_id = ? ORDER BY position
+  `).all(business.business_id);
+  const variables = {
+    business_id: business.business_id,
+    business_name: business.name,
+    business_description: business.description || '',
+    business_desc: business.description || '',
+    business_industry: business.industry || '',
+    business_location: business.location || '',
+    business_owner: `<@${business.owner_id}>`,
+    business_owner_id: business.owner_id,
+    business_employee_count: String(counts.employees),
+    business_open_job_count: String(business.status === 'open' ? counts.openJobs : 0),
+    business_rating_percent: String(counts.ratingPercent),
+    business_rating_stars: counts.ratingAverage ? `${counts.ratingAverage.toFixed(1)}/5` : 'Not rated yet',
+    business_rating_count: String(counts.ratingCount),
+    business_status: business.status === 'open' ? 'Open' : 'Closed',
+    business_banner_url: business.banner_url || '',
+    business_logo_url: business.logo_url || '',
+    business_custom_info: business.custom_info || '',
+    business_shop_item_count: String(counts.shopItems),
+  };
+  for (const field of customFields) variables[`business_custom_${field.field_key}`] = field.value;
+  return variables;
+}
+
+function publicActionRows(db, businessId, preview = false) {
+  const actions = db.prepare(`
+    SELECT * FROM business_panel_actions
+    WHERE business_id = ? ORDER BY position LIMIT 5
+  `).all(businessId);
+  const buttons = actions.map((action) => {
+    const style = buttonStyles[action.style] ?? ButtonStyle.Secondary;
+    const isLink = action.action_type === 'link';
+    const button = new ButtonBuilder()
+      .setLabel(action.label.slice(0, 80))
+      .setStyle(isLink ? ButtonStyle.Link : style)
+      .setDisabled(preview);
+    if (action.emoji) button.setEmoji(action.emoji);
+    if (isLink) button.setURL(action.action_value);
+    else button.setCustomId(customId('action', businessId, String(action.position)));
+    return button;
+  });
+  if (!actions.some((action) => action.action_type === 'rate')) {
+    buttons.push(makeButton('Rate Business', customId('rate', businessId), ButtonStyle.Primary, '⭐', preview));
+  }
+  const rows = [];
+  for (let index = 0; index < buttons.length; index += 5) {
+    rows.push(new ActionRowBuilder().addComponents(buttons.slice(index, index + 5)));
+  }
+  return rows;
+}
+
+function businessPublicPayload(db, businessId, {
+  preview = false,
+  includeVariableGuide = false,
+  includeActions = true,
+  variables = {},
+  settingsOverride = null,
+} = {}) {
+  const guildId = variables.guild_id ?? config.SERVER_ID;
+  const business = getBusiness(db, businessId, guildId);
+  if (!business) return null;
+  const settings = settingsOverride ?? panelConfig(db, 'business_listing');
+  const colorHex = settings.colorHex ?? '';
+  const color = /^#?[0-9a-f]{6}$/i.test(colorHex)
+    ? Number.parseInt(colorHex.replace(/^#/, ''), 16)
+    : config.EMBED_COLORS.management;
+  const businessData = businessVariables(db, business);
+  const renderedVariables = { ...businessData, ...variables };
+  const container = new ContainerBuilder().setAccentColor(color);
+  const banner = business.banner_url;
+  const bannerGallery = banner
+    ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(banner).setDescription(`${business.name} banner`))
+    : null;
+  const headerTop = settings.headerImagePosition !== 'bottom';
+  if (bannerGallery && headerTop) {
+    container.addMediaGalleryComponents(bannerGallery);
+    if (settings.imageDividerEnabled) container.addSeparatorComponents(separator());
+  }
+  const title = safeText(interpolate(settings.title || '{{business_name}}', renderedVariables), 240);
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
+  if (settings.titleDividerEnabled) container.addSeparatorComponents(separator());
+  const status = business.status === 'open' ? '🟢 Open' : '🔴 Closed';
+  const profileInfo = [
+    `**Owner:** <@${business.owner_id}>`,
+    `**Industry:** ${business.industry || 'Not specified'}`,
+    `**Greenville location:** ${business.location || 'Not specified'}`,
+    `**Status:** ${status}`,
+    `**Employees:** ${businessData.business_employee_count}`,
+  ].join('\n');
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(profileInfo)));
+  const descriptionTemplate = settings.description || '';
+  const customDescription = safeText(interpolate(descriptionTemplate, renderedVariables));
+  const businessDescription = safeText(business.description);
+  const distinctBusinessDescription = /\{\{business_(?:description|desc)\}\}/.test(descriptionTemplate)
+    ? ''
+    : businessDescription;
+  const customInfo = safeText(business.custom_info);
+  const customFields = db.prepare(`
+    SELECT label, value, field_key FROM business_custom_fields
+    WHERE business_id = ? ORDER BY position
+  `).all(businessId);
+  const authorText = settings.authorText
+    ? `-# ${safeText(interpolate(settings.authorText, renderedVariables), 1900)}`
+    : '';
+  const footerText = settings.footerText ?? settings.footer ?? '';
+  const bodyParts = [
+    authorText,
+    customDescription,
+    distinctBusinessDescription,
+    customInfo ? `**Business information**\n${customInfo}` : '',
+    customFields.map((field) => `**${field.label}:** ${field.value}`).join('\n'),
+    footerText ? `-# ${safeText(interpolate(footerText, renderedVariables), 1900)}` : '',
+  ].filter(Boolean);
+  const body = safeText(bodyParts.join('\n\n'));
+  if (business.logo_url) {
+    const additionalInfo = body || '**Additional business information**\nNo additional information has been added.';
+    const infoSection = new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(additionalInfo))
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(business.logo_url).setDescription(`${business.name} logo`));
+    container.addSectionComponents(infoSection);
+  } else if (body) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
+  }
+  if (bannerGallery && !headerTop) {
+    if (settings.imageDividerEnabled) container.addSeparatorComponents(separator());
+    container.addMediaGalleryComponents(bannerGallery);
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `**Rating:** ${businessData.business_rating_percent}% (${businessData.business_rating_stars}, ${businessData.business_rating_count} ratings)`,
+  ));
+  if (includeVariableGuide) {
+    container.addSeparatorComponents(separator());
+    const builtIns = [
+      '{{business_id}} · {{business_name}} · {{business_desc}} · {{business_description}}',
+      '{{business_industry}} · {{business_location}} · {{business_custom_info}}',
+      '{{business_owner}} · {{business_employee_count}} · {{business_open_job_count}}',
+      '{{business_rating_percent}} · {{business_rating_stars}} · {{business_rating_count}}',
+      '{{business_status}} · {{business_banner_url}} · {{business_logo_url}} · {{business_shop_item_count}}',
+    ];
+    const fieldVariables = customFields.map((field) => `{{business_custom_${field.field_key}}}`);
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      safeText(`**Business template variables**\n${builtIns.join('\n')}${fieldVariables.length ? `\n${fieldVariables.join(' · ')}` : ''}`, 3500),
+    ));
+  }
+  const rows = includeActions ? publicActionRows(db, businessId, preview) : [];
+  if (settings.buttonDividerEnabled && rows.length) container.addSeparatorComponents(separator());
+  if (settings.buttonPosition === 'inside' || settings.buttonPosition === 'auto' || !settings.buttonPosition) {
+    for (const row of rows) container.addActionRowComponents(row);
+  }
+  let payload = {
+    flags: MessageFlags.IsComponentsV2,
+    components: settings.buttonPosition === 'outside' ? [container, ...rows] : [container],
+  };
+  payload = applyPanelButtonPosition(payload, settings.buttonPosition ?? 'inside', {
+    ...settings,
+    headerImageUrl: '',
+  });
+  return { ...payload, allowedMentions: { parse: [] } };
+}
+
+function hubPayload(db, { preview = false, settingsOverride = null } = {}) {
+  const settings = settingsOverride ?? panelConfig(db, 'business_hub');
+  const colorHex = settings.colorHex ?? '';
+  const color = /^#?[0-9a-f]{6}$/i.test(colorHex)
+    ? Number.parseInt(colorHex.replace(/^#/, ''), 16)
+    : config.EMBED_COLORS.management;
+  const container = new ContainerBuilder().setAccentColor(color);
+  const title = safeText(interpolate(settings.title, {}), 240);
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
+  if (settings.titleDividerEnabled) container.addSeparatorComponents(separator());
+  const description = safeText(interpolate(settings.description, {}));
+  const body = [
+    settings.authorText ? `-# ${safeText(interpolate(settings.authorText, {}), 1900)}` : '',
+    description,
+    settings.footerText ? `-# ${safeText(interpolate(settings.footerText, {}), 1900)}` : '',
+  ].filter(Boolean).join('\n\n');
+  if (body) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
+  if (settings.dividerEnabled) container.addSeparatorComponents(separator());
+  const rows = [new ActionRowBuilder().addComponents(
+    makeButton('Create a Business', customId('create'), ButtonStyle.Success, '🏢', preview),
+    makeButton('Manage My Business', customId('manage'), ButtonStyle.Primary, '🛠️', preview),
+  )];
+  if (settings.buttonDividerEnabled) container.addSeparatorComponents(separator());
+  if (settings.buttonPosition === 'outside') {
+    return applyPanelButtonPosition({
+      flags: MessageFlags.IsComponentsV2,
+      components: [container, ...rows],
+    }, settings.buttonPosition, settings);
+  }
+  rows.forEach((row) => container.addActionRowComponents(row));
+  return applyPanelButtonPosition({
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+  }, settings.buttonPosition ?? 'inside', settings);
+}
+
+function requiredGuild(interaction) {
+  return Boolean(interaction.guildId);
+}
+
+function managerEmbed(db, business, notice = '') {
+  const counts = businessCounts(db, business.business_id);
+  const account = db.prepare('SELECT balance FROM business_accounts WHERE business_id = ?').get(business.business_id);
+  const jobs = listBusinessJobs(db, business.business_id);
+  const jobsText = jobs.length
+    ? jobs.slice(0, 8).map((job) => `${job.active ? '🟢' : '⚫'} **${job.title}** • ${job.salary.toLocaleString('en-US')} • ${job.slots} positions`).join('\n')
+    : 'No job openings yet.';
+  const embed = new EmbedBuilder()
+    .setColor(config.EMBED_COLORS.management)
+    .setTitle(`🏢 ${business.name} • Owner Dashboard`)
+    .setDescription([
+      `**Status:** ${business.status === 'open' ? '🟢 Open' : '🔴 Closed'}`,
+      `**Industry / location:** ${business.industry || 'Not specified'} • ${business.location || 'Not specified'}`,
+      `**Employees:** ${counts.employees} • **Open jobs:** ${counts.openJobs} • **Pending applications:** ${counts.pendingApplications}`,
+      `**Rating:** ${counts.ratingPercent}% (${counts.ratingAverage ? counts.ratingAverage.toFixed(1) : '—'}/5, ${counts.ratingCount} ratings)`,
+      `**Business funds:** ${(account?.balance ?? 0).toLocaleString('en-US')} / 50,000,000,000`,
+      '**Payroll is paid from the owner’s wallet first, then bank funds if needed.**',
+      '',
+      '**Job openings**',
+      jobsText,
+      notice ? `\n${safeText(notice, 800)}` : '',
+    ].filter(Boolean).join('\n'))
+    .setFooter({ text: `Profile revision ${business.revision} • This private owner session expires after inactivity.` });
+  if (business.banner_url) embed.setImage(business.banner_url);
+  if (business.logo_url) embed.setThumbnail(business.logo_url);
+  return embed;
+}
+
+function dashboardRows(businessId, sessionId, business) {
+  const button = (label, action, style = ButtonStyle.Secondary, emoji = null) =>
+    makeButton(label, customId('manage', businessId, sessionId, action), style, emoji);
+  return [
+    new ActionRowBuilder().addComponents(
+      button('Edit Profile', 'edit_profile', ButtonStyle.Primary, '✏️'),
+      button('Edit Images', 'edit_images', ButtonStyle.Secondary, '🖼️'),
+      button('Business Fields & Actions', 'edit_panel', ButtonStyle.Secondary, '🧩'),
+      button(business.status === 'open' ? 'Close Business' : 'Open Business', 'toggle_status',
+        business.status === 'open' ? ButtonStyle.Danger : ButtonStyle.Success, '🔄'),
+      button('Close Dashboard', 'close', ButtonStyle.Secondary, '✖️'),
+    ),
+    new ActionRowBuilder().addComponents(
+      button('Jobs', 'jobs', ButtonStyle.Secondary, '💼'),
+      button('Applications', 'applications', ButtonStyle.Primary, '📨'),
+      button('Employees & Payroll', 'employees', ButtonStyle.Secondary, '👥'),
+      button('Business Shop', 'shop', ButtonStyle.Secondary, '🛍️'),
+      button('Add Funds', 'fund', ButtonStyle.Success, '💰'),
+    ),
+    new ActionRowBuilder().addComponents(
+      button('Open in Current Session', 'open_in_session', ButtonStyle.Success, '📣'),
+      button('Notify Employees Soon', 'notify_soon', ButtonStyle.Primary, '🔔'),
+      button('Publish / Refresh Listing', 'publish', ButtonStyle.Primary, '🔄'),
+    ),
+  ];
+}
+
+function dashboardPayload(db, business, sessionId, notice = '') {
+  return {
+    embeds: [managerEmbed(db, business, notice)],
+    components: dashboardRows(business.business_id, sessionId, business),
+    allowedMentions: { parse: [] },
+  };
+}
+
+function formModal(id, title, inputs) {
+  const modal = new ModalBuilder().setCustomId(id).setTitle(title.slice(0, 45));
+  for (const input of inputs) {
+    const builder = new TextInputBuilder()
+      .setCustomId(input.id)
+      .setLabel(input.label.slice(0, 45))
+      .setStyle(input.paragraph ? TextInputStyle.Paragraph : TextInputStyle.Short)
+      .setRequired(Boolean(input.required))
+      .setMaxLength(input.maxLength ?? 1000);
+    if (input.placeholder) builder.setPlaceholder(input.placeholder.slice(0, 100));
+    if (input.value) builder.setValue(String(input.value).slice(0, input.maxLength ?? 1000));
+    modal.addComponents(new ActionRowBuilder().addComponents(builder));
+  }
+  return modal;
+}
+
+function ownerModal(action, business, sessionId, db) {
+  const prefix = customId('modal', action, business.business_id, sessionId);
+  if (action === 'edit_profile') {
+    return formModal(`${prefix}:${business.revision}`, 'Edit Business Profile', [
+      { id: 'name', label: 'Business name', value: business.name, required: true, maxLength: 80 },
+      { id: 'description', label: 'Description', value: business.description, paragraph: true, maxLength: 1500 },
+      { id: 'industry', label: 'Industry', value: business.industry, maxLength: 80 },
+      { id: 'location', label: 'Greenville location', value: business.location, maxLength: 100 },
+      { id: 'custom_info', label: 'Additional business information', value: business.custom_info, paragraph: true, maxLength: 1500 },
+    ]);
+  }
+  if (action === 'edit_images') {
+    return formModal(prefix, 'Edit Business Images', [
+      { id: 'banner', label: 'Banner image HTTPS URL (required)', value: business.banner_url, required: true, maxLength: 1024 },
+      { id: 'logo', label: 'Logo HTTPS URL (optional)', value: business.logo_url, maxLength: 1024 },
+    ]);
+  }
+  if (action === 'edit_panel') {
+    const fields = businessFieldsText(db, business.business_id);
+    const actions = businessActionsText(db, business.business_id);
+    return formModal(prefix, 'Business Fields and Actions', [
+      { id: 'fields', label: 'Custom info lines: label | value (max 5)', value: fields, paragraph: true, maxLength: 4000 },
+      {
+        id: 'actions',
+        label: 'Button: label | emoji | style | apply, worker, shop, or link:HTTPS',
+        value: actions,
+        paragraph: true,
+        maxLength: 1500,
+        placeholder: 'Apply for Work | 📝 | primary | apply\nWebsite | 🔗 | secondary | link:https://example.com',
+      },
+    ]);
+  }
+  if (action === 'fund') {
+    return formModal(prefix, 'Add Funds to Business', [
+      { id: 'amount', label: 'Amount from your wallet (whole number)', required: true, maxLength: 18 },
+    ]);
+  }
+  if (action === 'create_job') {
+    return formModal(prefix, 'Create a Job Opening', [
+      { id: 'title', label: 'Job title', required: true, maxLength: 80 },
+      { id: 'description', label: 'Job description', paragraph: true, maxLength: 1000 },
+      { id: 'salary', label: 'Salary per payroll payment (0 = unpaid)', required: true, maxLength: 18 },
+      { id: 'slots', label: 'Number of positions (1–100)', required: true, maxLength: 3 },
+    ]);
+  }
+  if (action === 'create_item') {
+    return formModal(prefix, 'Add a Business Shop Item', [
+      { id: 'name', label: 'Item name', required: true, maxLength: 80 },
+      { id: 'description', label: 'Description', paragraph: true, maxLength: 500 },
+      { id: 'price', label: 'Price (whole number)', required: true, maxLength: 18 },
+      { id: 'stock', label: 'Stock (-1 for unlimited)', required: true, maxLength: 8 },
+    ]);
+  }
+  if (action === 'apply') {
+    return formModal(prefix, 'Apply for this Job', [
+      { id: 'message', label: 'Why are you a good fit? (optional)', paragraph: true, maxLength: 2000 },
+    ]);
+  }
+  return null;
+}
+
+function businessFieldsText(db, businessId) {
+  return db.prepare('SELECT label, value FROM business_custom_fields WHERE business_id = ? ORDER BY position')
+    .all(businessId).map((field) => `${field.label} | ${field.value}`).join('\n');
+}
+
+function businessActionsText(db, businessId) {
+  return db.prepare('SELECT label, emoji, style, action_type, action_value FROM business_panel_actions WHERE business_id = ? ORDER BY position')
+    .all(businessId)
+    .map((action) => `${action.label} | ${action.emoji || ''} | ${action.style} | ${action.action_type}${action.action_value ? `:${action.action_value}` : ''}`)
+    .join('\n');
+}
+
+function parseBusinessActions(raw) {
+  const supported = new Set(['apply', 'worker', 'shop', 'link']);
+  const lines = String(raw ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length > 5) return { error: 'You can configure up to five business panel buttons.' };
+  const actions = [];
+  for (const line of lines) {
+    const [label, emoji, style, ...actionParts] = line.split('|').map((part) => part.trim());
+    const [type, ...valueParts] = actionParts.join('|').split(':');
+    const actionType = String(type ?? '').toLowerCase();
+    const actionValue = valueParts.join(':').trim();
+    if (!label || label.length > 80 || !supported.has(actionType)
+      || !['primary', 'secondary', 'success', 'danger'].includes(style)) {
+      return { error: 'Each button line must use: label | emoji | style | apply, worker, shop, or link:HTTPS_URL.' };
+    }
+    if (actionType === 'link') {
+      try {
+        const url = new URL(actionValue);
+        if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) throw new Error('Invalid URL');
+      } catch {
+        return { error: 'Business link buttons must use a public HTTPS URL.' };
+      }
+    } else if (actionValue) {
+      return { error: 'Only link buttons can include an action value.' };
+    }
+    try {
+      const button = new ButtonBuilder()
+        .setLabel(label)
+        .setStyle(actionType === 'link' ? ButtonStyle.Link : buttonStyles[style]);
+      if (actionType === 'link') button.setURL(actionValue);
+      else button.setCustomId('gv:business:validate');
+      if (emoji) button.setEmoji(emoji);
+      button.toJSON();
+    } catch {
+      return { error: 'Check the button emoji and action values; the button could not be validated.' };
+    }
+    actions.push({ label, emoji, style, actionType, actionValue });
+  }
+  if (!actions.length) return { error: 'Keep at least one button in the business panel.' };
+  return { actions };
+}
+
+function saveBusinessActions(db, businessId, ownerId, actions) {
+  const business = getBusiness(db, businessId);
+  if (!business || business.owner_id !== ownerId) return { ok: false, error: 'Only this business owner can edit its panel buttons.' };
+  db.transaction(() => {
+    db.prepare('DELETE FROM business_panel_actions WHERE business_id = ?').run(businessId);
+    const insert = db.prepare(`
+      INSERT INTO business_panel_actions (business_id, position, label, emoji, style, action_type, action_value)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    actions.forEach((action, position) => insert.run(
+      businessId, position, action.label, action.emoji || null, action.style,
+      action.actionType, action.actionValue || '',
+    ));
+  })();
+  return { ok: true };
+}
+
+function businessConfigGuild(interaction) {
+  return interaction.guildId ?? config.SERVER_ID;
+}
+
+function ownedBusinessSession(db, interaction, businessId, sessionId) {
+  const business = getBusiness(db, businessId, businessConfigGuild(interaction));
+  if (!business || business.owner_id !== interaction.user.id) {
+    return { error: 'You are not the owner of this business.' };
+  }
+  const lock = db.prepare(`
+    SELECT actor_id, token, expires_at FROM business_locks
+    WHERE lock_type = 'edit' AND business_id = ?
+  `).get(businessId);
+  if (!lock || lock.actor_id !== interaction.user.id || lock.token !== sessionId
+    || Date.parse(lock.expires_at) <= Date.now()) {
+    return { error: 'This owner session expired. Open your business dashboard again to continue editing.' };
+  }
+  const nextExpiry = new Date(Date.now() + businessSessionLifetimeMs).toISOString();
+  db.prepare('UPDATE business_locks SET expires_at = ? WHERE lock_type = ? AND business_id = ? AND token = ?')
+    .run(nextExpiry, 'edit', businessId, sessionId);
+  return { business };
+}
+
+async function sendOwnerDashboard(interaction, db, businessId, sessionId, notice = '') {
+  const business = getBusiness(db, businessId, businessConfigGuild(interaction));
+  if (!business) return interaction.editReply({ content: 'This business is no longer available.', embeds: [], components: [] });
+  return interaction.editReply(dashboardPayload(db, business, sessionId, notice));
+}
+
+function parsePositiveInteger(value) {
+  const normalized = String(value ?? '').replaceAll(',', '').trim();
+  if (!/^\d+$/.test(normalized)) return null;
+  const number = Number(normalized);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+async function getSettingChannel(client, db, key) {
+  const channelId = getConfigValue(db, key);
+  if (!channelId) return null;
+  return client.channels.fetch(channelId);
+}
+
+async function publishBusinessPanel(client, db, businessId, guildId) {
+  const business = getBusiness(db, businessId, guildId);
+  if (!business) return { ok: false, error: 'This business is no longer available.' };
+  const token = randomUUID().replaceAll('-', '');
+  const lock = acquireBusinessLock(db, { lockType: 'publish', businessId, actorId: business.owner_id, token });
+  if (!lock.acquired) return { ok: false, error: 'A business update is already publishing. Please wait a moment.' };
+  try {
+    const forum = await getSettingChannel(client, db, 'BUSINESS_LISTING_FORUM_ID');
+    if (!forum || forum.type !== ChannelType.GuildForum || forum.guildId !== guildId) {
+      return { ok: false, error: 'Set a Business Listing Forum in Panel Editor before publishing business listings.' };
+    }
+    const payload = businessPublicPayload(db, businessId, { variables: { guild_id: guildId } });
+    const oldThreadId = business.public_thread_id;
+    if (oldThreadId) {
+      let thread;
+      try {
+        thread = await client.channels.fetch(oldThreadId);
+      } catch (error) {
+        if (![10003, 10008].includes(error.code)) throw error;
+      }
+      if (thread?.parentId === forum.id) {
+        let starter;
+        try {
+          starter = await thread.fetchStarterMessage();
+        } catch (error) {
+          if (![10003, 10008].includes(error.code)) throw error;
+        }
+        if (starter?.author?.id === client.user.id) {
+          await starter.edit(payload);
+          db.prepare('UPDATE businesses SET public_channel_id = ?, updated_at = ? WHERE business_id = ?')
+            .run(forum.id, new Date().toISOString(), businessId);
+          return { ok: true, threadId: thread.id, updated: true };
+        }
+      }
+    }
+    const thread = await forum.threads.create({
+      name: business.name.slice(0, 100),
+      message: payload,
+      reason: `Publish business listing ${business.business_id}`,
+    });
+    db.prepare('UPDATE businesses SET public_channel_id = ?, public_thread_id = ?, updated_at = ? WHERE business_id = ?')
+      .run(forum.id, thread.id, new Date().toISOString(), businessId);
+    return { ok: true, threadId: thread.id, updated: false };
+  } finally {
+    releaseBusinessLock(db, { lockType: 'publish', businessId, token });
+  }
+}
+
+async function tryRefreshBusinessListing(client, db, businessId, guildId) {
+  try {
+    return await publishBusinessPanel(client, db, businessId, guildId);
+  } catch (error) {
+    console.error(`Could not publish business listing ${businessId}:`, error);
+    return { ok: false, error: error.message };
+  }
+}
+
+async function refreshBusinessListings(client, db, guildId = config.SERVER_ID) {
+  const businesses = db.prepare(`
+    SELECT business_id FROM businesses
+    WHERE guild_id = ? AND public_thread_id IS NOT NULL
+    ORDER BY created_at
+  `)
+    .all(guildId);
+  const results = [];
+  for (const business of businesses) {
+    try {
+      const result = await publishBusinessPanel(client, db, business.business_id, guildId);
+      results.push({ businessId: business.business_id, ...result });
+    } catch (error) {
+      console.error(`Could not refresh business listing ${business.business_id}:`, error);
+      results.push({ businessId: business.business_id, ok: false, error: error.message });
+    }
+  }
+  return {
+    total: businesses.length,
+    updated: results.filter((result) => result.ok && result.updated).length,
+    published: results.filter((result) => result.ok && !result.updated).length,
+    failed: results.filter((result) => !result.ok).length,
+    results,
+  };
+}
+
+async function publishBusinessHub(client, db, channelId = getConfigValue(db, 'BUSINESS_HUB_PANEL_CHANNEL_ID')) {
+  if (!channelId) return { ok: false, error: 'Choose a text channel for the Business Hub in Panel Editor.' };
+  const channel = await client.channels.fetch(channelId);
+  if (!channel?.isTextBased() || channel.type === ChannelType.GuildForum || channel.guildId !== config.SERVER_ID) {
+    return { ok: false, error: 'The Business Hub needs a text channel, not a forum.' };
+  }
+  const oldMessageId = getConfigValue(db, 'BUSINESS_HUB_PANEL_MESSAGE_ID');
+  if (oldMessageId) {
+    let oldMessage;
+    try {
+      oldMessage = await channel.messages.fetch(oldMessageId);
+    } catch (error) {
+      if (error.code !== 10008) throw error;
+    }
+    if (oldMessage?.author?.id === client.user.id) {
+      await oldMessage.edit(hubPayload(db));
+      return { ok: true, message: oldMessage, updated: true };
+    }
+  }
+  const message = await channel.send(hubPayload(db));
+  setConfigValue(db, 'BUSINESS_HUB_PANEL_CHANNEL_ID', channel.id);
+  setConfigValue(db, 'BUSINESS_HUB_PANEL_MESSAGE_ID', message.id);
+  return { ok: true, message, updated: false };
+}
+
+function findActiveRpSession(db) {
+  const columns = db.prepare('PRAGMA table_info(sessions)').all().map((column) => column.name);
+  const statusColumn = columns.includes('status') ? 'status' : null;
+  if (!statusColumn) return null;
+  const startedColumn = columns.includes('started_at') ? 'started_at' : null;
+  return db.prepare(`
+    SELECT * FROM sessions WHERE status = 'active'
+    ORDER BY ${startedColumn ? `${startedColumn} DESC` : 'rowid DESC'} LIMIT 1
+  `).get() ?? null;
+}
+
+async function publishOpenAlert(client, db, business, guildId) {
+  const session = findActiveRpSession(db);
+  if (!session) return { ok: false, error: 'There is no active RP session to announce this business in.' };
+  const channel = await getSettingChannel(client, db, 'BUSINESS_HUB_PANEL_CHANNEL_ID');
+  if (!channel?.isTextBased() || channel.type === ChannelType.GuildForum) {
+    return { ok: false, error: 'Set a Business Hub text channel in Panel Editor before announcing.' };
+  }
+  const alert = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.active);
+  if (business.banner_url) {
+    alert.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(business.banner_url).setDescription(`${business.name} banner`),
+    ));
+    alert.addSeparatorComponents(separator());
+  }
+  alert.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🟢 ${business.name} is Open`));
+  alert.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `Now open during **${session.name ?? session.session_name ?? 'the current RP session'}**.\n**Industry:** ${business.industry || 'Not specified'} • **Location:** ${business.location || 'Not specified'}`,
+  ));
+  if (business.logo_url) {
+    alert.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`**Business owner:** <@${business.owner_id}>\n**Employees:** ${businessVariables(db, business).business_employee_count}`))
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(business.logo_url).setDescription(`${business.name} logo`)));
+  } else {
+    alert.addTextDisplayComponents(new TextDisplayBuilder().setContent(`**Business owner:** <@${business.owner_id}>`));
+  }
+  alert.addSeparatorComponents(separator());
+  alert.addActionRowComponents(new ActionRowBuilder().addComponents(
+    makeButton('View Business', customId('view', business.business_id), ButtonStyle.Primary, '🏢'),
+    makeButton('Apply for a Job', customId('do', business.business_id, 'apply'), ButtonStyle.Success, '📝'),
+    makeButton('Business Shop', customId('do', business.business_id, 'shop'), ButtonStyle.Secondary, '🛍️'),
+  ));
+  const message = await channel.send({
+    flags: MessageFlags.IsComponentsV2,
+    components: [alert],
+    allowedMentions: { users: [business.owner_id] },
+  });
+  return { ok: true, message };
+}
+
+function applicationListPayload(db, business, sessionId) {
+  const applications = db.prepare(`
+    SELECT a.application_id, a.applicant_id, a.message, a.created_at, j.title AS job_title
+    FROM business_applications a JOIN business_jobs j ON j.job_id = a.job_id
+    WHERE a.business_id = ? AND a.status = 'pending'
+    ORDER BY a.created_at LIMIT 25
+  `).all(business.business_id);
+  if (!applications.length) return {
+    content: 'There are no pending job applications.',
+    components: [new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary))],
+  };
+  return {
+    content: `**Pending applications for ${business.name}**`,
+    components: [
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(customId('review_app', business.business_id, sessionId))
+        .setPlaceholder('Choose an application to review')
+        .addOptions(applications.map((application) => ({
+          label: `${application.applicant_id} • ${application.job_title}`.slice(0, 100),
+          description: safeText(application.message || 'No application note', 100),
+          value: application.application_id,
+        })))),
+      new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary)),
+    ],
+  };
+}
+
+function employeeListPayload(db, business, sessionId) {
+  const employees = db.prepare(`
+    SELECT e.user_id, j.title, j.salary FROM business_employees e
+    JOIN business_jobs j ON j.job_id = e.job_id
+    WHERE e.business_id = ? AND e.status = 'active' ORDER BY e.joined_at LIMIT 25
+  `).all(business.business_id);
+  const account = db.prepare('SELECT balance FROM business_accounts WHERE business_id = ?').get(business.business_id);
+  const ownerFunds = db.prepare('SELECT wallet_balance, bank_balance FROM economy_accounts WHERE user_id = ?')
+    .get(business.owner_id) ?? { wallet_balance: 0, bank_balance: 0 };
+  const fundsText = `Owner payroll funds: Wallet ${ownerFunds.wallet_balance.toLocaleString('en-US')} • Bank ${ownerFunds.bank_balance.toLocaleString('en-US')}\nBusiness account (separate): ${(account?.balance ?? 0).toLocaleString('en-US')}`;
+  if (!employees.length) return {
+    content: `**Employees & Payroll**\n${fundsText}\nNo active employees yet.`,
+    components: [new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary))],
+  };
+  return {
+    content: `**Employees & Payroll**\n${fundsText}\nSelect an employee to review a paycheck. The owner’s wallet is used first; the bank covers any shortfall.`,
+    components: [
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(customId('pay_employee', business.business_id, sessionId))
+        .setPlaceholder('Choose an employee')
+        .addOptions(employees.map((employee) => ({
+          label: `${employee.user_id} • ${employee.title}`.slice(0, 100),
+          description: `Salary: ${employee.salary.toLocaleString('en-US')}`,
+          value: employee.user_id,
+        })))),
+      new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary)),
+    ],
+  };
+}
+
+function jobsPayload(db, business, sessionId) {
+  const jobs = listBusinessJobs(db, business.business_id);
+  const content = jobs.length
+    ? jobs.map((job) => `${job.active ? '🟢' : '⚫'} **${job.title}** • Salary ${job.salary.toLocaleString('en-US')} • ${job.slots} positions\n${safeText(job.description || 'No description', 250)}`).join('\n\n').slice(0, 3500)
+    : 'No job openings have been created yet.';
+  const components = [new ActionRowBuilder().addComponents(
+    makeButton('Create Job', customId('manage', business.business_id, sessionId, 'create_job'), ButtonStyle.Success, '➕'),
+  )];
+  if (jobs.length) {
+    components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId(customId('job_toggle', business.business_id, sessionId))
+      .setPlaceholder('Choose a job to open or close')
+      .addOptions(jobs.map((job) => ({
+        label: `${job.active ? 'Close' : 'Open'}: ${job.title}`.slice(0, 100),
+        value: `${job.job_id}:${job.active ? '0' : '1'}`,
+      })))));
+  }
+  components.push(new ActionRowBuilder().addComponents(
+    makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary),
+  ));
+  return { content: `**${business.name} • Jobs**\n${content}`, components };
+}
+
+function ownerShopPayload(db, business, sessionId) {
+  const items = listBusinessShopItems(db, business.business_id, { activeOnly: false });
+  const lines = items.length
+    ? items.map((item) => `${item.active ? '🟢' : '⚫'} **${item.name}** • ${item.price.toLocaleString('en-US')} • Stock: ${item.stock === -1 ? 'unlimited' : item.stock}`).join('\n')
+    : 'No shop items yet.';
+  const components = [new ActionRowBuilder().addComponents(
+    makeButton('Add Shop Item', customId('manage', business.business_id, sessionId, 'create_item'), ButtonStyle.Success, '➕'),
+  )];
+  if (items.length) components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+    .setCustomId(customId('shop_toggle', business.business_id, sessionId))
+    .setPlaceholder('Choose an item to open or close')
+    .addOptions(items.map((item) => ({
+      label: `${item.active ? 'Close' : 'Open'}: ${item.name}`.slice(0, 100),
+      value: `${item.item_id}:${item.active ? '0' : '1'}`,
+    })))));
+  components.push(new ActionRowBuilder().addComponents(
+    makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary),
+  ));
+  return { content: `**${business.name} • Business Shop**\n${lines}`, components };
+}
+
+function shopPayload(db, business) {
+  const items = listBusinessShopItems(db, business.business_id);
+  if (!items.length) return { content: 'This business has no items in its shop right now.', components: [] };
+  return {
+    content: `**${business.name} • Shop**\nSelect an item to buy it. Purchases use your wallet and go into the business account.`,
+    components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId(customId('shop_select', business.business_id))
+      .setPlaceholder('Choose an item')
+      .addOptions(items.map((item) => ({
+        label: item.name.slice(0, 100),
+        description: `${item.price.toLocaleString('en-US')} • ${item.stock === -1 ? 'Unlimited stock' : `${item.stock} in stock`}`.slice(0, 100),
+        value: item.item_id,
+      }))))],
+  };
+}
+
+async function openOwnerDashboard(interaction, db, business) {
+  const sessionId = randomUUID().replaceAll('-', '').slice(0, 12);
+  const lock = acquireBusinessLock(db, {
+    lockType: 'edit',
+    businessId: business.business_id,
+    actorId: interaction.user.id,
+    token: sessionId,
+  });
+  if (!lock.acquired) {
+    return interaction.reply({
+      content: 'Someone is already editing this business. Please wait, or manage a different business.',
+      ephemeral: true,
+    });
+  }
+  return interaction.reply({
+    ...dashboardPayload(db, business, sessionId),
+    ephemeral: true,
+  });
+}
+
+async function handleHubButton(interaction, ctx, action) {
+  if (!requiredGuild(interaction)) return interaction.reply({ content: 'Business features are only available in a server.', ephemeral: true });
+  if (action === 'create') {
+    return interaction.showModal(formModal(customId('modal', 'create'), 'Create a Business', [
+      { id: 'name', label: 'Business name', required: true, maxLength: 80 },
+      { id: 'description', label: 'Description (optional)', paragraph: true, maxLength: 1500 },
+      { id: 'industry', label: 'Industry (optional)', maxLength: 80 },
+      { id: 'location', label: 'Greenville location (optional)', maxLength: 100 },
+      {
+        id: 'banner',
+        label: 'Required banner image HTTPS URL (logo is optional)',
+        required: true,
+        maxLength: 1024,
+        placeholder: 'Public HTTPS image URL; add or change a logo in Edit Images after creating',
+      },
+    ]));
+  }
+  if (action === 'manage') {
+    const owned = listBusinessesForOwner(ctx.db, interaction.guildId, interaction.user.id);
+    if (!owned.length) return interaction.reply({ content: 'You do not own a business yet. Use Create a Business to get started.', ephemeral: true });
+    if (owned.length === 1) return openOwnerDashboard(interaction, ctx.db, owned[0]);
+    return interaction.reply({
+      content: 'Choose the business you want to manage. Each business has a separate editing session.',
+      components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(customId('choose_owner'))
+        .setPlaceholder('Select your business')
+        .addOptions(owned.map((business) => ({ label: business.name.slice(0, 100), value: business.business_id }))))],
+      ephemeral: true,
+    });
+  }
+  return interaction.reply({ content: 'This business action is not available.', ephemeral: true });
+}
+
+async function handlePublicAction(interaction, ctx, businessId, actionType) {
+  const business = getBusiness(ctx.db, businessId, interaction.guildId);
+  if (!business) return interaction.reply({ content: 'This business listing is no longer available.', ephemeral: true });
+  if (actionType === 'view') {
+    const payload = businessPublicPayload(ctx.db, businessId, { variables: { guild_id: interaction.guildId } });
+    return interaction.reply({ ...payload, ephemeral: true });
+  }
+  if (actionType === 'apply') {
+    const jobs = listBusinessJobs(ctx.db, businessId, { activeOnly: true });
+    if (business.status !== 'open' || !jobs.length) return interaction.reply({ content: 'This business is not currently accepting job applications.', ephemeral: true });
+    return interaction.reply({
+      content: `**${business.name} • Apply for a Job**`,
+      components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(customId('apply_job', businessId))
+        .setPlaceholder('Choose an open position')
+        .addOptions(jobs.map((job) => ({
+          label: job.title.slice(0, 100),
+          description: `${job.salary.toLocaleString('en-US')} salary • ${job.slots} positions`.slice(0, 100),
+          value: job.job_id,
+        }))))],
+      ephemeral: true,
+    });
+  }
+  if (actionType === 'worker') {
+    const employee = ctx.db.prepare(`
+      SELECT e.job_id, j.title, j.salary, e.joined_at FROM business_employees e
+      JOIN business_jobs j ON j.job_id = e.job_id
+      WHERE e.business_id = ? AND e.user_id = ? AND e.status = 'active'
+    `).get(businessId, interaction.user.id);
+    if (!employee) return interaction.reply({ content: 'Only approved active employees can open this worker panel.', ephemeral: true });
+    return interaction.reply({
+      embeds: [new EmbedBuilder().setColor(config.EMBED_COLORS.management)
+        .setTitle(`👷 ${business.name} • Worker Panel`)
+        .setDescription(`**Position:** ${employee.title}\n**Salary per payroll:** ${employee.salary.toLocaleString('en-US')}\n**Joined:** <t:${Math.floor(Date.parse(employee.joined_at) / 1000)}:D>\n\nUse the shop and job application buttons on the public listing to view employee opportunities.`)],
+      ephemeral: true,
+    });
+  }
+  if (actionType === 'shop') return interaction.reply({ ...shopPayload(ctx.db, business), ephemeral: true });
+  if (actionType === 'rate') {
+    return interaction.reply({
+      content: `Rate **${business.name}**. You can update your rating later.`,
+      components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(customId('rate_select', businessId))
+        .setPlaceholder('Choose a rating')
+        .addOptions([1, 2, 3, 4, 5].map((rating) => ({
+          label: `${rating} ${rating === 1 ? 'star' : 'stars'}`,
+          value: String(rating),
+        }))))],
+      ephemeral: true,
+    });
+  }
+  if (actionType === 'link') return interaction.reply({ content: 'This link action is unavailable.', ephemeral: true });
+  return interaction.reply({ content: 'This business action is not supported.', ephemeral: true });
+}
+
+async function handleBusinessButton(interaction, ctx) {
+  if (interaction.customId === customId('create') || interaction.customId === customId('manage')) {
+    return handleHubButton(interaction, ctx, interaction.customId.slice('gv:business:'.length));
+  }
+  const manageMatch = interaction.customId.match(/^gv:business:manage:([a-f0-9]{32}):([a-f0-9]{12}):([a-z_]+)$/);
+  if (manageMatch) return handleOwnerButton(interaction, ctx, ...manageMatch.slice(1));
+  const actionMatch = interaction.customId.match(/^gv:business:action:([a-f0-9]{32}):(\d)$/);
+  if (actionMatch) {
+    const action = ctx.db.prepare(`
+      SELECT action_type, action_value FROM business_panel_actions WHERE business_id = ? AND position = ?
+    `).get(actionMatch[1], Number(actionMatch[2]));
+    if (!action) return interaction.reply({ content: 'This business action is no longer available.', ephemeral: true });
+    if (action.action_type === 'link') return interaction.reply({ content: 'Open the business link using the link button above.', ephemeral: true });
+    return handlePublicAction(interaction, ctx, actionMatch[1], action.action_type);
+  }
+  const viewMatch = interaction.customId.match(/^gv:business:view:([a-f0-9]{32})$/);
+  if (viewMatch) return handlePublicAction(interaction, ctx, viewMatch[1], 'view');
+  const directActionMatch = interaction.customId.match(/^gv:business:do:([a-f0-9]{32}):(apply|worker|shop|rate)$/);
+  if (directActionMatch) return handlePublicAction(interaction, ctx, directActionMatch[1], directActionMatch[2]);
+  const rateMatch = interaction.customId.match(/^gv:business:rate:([a-f0-9]{32})$/);
+  if (rateMatch) return handlePublicAction(interaction, ctx, rateMatch[1], 'rate');
+  return interaction.reply({ content: 'This business action is not available.', ephemeral: true });
+}
+
+async function handleOwnerButton(interaction, ctx, businessId, sessionId, action) {
+  const session = ownedBusinessSession(ctx.db, interaction, businessId, sessionId);
+  if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+  const business = session.business;
+  if (action === 'close') {
+    releaseBusinessLock(ctx.db, { lockType: 'edit', businessId, token: sessionId });
+    await interaction.deferUpdate();
+    return interaction.editReply({ content: 'Owner dashboard closed. The business is available for another editor.', embeds: [], components: [] });
+  }
+  if (action === 'back') {
+    return interaction.update(dashboardPayload(ctx.db, business, sessionId));
+  }
+  if (['edit_profile', 'edit_images', 'edit_panel', 'fund', 'create_job', 'create_item'].includes(action)) {
+    return interaction.showModal(ownerModal(action, business, sessionId, ctx.db));
+  }
+  if (action === 'jobs') return interaction.reply({ ...jobsPayload(ctx.db, business, sessionId), ephemeral: true });
+  if (action === 'applications') return interaction.reply({ ...applicationListPayload(ctx.db, business, sessionId), ephemeral: true });
+  if (action === 'employees') return interaction.reply({ ...employeeListPayload(ctx.db, business, sessionId), ephemeral: true });
+  if (action === 'shop') return interaction.reply({ ...ownerShopPayload(ctx.db, business, sessionId), ephemeral: true });
+  await interaction.deferUpdate();
+  let notice = '';
+  if (action === 'toggle_status') {
+    const nextStatus = business.status === 'open' ? 'closed' : 'open';
+    const result = setBusinessStatus(ctx.db, {
+      businessId, guildId: interaction.guildId, ownerId: interaction.user.id, status: nextStatus,
+    });
+    if (result.ok) {
+      const publish = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+      notice = `Business is now ${nextStatus}.${publish.ok ? ' Its public listing was refreshed.' : ` Listing update failed: ${publish.error}`}`;
+    } else notice = result.error;
+  } else if (action === 'open_in_session') {
+    if (!findActiveRpSession(ctx.db)) notice = 'There is no active RP session to announce this business in.';
+    else {
+      const status = setBusinessStatus(ctx.db, {
+        businessId, guildId: interaction.guildId, ownerId: interaction.user.id, status: 'open',
+      });
+      if (!status.ok) notice = status.error;
+      else {
+        const listing = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+        const result = await publishOpenAlert(interaction.client, ctx.db, status.business, interaction.guildId);
+        notice = result.ok
+          ? `Business marked open and announced in the active RP session.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
+          : `Business marked open, but the session announcement failed: ${result.error}`;
+      }
+    }
+  } else if (action === 'notify_soon') {
+    const employees = ctx.db.prepare(`
+      SELECT user_id FROM business_employees WHERE business_id = ? AND status = 'active'
+    `).all(businessId);
+    if (!employees.length) notice = 'There are no active employees to notify yet.';
+    else {
+      const results = await Promise.allSettled(employees.map(async ({ user_id: userId }) => {
+        const user = await interaction.client.users.fetch(userId);
+        return user.send(`**${business.name}** is opening soon. Your owner will share more details in the server.`);
+      }));
+      const sent = results.filter((result) => result.status === 'fulfilled').length;
+      for (const result of results.filter((item) => item.status === 'rejected')) {
+        console.error('Business employee notification failed:', result.reason);
+      }
+      notice = `Opening-soon notice sent to ${sent} of ${employees.length} employees. ${employees.length - sent ? 'Some employees may have DMs disabled.' : ''}`;
+    }
+  } else if (action === 'publish') {
+    const result = await publishBusinessPanel(interaction.client, ctx.db, businessId, interaction.guildId);
+    notice = result.ok ? `Business listing ${result.updated ? 'updated' : 'published'} successfully.` : result.error;
+  } else {
+    notice = 'This business action is not available.';
+  }
+  return sendOwnerDashboard(interaction, ctx.db, businessId, sessionId, notice);
+}
+
+async function handleBusinessSelect(interaction, ctx) {
+  if (interaction.customId === customId('choose_owner')) {
+    const business = getBusiness(ctx.db, interaction.values[0], interaction.guildId);
+    if (!business || business.owner_id !== interaction.user.id) return interaction.reply({ content: 'That business is unavailable.', ephemeral: true });
+    return openOwnerDashboard(interaction, ctx.db, business);
+  }
+  const applyMatch = interaction.customId.match(/^gv:business:apply_job:([a-f0-9]{32})$/);
+  if (applyMatch) {
+    const jobId = interaction.values[0];
+    const business = getBusiness(ctx.db, applyMatch[1], interaction.guildId);
+    const job = listBusinessJobs(ctx.db, applyMatch[1], { activeOnly: true }).find((item) => item.job_id === jobId);
+    if (!business || !job) return interaction.reply({ content: 'That job is no longer accepting applications.', ephemeral: true });
+    return interaction.showModal(formModal(customId('modal', 'apply', business.business_id, job.job_id), `Apply: ${job.title}`, [
+      { id: 'message', label: 'Why are you a good fit? (optional)', paragraph: true, maxLength: 2000 },
+    ]));
+  }
+  const rateMatch = interaction.customId.match(/^gv:business:rate_select:([a-f0-9]{32})$/);
+  if (rateMatch) {
+    const result = rateBusiness(ctx.db, {
+      businessId: rateMatch[1], guildId: interaction.guildId,
+      userId: interaction.user.id, rating: Number(interaction.values[0]),
+    });
+    await interaction.deferUpdate();
+    const listing = result.ok
+      ? await tryRefreshBusinessListing(interaction.client, ctx.db, rateMatch[1], interaction.guildId)
+      : null;
+    return interaction.editReply({
+      content: result.ok
+        ? `Thanks for rating this business. Its rating is now ${result.counts.ratingPercent}%.${listing.ok ? ' The public listing was refreshed.' : ` Listing update failed: ${listing.error}`}`
+        : result.error,
+      components: [],
+    });
+  }
+  const reviewMatch = interaction.customId.match(/^gv:business:review_app:([a-f0-9]{32}):([a-f0-9]{12})$/);
+  if (reviewMatch) {
+    const session = ownedBusinessSession(ctx.db, interaction, reviewMatch[1], reviewMatch[2]);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const application = ctx.db.prepare(`
+      SELECT a.*, j.title AS job_title FROM business_applications a
+      JOIN business_jobs j ON j.job_id = a.job_id
+      WHERE a.application_id = ? AND a.business_id = ? AND a.status = 'pending'
+    `).get(interaction.values[0], reviewMatch[1]);
+    if (!application) return interaction.reply({ content: 'This application has already been reviewed.', ephemeral: true });
+    return interaction.update({
+      content: `**Application for ${application.job_title}**\n**Applicant:** <@${application.applicant_id}>\n**Submitted:** <t:${Math.floor(Date.parse(application.created_at) / 1000)}:R>\n\n${safeText(application.message || 'No application notes.', 1800)}`,
+      components: [
+        new ActionRowBuilder().addComponents(
+          makeButton('Accept Application', customId('dec', reviewMatch[1], reviewMatch[2], application.application_id, '1'), ButtonStyle.Success),
+          makeButton('Reject Application', customId('dec', reviewMatch[1], reviewMatch[2], application.application_id, '0'), ButtonStyle.Danger),
+        ),
+      ],
+    });
+  }
+  const employeeMatch = interaction.customId.match(/^gv:business:pay_employee:([a-f0-9]{32}):([a-f0-9]{12})$/);
+  if (employeeMatch) {
+    const session = ownedBusinessSession(ctx.db, interaction, employeeMatch[1], employeeMatch[2]);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const employeeId = interaction.values[0];
+    const employee = ctx.db.prepare(`
+      SELECT j.title, j.salary FROM business_employees e JOIN business_jobs j ON j.job_id = e.job_id
+      WHERE e.business_id = ? AND e.user_id = ? AND e.status = 'active'
+    `).get(employeeMatch[1], employeeId);
+    if (!employee) return interaction.reply({ content: 'That employee is no longer active.', ephemeral: true });
+    const confirmationId = randomBytes(8).toString('base64url');
+    return interaction.update({
+      content: `Pay <@${employeeId}> **${employee.salary.toLocaleString('en-US')}** for **${employee.title}**? This comes from your wallet first, then your bank for any shortfall. Your combined wallet and bank balance must cover the full paycheck.`,
+      components: [
+        new ActionRowBuilder().addComponents(
+          makeButton('Confirm Salary Payment', customId('pay_confirm', employeeMatch[1], employeeMatch[2], employeeId, confirmationId), ButtonStyle.Success),
+          makeButton('Cancel', customId('manage', employeeMatch[1], employeeMatch[2], 'back'), ButtonStyle.Secondary),
+        ),
+      ],
+    });
+  }
+  const jobMatch = interaction.customId.match(/^gv:business:job_toggle:([a-f0-9]{32}):([a-f0-9]{12})$/);
+  if (jobMatch) {
+    const session = ownedBusinessSession(ctx.db, interaction, jobMatch[1], jobMatch[2]);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const [jobId, active] = interaction.values[0].split(':');
+    const result = setBusinessJobActive(ctx.db, {
+      businessId: jobMatch[1], ownerId: interaction.user.id, jobId, active: active === '1',
+    });
+    await interaction.deferUpdate();
+    const listing = result.ok
+      ? await tryRefreshBusinessListing(interaction.client, ctx.db, jobMatch[1], interaction.guildId)
+      : null;
+    return interaction.editReply({
+      content: result.ok
+        ? `Job ${active === '1' ? 'opened' : 'closed'}.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
+        : result.error,
+      components: [],
+    });
+  }
+  const shopToggleMatch = interaction.customId.match(/^gv:business:shop_toggle:([a-f0-9]{32}):([a-f0-9]{12})$/);
+  if (shopToggleMatch) {
+    const session = ownedBusinessSession(ctx.db, interaction, shopToggleMatch[1], shopToggleMatch[2]);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const [itemId, active] = interaction.values[0].split(':');
+    const result = setBusinessShopItemActive(ctx.db, {
+      businessId: shopToggleMatch[1], ownerId: interaction.user.id, itemId, active: active === '1',
+    });
+    await interaction.deferUpdate();
+    const listing = result.ok
+      ? await tryRefreshBusinessListing(interaction.client, ctx.db, shopToggleMatch[1], interaction.guildId)
+      : null;
+    return interaction.editReply({
+      content: result.ok
+        ? `Shop item ${active === '1' ? 'opened' : 'closed'}.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
+        : result.error,
+      components: [],
+    });
+  }
+  const shopMatch = interaction.customId.match(/^gv:business:shop_select:([a-f0-9]{32})$/);
+  if (shopMatch) {
+    const item = listBusinessShopItems(ctx.db, shopMatch[1]).find((entry) => entry.item_id === interaction.values[0]);
+    const business = getBusiness(ctx.db, shopMatch[1], interaction.guildId);
+    if (!item || !business || business.status !== 'open') return interaction.reply({ content: 'That shop item is no longer available.', ephemeral: true });
+    return interaction.update({
+      content: `Buy **${item.name}** for **${item.price.toLocaleString('en-US')}**? Your wallet is charged only when you confirm.`,
+      components: [new ActionRowBuilder().addComponents(
+        makeButton('Confirm Purchase', customId('shop_confirm', shopMatch[1], item.item_id), ButtonStyle.Success),
+        makeButton('Cancel', customId('shop', shopMatch[1]), ButtonStyle.Secondary),
+      )],
+    });
+  }
+  return interaction.reply({ content: 'This business selection is no longer available.', ephemeral: true });
+}
+
+async function handleBusinessModal(interaction, ctx) {
+  const parts = interaction.customId.split(':');
+  if (parts[0] !== 'gv' || parts[1] !== 'business' || parts[2] !== 'modal') {
+    return interaction.reply({ content: 'This business form is no longer available.', ephemeral: true });
+  }
+  const action = parts[3];
+  if (action === 'create') {
+    const result = createBusiness(ctx.db, {
+      guildId: interaction.guildId,
+      ownerId: interaction.user.id,
+      name: interaction.fields.getTextInputValue('name'),
+      description: interaction.fields.getTextInputValue('description'),
+      industry: interaction.fields.getTextInputValue('industry'),
+      location: interaction.fields.getTextInputValue('location'),
+      bannerUrl: interaction.fields.getTextInputValue('banner'),
+    });
+    if (!result.ok) return interaction.reply({ content: result.error, ephemeral: true });
+    const publish = await tryRefreshBusinessListing(interaction.client, ctx.db, result.business.business_id, interaction.guildId);
+    const notice = publish.ok
+      ? `Business created and listing ${publish.updated ? 'updated' : 'published'}.`
+      : `Business created. Listing was not published: ${publish.error}`;
+    const sessionId = randomUUID().replaceAll('-', '').slice(0, 12);
+    const lock = acquireBusinessLock(ctx.db, {
+      lockType: 'edit', businessId: result.business.business_id,
+      actorId: interaction.user.id, token: sessionId,
+    });
+    if (!lock.acquired) return interaction.reply({ content: `${notice} Open Manage My Business to continue.`, ephemeral: true });
+    return interaction.reply({ ...dashboardPayload(ctx.db, result.business, sessionId, notice), ephemeral: true });
+  }
+  if (action === 'apply') {
+    const businessId = parts[4];
+    const jobId = parts[5];
+    const result = applyForBusinessJob(ctx.db, {
+      businessId, guildId: interaction.guildId, jobId, applicantId: interaction.user.id,
+      message: interaction.fields.getTextInputValue('message'),
+    });
+    return interaction.reply({
+      content: result.ok ? 'Your job application was sent to the business owner.' : result.error,
+      ephemeral: true,
+    });
+  }
+  const businessId = parts[4];
+  const sessionId = parts[5];
+  const session = ownedBusinessSession(ctx.db, interaction, businessId, sessionId);
+  if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+  const business = session.business;
+  let notice;
+  if (action === 'edit_profile') {
+    const result = updateBusinessProfile(ctx.db, {
+      businessId, guildId: interaction.guildId, ownerId: interaction.user.id,
+      expectedRevision: Number(parts[6]),
+      name: interaction.fields.getTextInputValue('name'),
+      description: interaction.fields.getTextInputValue('description'),
+      industry: interaction.fields.getTextInputValue('industry'),
+      location: interaction.fields.getTextInputValue('location'),
+      customInfo: interaction.fields.getTextInputValue('custom_info'),
+    });
+    notice = result.ok ? 'Business profile updated.' : result.error;
+  } else if (action === 'edit_images') {
+    const result = updateBusinessProfile(ctx.db, {
+      businessId, guildId: interaction.guildId, ownerId: interaction.user.id, expectedRevision: business.revision,
+      bannerUrl: interaction.fields.getTextInputValue('banner'),
+      logoUrl: interaction.fields.getTextInputValue('logo'),
+    });
+    notice = result.ok ? 'Business banner and logo updated.' : result.error;
+  } else if (action === 'edit_panel') {
+    const rawFields = interaction.fields.getTextInputValue('fields');
+    const parsed = parseBusinessActions(interaction.fields.getTextInputValue('actions'));
+    if (parsed.error) {
+      await interaction.reply({ content: parsed.error, ephemeral: true });
+      return interaction.followUp({ ...dashboardPayload(ctx.db, business, sessionId), ephemeral: true });
+    }
+    const fields = rawFields.split(/\r?\n/).map((line) => {
+      const separatorIndex = line.indexOf('|');
+      return separatorIndex === -1 ? { label: '', value: '' } : {
+        label: line.slice(0, separatorIndex).trim(),
+        value: line.slice(separatorIndex + 1).trim(),
+      };
+    }).filter((field) => field.label || field.value);
+    const fieldResult = saveBusinessCustomFields(ctx.db, { businessId, ownerId: interaction.user.id, fields });
+    if (!fieldResult.ok) notice = fieldResult.error;
+    else {
+      const actionResult = saveBusinessActions(ctx.db, businessId, interaction.user.id, parsed.actions);
+      notice = actionResult.ok ? 'Business information fields and panel actions updated.' : actionResult.error;
+    }
+  } else if (action === 'fund') {
+    const amount = parsePositiveInteger(interaction.fields.getTextInputValue('amount'));
+    const result = amount === null ? { ok: false, error: 'Enter a whole number using digits only.' } : fundBusiness(ctx.db, {
+      businessId, ownerId: interaction.user.id, amount, idempotencyKey: interaction.id,
+    });
+    notice = result.ok ? `Added ${amount.toLocaleString('en-US')} to the business account.` : result.error;
+  } else if (action === 'create_job') {
+    const salary = parsePositiveInteger(interaction.fields.getTextInputValue('salary'));
+    const slots = parsePositiveInteger(interaction.fields.getTextInputValue('slots'));
+    const result = salary === null || slots === null
+      ? { ok: false, error: 'Salary and positions must be whole numbers.' }
+      : createBusinessJob(ctx.db, {
+        businessId, ownerId: interaction.user.id, title: interaction.fields.getTextInputValue('title'),
+        description: interaction.fields.getTextInputValue('description'), salary, slots,
+      });
+    notice = result.ok ? 'Job opening created.' : result.error;
+    if (result.ok) {
+      const listing = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+      if (!listing.ok) notice += ` Listing update failed: ${listing.error}`;
+    }
+  } else if (action === 'create_item') {
+    const price = parsePositiveInteger(interaction.fields.getTextInputValue('price'));
+    const stockText = interaction.fields.getTextInputValue('stock').trim();
+    const stock = stockText === '-1' ? -1 : parsePositiveInteger(stockText);
+    const result = price === null || stock === null ? { ok: false, error: 'Price and stock must be whole numbers. Use -1 for unlimited stock.' } : createBusinessShopItem(ctx.db, {
+      businessId, ownerId: interaction.user.id, name: interaction.fields.getTextInputValue('name'),
+      description: interaction.fields.getTextInputValue('description'), price, stock,
+    });
+    notice = result.ok ? 'Business shop item created.' : result.error;
+    if (result.ok) {
+      const listing = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+      if (!listing.ok) notice += ` Listing update failed: ${listing.error}`;
+    }
+  } else {
+    notice = 'This business form is no longer supported.';
+  }
+  if (action === 'edit_profile' || action === 'edit_images' || action === 'edit_panel') {
+    const publish = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+    if (!publish.ok) notice += ` Listing update failed: ${publish.error}`;
+  }
+  await interaction.reply({ content: notice, ephemeral: true });
+  return interaction.followUp({ ...dashboardPayload(ctx.db, getBusiness(ctx.db, businessId, interaction.guildId), sessionId), ephemeral: true });
+}
+
+async function handleBusinessConfirmationButton(interaction, ctx) {
+  const appMatch = interaction.customId.match(/^gv:business:dec:([a-f0-9]{32}):([a-f0-9]{12}):([a-f0-9]{32}):(0|1)$/);
+  if (appMatch) {
+    const session = ownedBusinessSession(ctx.db, interaction, appMatch[1], appMatch[2]);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const result = decideBusinessApplication(ctx.db, {
+      businessId: appMatch[1], ownerId: interaction.user.id,
+      applicationId: appMatch[3], accept: appMatch[4] === '1',
+    });
+    await interaction.deferUpdate();
+    const listing = result.ok && result.status === 'accepted'
+      ? await tryRefreshBusinessListing(interaction.client, ctx.db, appMatch[1], interaction.guildId)
+      : null;
+    return interaction.editReply({
+      content: result.ok
+        ? `Application ${result.status}. ${result.status === 'accepted' ? `The applicant is now an active employee.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}` : ''}`
+        : result.error,
+      components: [],
+    });
+  }
+  const payMatch = interaction.customId.match(/^gv:business:pay_confirm:([a-f0-9]{32}):([a-f0-9]{12}):(\d{17,20}):([A-Za-z0-9_-]{11})$/);
+  if (payMatch) {
+    const session = ownedBusinessSession(ctx.db, interaction, payMatch[1], payMatch[2]);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const result = payBusinessEmployee(ctx.db, {
+      businessId: payMatch[1], ownerId: interaction.user.id,
+      employeeId: payMatch[3], idempotencyKey: `business-payroll:${payMatch[4]}`,
+    });
+    return interaction.update({
+      content: result.ok
+        ? `${result.duplicate ? 'This paycheck was already processed. ' : 'Paycheck sent. '}Paid ${result.amount.toLocaleString('en-US')} to <@${payMatch[3]}>. Used ${result.walletPaid.toLocaleString('en-US')} from your wallet and ${result.bankPaid.toLocaleString('en-US')} from your bank. Remaining owner balances: wallet ${result.walletAfter.toLocaleString('en-US')}, bank ${result.bankAfter.toLocaleString('en-US')}.`
+        : result.error,
+      components: [],
+    });
+  }
+  const purchaseMatch = interaction.customId.match(/^gv:business:shop_confirm:([a-f0-9]{32}):([a-f0-9]{32})$/);
+  if (purchaseMatch) {
+    const result = purchaseBusinessItem(ctx.db, {
+      businessId: purchaseMatch[1], guildId: interaction.guildId, buyerId: interaction.user.id,
+      itemId: purchaseMatch[2], idempotencyKey: interaction.id,
+    });
+    return interaction.update({
+      content: result.ok
+        ? `Purchase complete: **${result.item.name}** for ${result.total.toLocaleString('en-US')}.`
+        : result.error,
+      components: [],
+    });
+  }
+  return null;
+}
+
+async function handleBusinessButtonWithConfirmation(interaction, ctx) {
+  const result = await handleBusinessConfirmationButton(interaction, ctx);
+  if (result) return result;
+  const shopMatch = interaction.customId.match(/^gv:business:shop:([a-f0-9]{32})$/);
+  if (shopMatch) {
+    const business = getBusiness(ctx.db, shopMatch[1], interaction.guildId);
+    if (!business) return interaction.reply({ content: 'This business is no longer available.', ephemeral: true });
+    return interaction.update(shopPayload(ctx.db, business));
+  }
+  return null;
+}
+
+async function handleBusinessButtonOrConfirmation(interaction, ctx) {
+  const confirmation = await handleBusinessButtonWithConfirmation(interaction, ctx);
+  if (confirmation) return confirmation;
+  return handleBusinessButton(interaction, ctx);
+}
+
+module.exports = {
+  businessPublicPayload,
+  businessVariables,
+  handleBusinessButton: handleBusinessButtonOrConfirmation,
+  handleBusinessModal,
+  handleBusinessSelect,
+  hubPayload,
+  publishBusinessHub,
+  publishBusinessPanel,
+  refreshBusinessListings,
+};

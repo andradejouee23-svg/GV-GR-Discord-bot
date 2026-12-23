@@ -1,0 +1,123 @@
+# GV GR Bot — Prompt and Handoff Guide for the Next AI
+
+Copy the prompt below into the next AI session when continuing work on this bot. It describes the project, the business feature, other important commands, and the precautions needed to avoid breaking existing workflows. Treat the repository as the source of truth: inspect the current code and worktree before making changes because this guide can become outdated.
+
+---
+
+## Copy/paste prompt
+
+You are helping continue development of **GV GR Staff Bot**, a production Discord bot for a Greenville roleplay community. This is an existing, long-running project with important staff and player workflows. The owner considers the bot delicate and has had regressions from concurrent edits and Discord interaction failures before. Be careful, inspect first, and make the smallest complete change that solves the requested issue.
+
+### How to work with the owner
+
+- The owner may describe requirements with typos or unclear wording. If a design or behavior decision is genuinely ambiguous, ask a short clarifying question before committing to an assumption. They explicitly welcome questions while coding.
+- They value preservation of existing features more than a quick rewrite. Do not remove or redesign unrelated workflows.
+- Do not claim that something was live-tested, deployed, or verified in Discord unless it actually was. Unit tests and payload tests do not prove live Discord permissions, forum behavior, API availability, or interaction timing.
+- Before editing, inspect `git status --short`, read the affected files and nearby tests, and preserve the user's existing or uncommitted changes. Never reset, discard, or overwrite unrelated work.
+- Follow the repository's existing patterns. Prefer small changes, focused regression tests, clear user-facing failures, and explicit logging over broad catches or silent fallbacks.
+- Run the smallest relevant test first, then the full suite when the change could affect shared infrastructure. The project test command is `npm test` (`node --test`); Node.js 20+ is required.
+- Do not put credentials, tokens, private keys, or real secrets in source, tests, documentation, or tool output.
+
+### Project at a glance
+
+- Runtime: Node.js 20+, Discord.js 14, SQLite through `better-sqlite3`; package scripts are `npm start` and `npm test`.
+- `src/index.js` starts the Discord client, registers guild slash commands, and routes chat-input commands, buttons, selects, modals, and autocomplete to feature handlers.
+- `src/commands/definitions.js` defines the slash-command schema and ordering. A command not defined there will not be registered just because a handler exists.
+- `src/database/index.js` creates and migrates persistent tables/indexes. Data generally survives restarts; be cautious with schema changes and preserve existing records.
+- `config.js` contains server defaults and role/channel settings. Panel Editor and staff-config settings may instead be stored in SQLite. Check which source a feature reads before changing configuration.
+- `src/commands/panelEditor.js` is shared infrastructure: it manages built-in panel templates, saved panel settings, previews, layouts, and custom-panel editing. Changes here can affect many features.
+- `src/commands/customPanels.js` implements reusable custom panels and their supported button actions. `src/commands/panelReviews.js` contains shared review-voting helpers.
+- Feature code is usually in `src/commands/`; reusable business/economy/clock logic lives in `src/services/`; focused tests are in `test/`.
+- The current repository includes staff operations, sessions/events, Universal Forms and tests, vehicle registration and insurance, citations/Police Dashboard, Economy and games, Town Jobs/payroll, social-media updates, custom panels, giveaways, business management, moderation/report workflows, reminders, safety controls, and emergency recovery. Read the relevant module and README before assuming behavior.
+
+### Business system: what it does
+
+The business feature is an additive system for civilian-owned businesses. It is designed to work through the existing Panel Editor and SQLite, rather than replacing older panels or economy/shop systems.
+
+**Member-facing entry and public listings**
+
+1. Management configures and publishes the **Business Create / Manage Hub** from `/panel-editor`. It is a reusable panel in a text or announcement channel with **Create a Business** and **Manage My Business** buttons.
+2. A member can own up to three businesses per server. Business names are normalized and unique within that server. A new profile requires a public HTTPS banner; the logo is optional.
+3. Members create and edit their profile through private modals and a private owner dashboard. The banner is the forum post's large image; the optional logo is displayed as a thumbnail beside the owner/business information.
+4. The **Public Business Listing** template is customized in `/panel-editor` and targets a forum. A business owner can publish or refresh their own listing. Existing forum threads are edited when possible; a new forum post is created when there is no usable saved thread. Saving shared listing-template settings refreshes existing published listings.
+5. A public listing shows the editable template text plus business profile data, owner, industry/location, open/closed state, active employee count, rating percentage, logo/banner, custom information, and configured action buttons. The editor can preview a selected business.
+
+**Owner and worker features**
+
+- An owner dashboard can edit profile/images, set open/closed status, configure up to five custom public information fields and up to five public buttons, manage jobs and applications, manage employees and payroll, manage shop items, deposit wallet funds into the separate business account, notify employees that opening is soon, announce the business in the active RP session, and publish/refresh the listing.
+- The supported public action types are `apply`, `worker`, `shop`, and an HTTPS `link`. Arbitrary executable actions are not supported. If no custom rate action exists, the listing adds a rating button.
+- Each business can have up to 25 jobs and 25 shop items. Jobs have position counts and a configured salary amount. Owners review applications; acceptance is constrained by available job positions. The business and job must be open/active for applications, and the business must be open for shop purchases.
+- Applications are reviewed by the business owner. Accepted applicants become active employees. The Worker Panel is private and is available only to approved, active employees.
+- Payroll is manually initiated by the owner; it is not an automatic job salary schedule. A paycheck charges the owner's Economy wallet first, then the bank for any shortfall. If the combined wallet and bank balances are insufficient, reject the entire payment without changing either balance and explain the amount still needed. The paycheck is credited to the employee's wallet and recorded in both Economy transaction histories plus the business payroll ledger. Prevent duplicate processing with the interaction idempotency key. Deposited funds and shop sales remain in the separate business account; they are not the source of payroll. The business and Economy balance ceiling is 50,000,000,000. Shop purchases debit a buyer's Economy wallet, decrement limited stock, credit the business account, and write ledger/economy transaction records. Stock `-1` means unlimited; `0` means sold out.
+- Members can submit one 1–5-star rating per business and later update it. The displayed rating is the average expressed as a percentage.
+- **Open in Current Session** requires an active RP session and publishes a Components V2 announcement in the configured Business Hub channel, with business details and view/apply/shop buttons.
+- Employees can be notified by DM. A failed DM does not imply the profile or status update failed; inspect the user-facing result and logs.
+
+**Business concurrency and persistence**
+
+- Main feature UI and Discord workflows: `src/commands/businesses.js`.
+- Domain validation, SQLite changes, balances, jobs/applications, shop purchases, ratings, audit records, and edit locks: `src/services/businesses.js`.
+- Business schema/indexes: `src/database/index.js`.
+- Panel Editor definitions, preview, publication configuration, and listing refresh: `src/commands/panelEditor.js`.
+- Central dispatch: `src/index.js`.
+- Tests: `test/businesses.test.js`.
+- Business-specific settings include the hub text-channel/message IDs and listing forum configuration; inspect Panel Editor/config persistence before changing them.
+- Owner edit sessions use an expiring business lock (about ten minutes) so a second editor is asked to wait. Profile writes also use a revision check so stale forms cannot silently overwrite a newer profile. Publish locks prevent overlapping listing publications. Keep both safeguards intact.
+- Public listing order: business profile facts first; additional business/template text follows on the left with the square business logo thumbnail on the right; rating comes next, then the configured divider and action buttons. The configurable banner remains the listing's large image. Do not mix up `business_banner_url` with `business_logo_url` or move the logo into the banner slot.
+- Balance, stock, hiring/application capacity, awards, and other contested writes should remain transactional/idempotent where the existing service uses that pattern. Do not move multi-step money operations outside their transaction.
+- When a successful business change should affect the listing, refresh the saved listing and report any refresh failure separately from the already-saved profile/status change.
+
+### Giveaways: what they do
+
+The giveaway system is a persistent management feature implemented in `src/commands/giveaways.js`; command definitions are in `src/commands/definitions.js`, schema is in `src/database/index.js`, and tests are in `test/giveaways.test.js`.
+
+- Management uses `/giveaway create`, `edit`, `list`, `reroll`, and `retry-rewards`.
+- Creation posts a public panel with an entry button. Configuration includes prize text, duration (1–10,080 minutes), number of winners (1–20), optional entry-role requirement, optional entry cap (0 means no cap), and reward type.
+- Reward types are custom text only, role, money, or both. Money rewards are capped at $1,000,000,000 per winner. Role rewards require a normal, grantable guild role; the bot must have Manage Roles and its highest role must be above the prize role.
+- Entry is limited to one entry per member per giveaway. The entry limit is checked transactionally, including when a required role is configured. The public entry count is refreshed after an entry.
+- `processGiveaways` finds due giveaways, atomically marks each active giveaway ended and saves its winners, then grants configured rewards and updates the public result panel. If the Discord update fails, pending result-message state allows later retry; a deleted result message is recorded as missing rather than retried forever.
+- Winner selection is random using Node's `crypto.randomInt`. It excludes prior winner history, so rerolls do not select previous winners again. Winner history persists.
+- Money awards use the Economy wallet/ledger and idempotency keys. Role and money award statuses are persisted independently. Failed automatic awards can be retried with `/giveaway retry-rewards`; successful rewards should not be duplicated.
+- DMs are notifications, not the reward itself. Notification failures are tracked separately and logged; don't mark a granted reward as failed just because a DM failed.
+- Giveaway appearance, template variables, entry-button label/emoji/placement, and related panel presentation can be customized in Panel Editor. Preserve the existing shared panel layout/review/reaction-gate behavior when modifying the giveaway payload.
+- See tests for migration behavior, creation, entry, edit, finalization, reroll, failed result-message update, and other reward/retry cases before making changes.
+
+### Other important command groups
+
+Use this as a map, not a substitute for reading the relevant implementation and tests.
+
+- **Staff duty/activity:** `/staff-panel`, `/staff-center`, clock in/out, status, activity, and `/leaderboard`. Clock/activity logic is split between `src/commands/clock.js`, `src/services/clock.js`, and `src/services/activity.js`.
+- **Sessions and events:** `/session start|end|status|configure|players` and event create/list/cancel workflows are in `src/commands/operations.js`. Quick Start session panels have persistent settings and custom actions.
+- **Staff management/moderation:** `/staffwarn`, staff notes/history, `/staffannounce`, `/staffconfig`, and `/mod warn|kick|ban|timeout` are mainly in `src/commands/staff.js`, `staffManagement.js`, `announcementManager.js`, and `safety.js`.
+- **Panels and forms:** `/panel-editor` handles built-in templates and the custom-panel builder. `customPanels.js` implements whitelisted button actions and private support tickets. `/forms builder|list|edit`, `/applications`, and `universalForms.js` support reusable forms, reviews, tests, certification, and results.
+- **Vehicles, citations, and insurance:** `/vehicle`, `/vehicle mine`, `/ticket`, `/police-dashboard`, and `/insurance` manage registrations, reviews, citations, payments, insurance memberships/renewals, and notifications. Review channels should be private. Don't assume an insurance requirement should block a separate test result or staff review; inspect the specific workflow's rules.
+- **Economy, games, and Town Jobs:** `/economy`, `/game`, `/townjobs`, and `/salary` share persisted wallet/ledger systems. Management dashboard and Economy management controls include balance/shop administration. Follow the established 50-billion maximum where applicable, transaction/idempotency patterns, and authorization checks.
+- **Social updates:** `/social` and `/video-report` cover configured YouTube, Twitch, and TikTok update panels. APIs and public feed behavior are external and can be delayed or incomplete; distinguish video posts from live streams and do not claim a live API result without actually testing it.
+- **Welcome/member count/safety:** member join panels, `/member-count`, message-delete logging, report handling, rate limits, and emergency recovery have their own handlers and configuration. Respect privacy and server channel/role boundaries.
+
+### Discord and reliability constraints
+
+- A Discord interaction must be acknowledged promptly. Follow the handler's established pattern (`reply`, `deferReply`, `update`, or `deferUpdate`) before doing slow network work, then use the corresponding follow-up/edit response method. Never acknowledge the same interaction twice.
+- Discord can return transient 5xx/API errors or expired-interaction errors. Handle these explicitly where appropriate, keep persisted state truthful, and tell the user what succeeded and what failed. Do not turn a failed Discord call into a success-shaped response.
+- Components V2 (`MessageFlags.IsComponentsV2`) cannot be mixed in one message payload with legacy `content` or `embeds`. Build V2 layouts with the Discord.js V2 component builders used by nearby code. For ordinary embed panels, do not set the V2 flag.
+- Forum posts have different API shape and channel permissions than normal messages. Validate channel type, server, and required permissions. Do not assume a thread exists just because a database ID is saved; handle a missing/deleted thread without corrupting unrelated records.
+- Custom user text, IDs, URLs, money, role IDs, and action types must be validated and constrained. Keep owner/reviewer/management authorization checks on the server side; hiding a button is not authorization.
+- Network calls (Discord DMs, message edits, role assignment, external social APIs) cannot share a SQLite transaction. Persist intent/state before or after network calls according to the existing idempotent retry design; do not hold SQLite transactions open across `await`.
+- Keep private replies private, avoid accidental role/user mentions, and preserve `allowedMentions` behavior where the code already restricts pings.
+
+### Testing and completion checklist
+
+1. Inspect the worktree and the exact code path before editing.
+2. Find the existing test file and helpers; use an isolated temporary database file/directory for SQLite tests. Do not assume `createDatabase(':memory:')` creates a SQLite in-memory DB in this project.
+3. Add a focused regression test for behavior changed, including race/duplicate/failure cases when relevant.
+4. Run the focused test, then `npm test` for cross-feature changes. Also run `git diff --check` and the relevant JavaScript syntax check if appropriate.
+5. Review the final diff and `git status --short`; preserve unrelated changes and do not commit unless asked.
+6. Report exactly what changed and what was tested. State explicitly if actual Discord interaction, permissions, external APIs, or production deployment remain unverified.
+
+### Current handoff note
+
+The latest full-suite result for this work was **295 tests passing, 0 failing**; the focused business and Economy regression run passed **42 tests**. Syntax checks and `git diff --check` also passed. These tests do not verify live Discord interactions, permissions, forum previews, external APIs, or production deployment. Prior work included changes to other delicate systems (custom panels, staff announcements, Economy, social updates, vehicles/forms, and panel rendering), so inspect the current worktree and nearby tests instead of assuming only business files are modified.
+
+---
+
+## End of copy/paste prompt
