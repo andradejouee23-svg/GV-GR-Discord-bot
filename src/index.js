@@ -308,6 +308,7 @@ if (requireSetup()) {
       }
 
       if (interaction.isButton()) {
+        if (interaction.customId.startsWith('gv:business:')) return handleBusinessButton(interaction, context);
         if (interaction.customId.startsWith('gv:insurance:')) {
           return handleInsuranceButton(interaction, context);
         }
@@ -357,7 +358,6 @@ if (requireSetup()) {
         }
         if (interaction.customId.startsWith('gv:formreview:')) return handleFormReviewButton(interaction, context);
         if (interaction.customId.startsWith('gv:panel_editor:')) return handlePanelEditorButton(interaction, context);
-        if (interaction.customId.startsWith('gv:business:')) return handleBusinessButton(interaction, context);
         if (interaction.customId.startsWith('gv:clear-bots:')) return handleClearBotMessagesButton(interaction, context);
         if (interaction.customId.startsWith('mgmt:testing:')) {
           const actionResult = await handleTestingPanelAction(interaction, context);

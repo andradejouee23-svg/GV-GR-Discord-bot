@@ -935,9 +935,12 @@ function businessEditorPreview(db, draft) {
     new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Text & Variables').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId(`gv:panel_editor:color:${draft.draft_id}`).setLabel('Edit HEX Color').setStyle(ButtonStyle.Secondary),
   ];
+  if (draft.panel_key === 'business_hub') {
+    editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`)
+      .setLabel(data.headerImageUrl ? 'Replace / Remove Header Image' : 'Add Header Image')
+      .setStyle(ButtonStyle.Secondary));
+  }
   if (businessListing) {
-    editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`)
-      .setLabel(`Banner: ${data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`).setStyle(ButtonStyle.Secondary));
     const businessId = data.currentBusinessId;
     if (businessId) {
       editButtons.push(
@@ -2591,7 +2594,10 @@ async function handlePanelEditorModal(interaction, ctx) {
   if (match[1] === 'text') {
     const title = interaction.fields.getTextInputValue('title').trim();
     const description = interaction.fields.getTextInputValue('description').trim();
-    if (!title || title.length > 256 || description.length > 4096) return interaction.reply({ content: 'Panel title or description is invalid.', ephemeral: true });
+    if (title.length > 256 || description.length > 4096
+      || (title.length === 0 && !['business_hub', 'business_listing'].includes(draft.panel_key))) {
+      return interaction.reply({ content: 'Panel title or description is invalid.', ephemeral: true });
+    }
     if (draft.panel_key === 'ticket_citation') {
       Object.assign(data, {
         title,
@@ -2613,6 +2619,13 @@ async function handlePanelEditorModal(interaction, ctx) {
         footerText: interaction.fields.getTextInputValue('footer').trim(),
         authorText: interaction.fields.getTextInputValue('author').trim(),
         buttonLabels: [],
+      });
+    } else if (draft.panel_key === 'business_hub' || draft.panel_key === 'business_listing') {
+      Object.assign(data, {
+        title,
+        description,
+        footerText: interaction.fields.getTextInputValue('footer').trim(),
+        authorText: interaction.fields.getTextInputValue('author').trim(),
       });
     } else {
       const buttonText = interaction.fields.getTextInputValue('buttons').trim();

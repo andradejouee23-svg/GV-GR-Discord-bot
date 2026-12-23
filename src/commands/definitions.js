@@ -7,8 +7,10 @@ const { applicationCommands } = require('./applications');
 const commandBuilders = [
   new SlashCommandBuilder()
     .setName('business')
-    .setDescription('Publish or refresh the GV GR Business Hub (management).')
-    .addSubcommand((subcommand) => subcommand.setName('panel').setDescription('Publish or refresh the public Business Create / Manage Hub.')),
+    .setDescription('Publish business panels and listings (management).')
+    .addSubcommand((subcommand) => subcommand.setName('panel').setDescription('Publish or refresh the public Business Create / Manage Hub.'))
+    .addSubcommand((subcommand) => subcommand.setName('publish').setDescription('Publish or refresh a business listing in the configured forum.')
+      .addStringOption((option) => option.setName('business').setDescription('Exact business name').setRequired(true).setMaxLength(80))),
   new SlashCommandBuilder()
     .setName('staff-panel')
     .setDescription('Post or refresh the GV GR staff duty panel.'),
@@ -505,6 +507,7 @@ const managementCommands = new Set([
   'emergency',
   'social',
   'video-report',
+  'business',
 ]);
 const commands = [
   ...commandBuilders.filter((command) => !managementCommands.has(command.name)),

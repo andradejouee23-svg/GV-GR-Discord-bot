@@ -32,6 +32,7 @@ const {
 const { handlePanelReviewButton, getReviewCount } = require('../src/commands/panelReviews');
 const { getConfigValue, setConfigValue } = require('../src/utils/discord');
 const { issueTicket } = require('../src/commands/tickets');
+const { createBusiness } = require('../src/services/businesses');
 
 const managerId = '1666064708795306156';
 const managerRoleId = '1556064708795306157';
@@ -101,6 +102,60 @@ test('selecting Components V2 business panels opens a separate private editor re
     assert.ok(privateEditor.flags & MessageFlags.IsComponentsV2);
     assert.ok(privateEditor.flags & MessageFlags.Ephemeral);
     assert.ok(privateEditor.components.length > 0);
+  }
+});
+
+test('Business Hub and Listing text editors accept optional titles and expose owner fields as variables', async (t) => {
+  const env = setup(t);
+  const business = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Variable Market',
+    logoUrl: 'https://example.com/logo.png',
+  });
+  assert.equal(business.ok, true, business.error);
+  env.db.prepare(`
+    INSERT INTO business_custom_fields (business_id, field_key, label, value, position)
+    VALUES (?, 'delivery_zone', 'Delivery Zone', 'Downtown', 0)
+  `).run(business.business.business_id);
+
+  for (const panelKey of ['business_hub', 'business_listing']) {
+    await handlePanelEditorSelect(managerInteraction(env, {
+      guildId: config.SERVER_ID,
+      customId: 'gv:panel_editor:select',
+      values: [panelKey],
+      update: async () => {},
+      followUp: async () => {},
+    }), { db: env.db });
+    const draftId = env.db.prepare('SELECT draft_id FROM panel_editor_drafts WHERE panel_key = ?')
+      .get(panelKey).draft_id;
+    let textModal;
+    await handlePanelEditorButton(managerInteraction(env, {
+      customId: `gv:panel_editor:text:${draftId}`,
+      showModal: async (modal) => { textModal = modal; },
+    }), { db: env.db });
+    assert.ok(textModal);
+
+    let response;
+    await handlePanelEditorModal(managerInteraction(env, {
+      guildId: config.SERVER_ID,
+      customId: textModal.data.custom_id,
+      fields: { getTextInputValue: (key) => ({
+        title: '',
+        description: 'Updated business information',
+        footer: '',
+        author: '',
+      })[key] ?? '' },
+      reply: async (payload) => { response = payload; return payload; },
+    }), { db: env.db });
+    assert.ok(response.flags & MessageFlags.IsComponentsV2);
+    if (panelKey === 'business_listing') {
+      assert.match(JSON.stringify(response.components), /business_custom_delivery_zone/);
+    }
+    const savedDraft = env.db.prepare('SELECT data_json FROM panel_editor_drafts WHERE draft_id = ?')
+      .get(draftId);
+    assert.equal(JSON.parse(savedDraft.data_json).description, 'Updated business information');
+    assert.equal(JSON.parse(savedDraft.data_json).title, '');
   }
 });
 

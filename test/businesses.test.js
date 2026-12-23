@@ -370,26 +370,40 @@ test('ratings are updatable per user and public panels render business variables
   assert.equal('embeds' in listing, false);
   const components = serializedListing.components;
   const serializedComponents = JSON.stringify(serializedListing);
-  const bannerIndex = components.findIndex((component) => component.type === 12);
-  const ownerInfoIndex = components.findIndex((component) => component.type === 10 && component.content.includes('**Owner:**'));
-  const additionalInfoIndex = components.findIndex((component) => component.type === 9);
+  const mediaIndices = components.reduce((indices, component, index) => {
+    if (component.type === 12) indices.push(index);
+    return indices;
+  }, []);
+  const titleIndex = components.findIndex((component) => component.type === 10 && component.content.startsWith('## '));
+  const bodyIndex = components.findIndex((component) => component.type === 10 && component.content.includes('Updated business description.'));
+  const businessInfoIndex = components.findIndex((component) => component.type === 9);
   const ratingIndex = components.findIndex((component) => component.type === 10 && component.content.startsWith('**Rating:**'));
   const buttonIndex = components.findIndex((component) => component.type === 1);
-  assert.ok(bannerIndex >= 0);
-  assert.match(JSON.stringify(components[bannerIndex]), /https:\/\/example\.com\/updated-banner\.png/);
-  assert.ok(ownerInfoIndex < additionalInfoIndex);
-  assert.ok(additionalInfoIndex < ratingIndex);
-  assert.match(JSON.stringify(components[additionalInfoIndex]), /https:\/\/example\.com\/updated-logo\.png/);
-  assert.match(JSON.stringify(components[additionalInfoIndex]), /Updated business description\./);
-  assert.match(JSON.stringify(components[additionalInfoIndex]), /Downtown Greenville/);
+  assert.equal(titleIndex, 0);
+  assert.equal(components[titleIndex + 1].type, 14);
+  assert.ok(bodyIndex > titleIndex);
+  assert.equal(components[bodyIndex + 1].type, 14);
+  assert.ok(businessInfoIndex > bodyIndex);
+  assert.ok(businessInfoIndex < mediaIndices[0]);
+  assert.ok(mediaIndices.length >= 2);
+  assert.match(JSON.stringify(components[businessInfoIndex]), /https:\/\/example\.com\/updated-logo\.png/);
+  assert.match(JSON.stringify(components[businessInfoIndex]), /Updated Retail/);
+  assert.match(JSON.stringify(components[businessInfoIndex]), /North Greenville/);
+  assert.match(JSON.stringify(components[mediaIndices[0]]), /https:\/\/example\.com\/updated-logo\.png/);
+  assert.match(JSON.stringify(components[mediaIndices[1]]), /https:\/\/example\.com\/updated-banner\.png/);
+  assert.ok(mediaIndices[0] < mediaIndices[1]);
+  assert.ok(mediaIndices[1] < ratingIndex);
   assert.ok(ratingIndex < buttonIndex);
   assert.equal(components[buttonIndex - 1].type, 14);
   assert.match(components[ratingIndex].content, /80%/);
   assert.match(serializedComponents, /North Greenville/);
   assert.match(serializedComponents, /Parking is available/);
   assert.match(serializedComponents, /Listing for Greenville Market Updated/);
-  assert.doesNotMatch(JSON.stringify(components[additionalInfoIndex]), /\{\{business_/);
-  assert.doesNotThrow(() => JSON.stringify(hubPayload(db)));
+  assert.doesNotMatch(JSON.stringify(components[businessInfoIndex]), /\{\{business_/);
+  const hub = hubPayload(db);
+  assert.doesNotThrow(() => JSON.stringify(hub));
+  assert.match(JSON.stringify(hub), /Create Business/);
+  assert.doesNotMatch(JSON.stringify(hub), /Create a Business/);
   assert.ok(panelEditor.panelDefinitions.business_hub);
   assert.ok(panelEditor.panelDefinitions.business_listing);
   const editorPreview = panelEditor.editorPreview({
@@ -467,6 +481,36 @@ test('updating a business refreshes its existing forum starter with current vari
     name: 'Updated Forum Market',
     description: 'The current public profile description.',
     logoUrl: 'https://example.com/refreshed-logo.png',
+  });
+
+  test('refreshing the listing template publishes businesses that do not have a forum thread yet', async (t) => {
+    const db = createEnvironment(t);
+    const business = createSampleBusiness(db);
+    const forumId = '523456789012345679';
+    const botId = '623456789012345678';
+    const published = [];
+    const forum = {
+      id: forumId,
+      guildId,
+      type: ChannelType.GuildForum,
+      threads: {
+        create: async ({ name, message }) => {
+          published.push({ name, message });
+          return { id: `thread-${published.length}` };
+        },
+      },
+    };
+    const client = {
+      user: { id: botId },
+      channels: { fetch: async (id) => id === forumId ? forum : null },
+    };
+    setConfigValue(db, 'BUSINESS_LISTING_FORUM_ID', forumId);
+
+    const result = await refreshBusinessListings(client, db, guildId);
+    assert.equal(result.total, 1);
+    assert.equal(result.published, 1);
+    assert.equal(result.failed, 0);
+    assert.equal(published[0].name, business.name);
   });
   assert.equal(changed.ok, true, changed.error);
   const refreshed = await refreshBusinessListings(client, db, guildId);

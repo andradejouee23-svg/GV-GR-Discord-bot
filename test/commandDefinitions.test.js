@@ -7,6 +7,7 @@ test('slash commands serialize within Discord limits and economy games remain di
   const games = commands.find((command) => command.name === 'game');
   const forms = commands.find((command) => command.name === 'forms');
   const memberCount = commands.find((command) => command.name === 'member-count');
+  const business = commands.find((command) => command.name === 'business');
 
   assert.ok(economy);
   assert.ok(economy.options.length <= 25);
@@ -15,6 +16,7 @@ test('slash commands serialize within Discord limits and economy games remain di
   ]);
   assert.ok(forms.options.some((option) => option.name === 'builder'));
   assert.ok(memberCount);
+  assert.deepEqual(business.options.map((option) => option.name), ['panel', 'publish']);
 });
 
 test('management-only top-level commands are registered after player-facing commands', () => {
@@ -22,7 +24,7 @@ test('management-only top-level commands are registered after player-facing comm
     'staff-panel', 'clear-bot-messages', 'management-dashboard', 'panel-editor',
     'forms', 'owner-dashboard', 'staffwarn', 'staffnotes', 'staffhistory',
     'staffannounce', 'mod', 'staffconfig', 'police-dashboard', 'townjobs', 'salary',
-    'giveaway', 'emergency', 'social', 'insurance', 'video-report',
+    'giveaway', 'emergency', 'social', 'insurance', 'video-report', 'business',
   ];
   const lastPlayerCommand = Math.max(...commands
     .map((command, index) => managementNames.includes(command.name) ? -1 : index));

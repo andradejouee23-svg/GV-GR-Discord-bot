@@ -35,6 +35,7 @@ const {
   listBusinessJobs,
   listBusinessShopItems,
   makeId,
+  normalizeBusinessName,
   payBusinessEmployee,
   purchaseBusinessItem,
   rateBusiness,
@@ -48,7 +49,6 @@ const {
 const { getConfigValue, setConfigValue } = require('../utils/discord');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
-const businessSessionLifetimeMs = 10 * 60_000;
 const buttonStyles = {
   primary: ButtonStyle.Primary,
   secondary: ButtonStyle.Secondary,
@@ -166,25 +166,12 @@ function businessPublicPayload(db, businessId, {
   const bannerGallery = banner
     ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(banner).setDescription(`${business.name} banner`))
     : null;
-  const headerTop = settings.headerImagePosition !== 'bottom';
-  if (bannerGallery && headerTop) {
-    container.addMediaGalleryComponents(bannerGallery);
-    if (settings.imageDividerEnabled) container.addSeparatorComponents(separator());
-  }
   const title = safeText(interpolate(settings.title === undefined ? '{{business_name}}' : settings.title, renderedVariables), 240);
   if (title) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
     if (settings.titleDividerEnabled) container.addSeparatorComponents(separator());
   }
   const status = business.status === 'open' ? '🟢 Open' : '🔴 Closed';
-  const profileInfo = [
-    `**Owner:** <@${business.owner_id}>`,
-    `**Industry:** ${business.industry || 'Not specified'}`,
-    `**Greenville location:** ${business.location || 'Not specified'}`,
-    `**Status:** ${status}`,
-    `**Employees:** ${businessData.business_employee_count}`,
-  ].join('\n');
-  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(profileInfo)));
   const descriptionTemplate = settings.description || '';
   const customDescription = safeText(interpolate(descriptionTemplate, renderedVariables));
   const businessDescription = safeText(business.description);
@@ -209,16 +196,32 @@ function businessPublicPayload(db, businessId, {
     footerText ? `-# ${safeText(interpolate(footerText, renderedVariables), 1900)}` : '',
   ].filter(Boolean);
   const body = safeText(bodyParts.join('\n\n'));
+  if (body) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
+    container.addSeparatorComponents(separator());
+  }
+  const businessInformation = [
+    `**Owner:** <@${business.owner_id}>`,
+    `**Industry:** ${business.industry || 'Not specified'}`,
+    `**Greenville location:** ${business.location || 'Not specified'}`,
+    `**Status:** ${status}`,
+    `**Employees:** ${businessData.business_employee_count}`,
+    `**Open jobs:** ${businessData.business_open_job_count}`,
+  ].join('\n');
   if (business.logo_url) {
-    const additionalInfo = body || '**Additional business information**\nNo additional information has been added.';
     const infoSection = new SectionBuilder()
-      .addTextDisplayComponents(new TextDisplayBuilder().setContent(additionalInfo))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessInformation))
       .setThumbnailAccessory(new ThumbnailBuilder().setURL(business.logo_url).setDescription(`${business.name} logo`));
     container.addSectionComponents(infoSection);
-  } else if (body) {
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
+    // Put the logo first in the forum post's media order; the banner remains
+    // visible in the listing but follows the logo for the forum preview.
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(business.logo_url).setDescription(`${business.name} forum image`),
+    ));
+  } else {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(businessInformation));
   }
-  if (bannerGallery && !headerTop) {
+  if (bannerGallery) {
     if (settings.imageDividerEnabled) container.addSeparatorComponents(separator());
     container.addMediaGalleryComponents(bannerGallery);
   }
@@ -289,7 +292,7 @@ function hubPayload(db, { preview = false, settingsOverride = null } = {}) {
     container.addMediaGalleryComponents(headerImage);
   }
   const rows = [new ActionRowBuilder().addComponents(
-    makeButton('Create a Business', customId('create'), ButtonStyle.Success, '🏢', preview),
+    makeButton('Create Business', customId('create'), ButtonStyle.Success, '🏢', preview),
     makeButton('Manage Business', customId('manage'), ButtonStyle.Primary, '🛠️', preview),
   )];
   if (settings.buttonDividerEnabled) container.addSeparatorComponents(separator());
@@ -610,7 +613,7 @@ async function tryRefreshBusinessListing(client, db, businessId, guildId) {
 async function refreshBusinessListings(client, db, guildId = config.SERVER_ID) {
   const businesses = db.prepare(`
     SELECT business_id FROM businesses
-    WHERE guild_id = ? AND public_thread_id IS NOT NULL
+    WHERE guild_id = ?
     ORDER BY created_at
   `)
     .all(guildId);
@@ -991,7 +994,6 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
   if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
   const business = session.business;
   if (action === 'close') {
-    releaseBusinessLock(ctx.db, { lockType: 'edit', businessId, token: sessionId });
     await interaction.deferUpdate();
     return interaction.editReply({ content: 'Owner dashboard closed. The business is available for another editor.', embeds: [], components: [] });
   }
@@ -1207,11 +1209,6 @@ async function handleBusinessModal(interaction, ctx) {
       ? `Business created and listing ${publish.updated ? 'updated' : 'published'}.`
       : `Business created. Listing was not published: ${publish.error}`;
     const sessionId = randomUUID().replaceAll('-', '').slice(0, 12);
-    const lock = acquireBusinessLock(ctx.db, {
-      lockType: 'edit', businessId: result.business.business_id,
-      actorId: interaction.user.id, token: sessionId,
-    });
-    if (!lock.acquired) return interaction.reply({ content: `${notice} Open Manage Business to continue.`, ephemeral: true });
     return interaction.reply({ ...dashboardPayload(ctx.db, result.business, sessionId, notice), ephemeral: true });
   }
   if (action === 'apply') {
@@ -1390,7 +1387,26 @@ async function handleBusinessButtonOrConfirmation(interaction, ctx) {
 async function handleBusinessCommand(interaction, ctx) {
   if (interaction.commandName !== 'business') return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
-  if (interaction.options.getSubcommand() !== 'panel') return null;
+  const subcommand = interaction.options.getSubcommand();
+  if (subcommand === 'publish') {
+    const name = normalizeBusinessName(interaction.options.getString('business', true));
+    const business = ctx.db.prepare(`
+      SELECT business_id FROM businesses WHERE guild_id = ? AND name_key = ?
+    `).get(interaction.guildId, name.toLocaleLowerCase('en-US'));
+    if (!business) {
+      await interaction.reply({ content: 'No business with that exact name was found in this server.', ephemeral: true });
+      return;
+    }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const result = await tryRefreshBusinessListing(interaction.client, ctx.db, business.business_id, interaction.guildId);
+    await interaction.editReply({
+      content: result.ok
+        ? `Business listing ${result.updated ? 'refreshed' : 'published'} in the configured forum.`
+        : `Could not publish that business listing: ${result.error}`,
+    });
+    return;
+  }
+  if (subcommand !== 'panel') return null;
   const channelId = getConfigValue(ctx.db, 'BUSINESS_HUB_PANEL_CHANNEL_ID');
   if (!channelId) {
     await interaction.reply({ content: 'Configure the Business Hub channel in `/panel-editor` first.', ephemeral: true });
