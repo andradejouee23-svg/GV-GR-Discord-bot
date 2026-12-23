@@ -2047,7 +2047,19 @@ async function handlePanelEditorSelect(interaction, ctx) {
   }
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
   const draft = getDraft(ctx.db, draftId, interaction.user.id);
-  return interaction.update(editorPreview(draft, ctx.db));
+  const preview = editorPreview(draft, ctx.db);
+  if (preview.flags & MessageFlags.IsComponentsV2) {
+    await interaction.update({
+      content: `${panelDefinitions[panelKey].label} editor opened in a private panel below.`,
+      embeds: [],
+      components: [],
+    });
+    return interaction.followUp({
+      ...preview,
+      flags: preview.flags | MessageFlags.Ephemeral,
+    });
+  }
+  return interaction.update(preview);
 }
 
 async function handlePanelEditorChannelSelect(interaction, ctx) {

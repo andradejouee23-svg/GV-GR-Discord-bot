@@ -82,6 +82,27 @@ function managerInteraction(env, properties = {}) {
   };
 }
 
+test('selecting Components V2 business panels opens a separate private editor response', async (t) => {
+  const env = setup(t);
+  for (const panelKey of ['business_hub', 'business_listing']) {
+    let selectorUpdate;
+    let privateEditor;
+    await handlePanelEditorSelect(managerInteraction(env, {
+      customId: 'gv:panel_editor:select',
+      values: [panelKey],
+      update: async (payload) => { selectorUpdate = payload; return payload; },
+      followUp: async (payload) => { privateEditor = payload; return payload; },
+    }), { db: env.db });
+
+    assert.deepEqual(selectorUpdate.embeds, []);
+    assert.deepEqual(selectorUpdate.components, []);
+    assert.match(selectorUpdate.content, /editor opened in a private panel below/);
+    assert.ok(privateEditor.flags & MessageFlags.IsComponentsV2);
+    assert.ok(privateEditor.flags & MessageFlags.Ephemeral);
+    assert.ok(privateEditor.components.length > 0);
+  }
+});
+
 test('panel editor previews and saves separate HEX/image/text settings while refreshing existing buttons', async (t) => {
   const env = setup(t);
   const opened = await handlePanelEditorCommand({ ...managerInteraction(env), commandName: 'panel-editor' }, { db: env.db });
