@@ -86,6 +86,29 @@ function socialUpdateContentKey(contentId) {
   return createHash('sha256').update(String(contentId ?? '')).digest('hex').slice(0, 32);
 }
 
+function versionSocialThumbnail(update) {
+  const thumbnailUrl = String(update.thumbnailUrl ?? '');
+  if (!thumbnailUrl) return '';
+  try {
+    const url = new URL(thumbnailUrl);
+    const host = url.hostname.toLowerCase();
+    const isYouTubeThumbnail = update.platform === 'youtube' && /^i\d*\.ytimg\.com$/.test(host);
+    const isTwitchThumbnail = update.platform === 'twitch'
+      && (host === 'jtvnw.net' || host.endsWith('.jtvnw.net'));
+    if (!isYouTubeThumbnail && !isTwitchThumbnail) return thumbnailUrl;
+    const version = update.thumbnailCacheKey
+      ?? update.eventId
+      ?? `${update.contentId}:${update.contentType}`;
+    url.searchParams.set(
+      'gvgr_thumbnail',
+      createHash('sha256').update(String(version)).digest('hex').slice(0, 12),
+    );
+    return url.toString();
+  } catch {
+    return thumbnailUrl;
+  }
+}
+
 function socialLikeProgress(count, platform = '', contentType = 'video', youtubeLiveStyle = 'live') {
   const safeCount = Number.isSafeInteger(count) && count >= 0 ? count : 0;
   if (platform === 'twitch') {
@@ -97,7 +120,7 @@ function socialLikeProgress(count, platform = '', contentType = 'video', youtube
     const filled = Math.min(goal, safeCount);
     const bar = `${'🟩'.repeat(filled)}${'⬜'.repeat(goal - filled)}`;
     const reached = safeCount >= goal;
-    return `💚 LIVE LIKE METER ╞${bar}╡ ${safeCount.toLocaleString('en-US')}/${goal} likes${reached ? ' • 🏁 GOAL REACHED!' : ''}`;
+    return `💚 LIVE LIKE METER\n╞${bar}╡ ${safeCount.toLocaleString('en-US')}/${goal} likes${reached ? ' • 🏁 GOAL REACHED!' : ''}`;
   }
   const filled = Math.min(10, safeCount);
   return `${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)} ${safeCount.toLocaleString('en-US')} likes`;
@@ -204,7 +227,7 @@ async function fetchYouTubeLatestFromApi(channelId, youtubeApiKey) {
   if (!videoId || !title) return null;
 
   const thumbnails = item.thumbnails ?? {};
-  const value = {
+  let value = {
     contentId: videoId,
     contentUrl: `https://www.youtube.com/watch?v=${videoId}`,
     contentTitle: title,
@@ -222,9 +245,20 @@ async function fetchYouTubeLatestFromApi(channelId, youtubeApiKey) {
   if (liveStatus) value.contentType = liveStatus;
   if (value.contentType === 'live') {
     try {
-      const stats = await fetchYouTubeStats(videoId, channelId);
-      value = { ...value, ...stats };
-    } catch {}
+      const cachedStats = youtubeStatsCache.get(videoId)?.value;
+      const stats = await fetchYouTubeStats(videoId, channelId, {
+        forceRefresh: cachedStats?.contentType !== 'live',
+        forceRefreshChannelMetadata: false,
+      });
+      value = {
+        ...value,
+        ...stats,
+        contentType: liveStatus === 'live' ? 'live' : stats.contentType || value.contentType,
+        thumbnailUrl: stats.thumbnailUrl || value.thumbnailUrl || '',
+      };
+    } catch (error) {
+      console.error(`YouTube live metadata refresh failed for ${videoId}:`, error.message);
+    }
   }
   youtubeLatestUploadCache.set(channelId, { value, cachedAt: Date.now() });
   return value;
@@ -258,7 +292,10 @@ function parseYouTubeFeed(xml) {
   };
 }
 
-async function fetchYouTubeStats(videoId, channelId, { forceRefresh = false } = {}) {
+async function fetchYouTubeStats(videoId, channelId, {
+  forceRefresh = false,
+  forceRefreshChannelMetadata = forceRefresh,
+} = {}) {
   const youtubeApiKey = process.env.YOUTUBE_API_KEY;
   if (!youtubeApiKey) return {};
   const cached = youtubeStatsCache.get(videoId);
@@ -271,7 +308,9 @@ async function fetchYouTubeStats(videoId, channelId, { forceRefresh = false } = 
   if (!video) return {};
   const sourceChannelId = video.snippet?.channelId || channelId;
   const channel = sourceChannelId
-    ? await fetchYouTubeChannelMetadata(sourceChannelId, youtubeApiKey, { forceRefresh })
+    ? await fetchYouTubeChannelMetadata(sourceChannelId, youtubeApiKey, {
+      forceRefresh: forceRefreshChannelMetadata,
+    })
     : {};
 
   const live = video.snippet?.liveBroadcastContent === 'live';
@@ -359,9 +398,15 @@ async function fetchYouTubeLatest(channelUrl, authorAvatarUrl = '', { forceRefre
     }
   }
   try {
-    Object.assign(update, await fetchYouTubeStats(update.contentId, channelId, {
-      forceRefresh: forceRefreshStats,
-    }));
+    const cachedStats = youtubeStatsCache.get(update.contentId)?.value;
+    const stats = await fetchYouTubeStats(update.contentId, channelId, {
+      forceRefresh: forceRefreshStats || (update.contentType === 'live' && cachedStats?.contentType !== 'live'),
+    });
+    const thumbnailUrl = forceRefreshStats || update.contentType === 'live'
+      ? stats.thumbnailUrl || update.thumbnailUrl
+      : update.thumbnailUrl || stats.thumbnailUrl;
+    Object.assign(update, stats);
+    update.thumbnailUrl = thumbnailUrl || '';
   } catch (error) {
     console.error(`YouTube count lookup failed for ${channelId}:`, error.message);
     if (forceRefreshStats) update.statsUnavailableReason = error.message;
@@ -685,7 +730,7 @@ function socialUpdatePayload(db, update, { componentsV2 = false } = {}) {
     channel_name: update.authorName || 'Unknown creator',
     author_avatar: update.authorAvatar || '',
     content_title: update.contentTitle || 'New social update',
-    thumbnail_url: update.thumbnailUrl || '',
+    thumbnail_url: versionSocialThumbnail(update),
     viewer_count: formatCount(update.viewerCount),
     like_count: formatCount(update.likeCount),
     follower_count: formatCount(update.followerCount),
@@ -902,7 +947,7 @@ async function refreshDueYouTubeCounters(client, db, channel, now = new Date().t
       if (process.env.YOUTUBE_API_KEY) {
         channelId ??= await resolveYouTubeChannelId(channel.channel_url);
       }
-      const stats = await fetchYouTubeStats(update.contentId, channelId);
+      const stats = await fetchYouTubeStats(update.contentId, channelId, { forceRefresh: true });
       const refreshedUpdate = {
         ...update,
         viewerCount: stats.viewerCount ?? update.viewerCount ?? null,
@@ -910,6 +955,8 @@ async function refreshDueYouTubeCounters(client, db, channel, now = new Date().t
         followerCount: stats.followerCount ?? update.followerCount ?? null,
         authorAvatar: stats.authorAvatar || update.authorAvatar || channel.author_avatar_url,
         contentType: stats.contentType || update.contentType,
+        thumbnailUrl: stats.thumbnailUrl || update.thumbnailUrl || '',
+        thumbnailCacheKey: now,
       };
       const destination = await client.channels.fetch(row.channel_id);
       const message = destination?.isTextBased()
@@ -997,9 +1044,10 @@ async function refreshDueTwitchCounters(client, db, channel, now = new Date().to
       const refreshedUpdate = {
         ...update,
         contentTitle: latest.contentTitle,
-        thumbnailUrl: latest.thumbnailUrl || update.thumbnailUrl || '',
+        thumbnailUrl: latest.thumbnailUrl || '',
         viewerCount: latest.viewerCount,
         publishedAt: latest.publishedAt || update.publishedAt,
+        thumbnailCacheKey: now,
       };
       await message.edit(socialUpdatePayload(db, {
         ...refreshedUpdate,

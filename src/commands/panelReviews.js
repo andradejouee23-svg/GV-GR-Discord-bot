@@ -139,14 +139,21 @@ async function refreshRatedPanel(interaction, ctx, targetType, targetId) {
   }
   if (targetType === 'session') {
     const session = ctx.db.prepare(`
-      SELECT id, name, channel_id, message_id, started_at, panel_config_json,
-          ended_at, duration_seconds, checkin_count, last_checkin_at
-        FROM sessions WHERE id = ?
-      `).get(Number(targetId));
-      if (!session?.panel_config_json) throw new Error('The Quick Start session has no saved panel.');
-      if (session.status === 'completed') {
-        return interaction.message.edit({ components: interaction.message.components });
-      }
+      SELECT id, name, channel_id, message_id, started_at, panel_config_json, status,
+        ended_at, duration_seconds, checkin_count, last_checkin_at
+      FROM sessions WHERE id = ?
+    `).get(Number(targetId));
+    if (!session?.panel_config_json) throw new Error('The Quick Start session has no saved panel.');
+    if (session.status === 'completed') {
+      const operations = require('./operations');
+      const components = interaction.message.components ?? [];
+      const container = components.find((component) => (component.toJSON?.() ?? component).type === 17);
+      const containerData = container?.toJSON?.() ?? container;
+      const buttonPosition = containerData?.components?.some((component) => component.type === 1)
+        ? 'inside'
+        : container ? 'outside' : operations.getSessionQuickStartDefaults(ctx.db).buttonPosition;
+      return interaction.message.edit(operations.sessionEndedPayload(ctx.db, session, { buttonPosition }));
+    }
     const operations = require('./operations');
     const payload = operations.quickStartSessionPayload(
       ctx.db,

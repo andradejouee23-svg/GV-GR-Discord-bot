@@ -560,16 +560,25 @@ function previewPayload(draft, guildId) {
 }
 
 function confirmationPayload(draft, guildId) {
-  const payload = previewPayload(draft, guildId);
-  payload.content = `Confirm publishing this announcement to <#${draft.data.destinationChannelId}>?${draft.data.mentionEveryone ? ' This will notify @everyone.' : ''}`;
-  payload.components = [
-    ...buildAnnouncementComponents(draft.data, draft.id, guildId, { preview: true }),
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`gv:ann:confirm:${draft.id}`).setLabel('Confirm Publish').setStyle(ButtonStyle.Danger),
-      new ButtonBuilder().setCustomId(`gv:ann:edit:${draft.id}`).setLabel('Edit').setStyle(ButtonStyle.Secondary),
-    ),
-  ];
-  return payload;
+  const payload = {
+    content: `Confirm publishing this announcement to <#${draft.data.destinationChannelId}>?${draft.data.mentionEveryone ? ' This will notify @everyone.' : ''}`,
+    embeds: [buildAnnouncementEmbed(draft.data, { guildId })],
+    components: [
+      ...buildAnnouncementComponents(draft.data, draft.id, guildId, { preview: true }),
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:ann:confirm:${draft.id}`).setLabel('Confirm Publish').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId(`gv:ann:edit:${draft.id}`).setLabel('Edit').setStyle(ButtonStyle.Secondary),
+      ),
+    ],
+    ephemeral: true,
+  };
+  return applyPanelButtonPosition(payload, draft.data.buttonPosition ?? 'outside', {
+    headerImageUrl: draft.data.imageUrl ?? '',
+    headerImageAltText: '',
+    headerImagePosition: 'top',
+    imageDividerEnabled: Boolean(draft.data.imageDividerEnabled),
+    buttonDividerEnabled: Boolean(draft.data.buttonDividerEnabled),
+  });
 }
 
 function applyButton(data, pending, target = '') {

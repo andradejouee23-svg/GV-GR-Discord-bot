@@ -101,6 +101,9 @@ test('management can create and edit a custom panel and save validated buttons',
   }, { db });
   assert.ok(controls.components.flatMap((row) => row.components)
     .some((button) => button.data.custom_id === `gv:custom_panel:guide:${panel.panel_id}`));
+  assert.ok(controls.components.flatMap((row) => row.components)
+    .some((button) => button.data.custom_id === `gv:custom_panel:delete:${panel.panel_id}`
+      && button.data.label === 'Delete Panel'));
   const guide = await handleCustomPanelButton(managerInteraction(`gv:custom_panel:guide:${panel.panel_id}`, db, client), { db });
   const guideText = JSON.stringify(guide.embeds[0].toJSON());
   for (const action of [
@@ -1078,7 +1081,10 @@ test('custom panels can position buttons and independently add image and button 
     ...managerInteraction(`gv:custom_panel:layout:${panelId}`, db, {}),
     update: async (payload) => payload,
   }, { db });
-  assert.equal(layout.components[0].components[0].data.custom_id, `gv:custom_panel:layout_position:${panelId}`);
+  const layoutControls = layout.components[0].toJSON().components
+    .filter((component) => component.type === 1)
+    .flatMap((component) => component.components);
+  assert.ok(layoutControls.some((component) => component.custom_id === `gv:custom_panel:layout_position:${panelId}`));
 
   db.prepare("UPDATE custom_panels SET image_url = 'https://example.com/panel.png' WHERE panel_id = ?").run(panelId);
   await handleCustomPanelSelect({
@@ -1116,7 +1122,10 @@ test('custom panels can position buttons and independently add image and button 
     values: ['outside'],
     update: async (payload) => payload,
   }, { db });
-  assert.equal(outside.components[0].components[0].data.custom_id, `gv:custom_panel:layout_position:${panelId}`);
+  const outsideControls = outside.components[0].toJSON().components
+    .filter((component) => component.type === 1)
+    .flatMap((component) => component.components);
+  assert.ok(outsideControls.some((component) => component.custom_id === `gv:custom_panel:layout_position:${panelId}`));
   const outsidePreview = panelPreviewPayload(db, db.prepare('SELECT * FROM custom_panels WHERE panel_id = ?').get(panelId));
   assert.equal(outsidePreview.components.length, 2);
   assert.equal(outsidePreview.components[1].components[0].data.label, 'Open Wallet');
@@ -1288,6 +1297,7 @@ test('custom panel preview and layout acknowledge with the matching interaction 
   let layoutReply;
   const layoutInteraction = {
     ...managerInteraction(`gv:custom_panel:layout:${panelId}`, db, {}),
+    message: { flags: { has: (flag) => flag === MessageFlags.IsComponentsV2 } },
     deferUpdate: async () => {
       layoutDeferred = true;
       layoutInteraction.deferred = true;
@@ -1300,8 +1310,36 @@ test('custom panel preview and layout acknowledge with the matching interaction 
   await handleCustomPanelButton(layoutInteraction, { db });
   assert.equal(layoutDeferred, true);
   assert.ok(layoutReply);
-  assert.equal(layoutReply.components[0].components[0].data.custom_id,
-    `gv:custom_panel:layout_position:${panelId}`);
+  assert.equal(layoutReply.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
+  assert.deepEqual(layoutReply.embeds, []);
+  const layoutChildren = layoutReply.components[0].toJSON().components;
+  const layoutText = layoutChildren.filter((component) => component.type === 10);
+  const layoutControls = layoutChildren.filter((component) => component.type === 1)
+    .flatMap((component) => component.components);
+  assert.ok(layoutText.length);
+  assert.ok(layoutText.every((component) => component.content.trim().length > 0));
+  assert.ok(layoutControls.some((component) => component.custom_id === `gv:custom_panel:layout_position:${panelId}`));
+
+  let savedLayout;
+  const layoutSelect = {
+    ...managerInteraction(`gv:custom_panel:layout_position:${panelId}`, db, {}),
+    values: ['outside'],
+    message: { flags: { has: (flag) => flag === MessageFlags.IsComponentsV2 } },
+    update: async (payload) => { savedLayout = payload; return payload; },
+  };
+  await handleCustomPanelSelect(layoutSelect, { db });
+  assert.equal(savedLayout.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
+  assert.deepEqual(savedLayout.embeds, []);
+
+  let detailsPayload;
+  const layoutBack = {
+    ...managerInteraction(`gv:custom_panel:layout_back:${panelId}`, db, {}),
+    message: { flags: { has: (flag) => flag === MessageFlags.IsComponentsV2 } },
+    update: async (payload) => { detailsPayload = payload; return payload; },
+  };
+  await handleCustomPanelButton(layoutBack, { db });
+  assert.equal(detailsPayload.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
+  assert.deepEqual(detailsPayload.embeds, []);
 });
 
 test('panel publishing acknowledges channel selections before authorization and reports denials', async (t) => {
@@ -1361,8 +1399,11 @@ test('custom panels publish to a forum and refresh the same permanent forum post
   const forumId = '1666064708795306162';
   const threadId = '1666064708795306163';
   insertPanel(db, { panelId });
+  db.prepare('UPDATE custom_panels SET title = ?, description = ?, button_position = ? WHERE panel_id = ?')
+    .run('', '', 'inside', panelId);
   let creates = 0;
   let edits = 0;
+  let createOptions;
   const thread = {
     id: threadId,
     parentId: forumId,
@@ -1381,7 +1422,7 @@ test('custom panels publish to a forum and refresh the same permanent forum post
     type: ChannelType.GuildForum,
     guildId,
     isTextBased: () => true,
-    threads: { create: async () => { creates += 1; return thread; } },
+    threads: { create: async (options) => { creates += 1; createOptions = options; return thread; } },
   };
   const client = {
     user: { id: 'bot-id' },
@@ -1395,10 +1436,59 @@ test('custom panels publish to a forum and refresh the same permanent forum post
   });
 
   await handleCustomPanelChannelSelect(publish(), { db });
+  const forumContainer = createOptions.message.components[0].toJSON();
+  assert.ok(forumContainer.components.some((component) => component.type === 10
+    && component.content.trim() === 'This panel has no text or image content configured.'));
   assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?').get(panelId).channel_id, threadId);
   await handleCustomPanelChannelSelect(publish(), { db });
   assert.equal(creates, 1);
   assert.equal(edits, 1);
+});
+
+test('custom panels can be published into an existing forum post', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'a'.repeat(32);
+  const forumId = '1666064708795306164';
+  const threadId = '1666064708795306165';
+  insertPanel(db, { panelId });
+  let postedPayload;
+  const forumPost = {
+    id: threadId,
+    parentId: forumId,
+    type: ChannelType.PublicThread,
+    guildId,
+    isTextBased: () => true,
+    send: async (payload) => {
+      postedPayload = payload;
+      return { id: '1776064708795306166', channelId: threadId };
+    },
+  };
+  const forum = { id: forumId, type: ChannelType.GuildForum, guildId };
+  const client = {
+    channels: {
+      fetch: async (id) => id === forumId ? forum : id === threadId ? forumPost : null,
+    },
+  };
+  let publishPrompt;
+  const publishButton = {
+    ...managerInteraction(`gv:custom_panel:publish:${panelId}`, db, client),
+    reply: async (payload) => { publishPrompt = payload; return payload; },
+  };
+  await handleCustomPanelButton(publishButton, { db });
+  const channelTypes = publishPrompt.components[0].components[0].toJSON().channel_types;
+  assert.ok(channelTypes.includes(ChannelType.PublicThread));
+
+  const replies = [];
+  await handleCustomPanelChannelSelect({
+    ...managerInteraction(`gv:custom_panel:channel:${panelId}`, db, client),
+    values: [threadId],
+    deferUpdate: async () => {},
+    followUp: async (payload) => { replies.push(payload); return payload; },
+  }, { db });
+  assert.ok(postedPayload);
+  assert.equal(db.prepare('SELECT channel_id, message_id FROM custom_panels WHERE panel_id = ?').get(panelId).channel_id, threadId);
+  assert.match(replies.at(-1).content, /published in/);
 });
 
 test('panel publishing rejects custom emoji unavailable to the bot', async (t) => {
@@ -1503,9 +1593,129 @@ test('custom panel archive is management-only and disables published controls', 
     },
   };
   const interaction = managerInteraction(`gv:custom_panel:archive_confirm:${panelId}`, db, client);
+  interaction.message = { flags: { has: (flag) => flag === MessageFlags.IsComponentsV2 } };
+  let response;
+  interaction.update = async (payload) => { response = payload; return payload; };
   await handleCustomPanelButton(interaction, { db });
   assert.equal(db.prepare('SELECT archived_at IS NOT NULL AS archived FROM custom_panels WHERE panel_id = ?').get(panelId).archived, 1);
+  assert.equal(response.flags, MessageFlags.IsComponentsV2);
+  assert.equal(Object.hasOwn(response, 'content'), false);
   assert.equal(disabledComponents.length, 1);
   assert.equal(disabledComponents[0].data.type, 17);
   assert.equal(disabledComponents[0].components.some((component) => component.data.type === 1), false);
+});
+
+test('archive confirmation prompt updates a Components V2 management message safely', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'a'.repeat(32);
+  insertPanel(db, { panelId });
+  const interaction = managerInteraction(`gv:custom_panel:archive:${panelId}`, db, {});
+  interaction.message = { flags: { has: (flag) => flag === MessageFlags.IsComponentsV2 } };
+  let response;
+  interaction.update = async (payload) => { response = payload; return payload; };
+
+  await handleCustomPanelButton(interaction, { db });
+
+  assert.equal(response.flags, MessageFlags.IsComponentsV2);
+  assert.equal(Object.hasOwn(response, 'content'), false);
+  assert.match(JSON.stringify(response.components[0].toJSON()), /Confirm Archive/);
+});
+
+test('custom panel deletion removes saved data and published post with a V2-safe response', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'c'.repeat(32);
+  insertPanel(db, { panelId, channelId: oldChannelId, messageId: 'published-message' });
+  db.prepare(`
+    INSERT INTO custom_panel_buttons
+      (button_id, panel_id, position, label, action_type, action_value)
+    VALUES ('button-id', ?, 0, 'Open', 'feature', 'wallet')
+  `).run(panelId);
+  db.prepare('INSERT INTO custom_panel_dropdowns (panel_id, placeholder, options_json) VALUES (?, ?, ?)')
+    .run(panelId, 'Choose', '[]');
+  db.prepare('INSERT INTO custom_panel_checkins (panel_id, action_id, count) VALUES (?, ?, 3)')
+    .run(panelId, 'button-id');
+  db.prepare(`
+    INSERT INTO custom_panel_versions (version_id, panel_id, reason, snapshot_json, created_by, created_at)
+    VALUES ('version-id', ?, 'saved', '{}', ?, ?)
+  `).run(panelId, managerId, new Date().toISOString());
+  db.prepare('INSERT INTO panel_review_settings (guild_id, panel_key, updated_at) VALUES (?, ?, ?)')
+    .run(guildId, panelId, new Date().toISOString());
+  db.prepare(`
+    INSERT INTO panel_review_votes (guild_id, target_type, target_id, user_id, created_at)
+    VALUES (?, 'custom', ?, 'reviewer-id', ?)
+  `).run(guildId, panelId, new Date().toISOString());
+  db.prepare(`
+    INSERT INTO panel_edit_locks (scope, target_id, actor_id, expires_at, updated_at)
+    VALUES ('custom_panel', ?, 'other-manager', ?, ?)
+  `).run(panelId, new Date(Date.now() + 60_000).toISOString(), new Date().toISOString());
+
+  let publishedDeleted = false;
+  const client = {
+    user: { id: 'bot-id' },
+    channels: {
+      fetch: async () => ({
+        isTextBased: () => true,
+        messages: {
+          fetch: async () => ({
+            author: { id: 'bot-id' },
+            delete: async () => { publishedDeleted = true; },
+          }),
+        },
+      }),
+    },
+  };
+  const interaction = managerInteraction(`gv:custom_panel:delete_confirm:${panelId}`, db, client);
+  interaction.message = { flags: { has: (flag) => flag === MessageFlags.IsComponentsV2 } };
+  let response;
+  interaction.update = async (payload) => { response = payload; return payload; };
+  await handleCustomPanelButton(interaction, { db });
+
+  assert.equal(publishedDeleted, true);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM custom_panels WHERE panel_id = ?').get(panelId).count, 0);
+  for (const [table, column] of [
+    ['custom_panel_buttons', 'panel_id'],
+    ['custom_panel_dropdowns', 'panel_id'],
+    ['custom_panel_checkins', 'panel_id'],
+    ['custom_panel_versions', 'panel_id'],
+    ['panel_review_settings', 'panel_key'],
+    ['panel_review_votes', 'target_id'],
+    ['panel_edit_locks', 'target_id'],
+  ]) {
+    assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${column} = ?`)
+      .get(panelId).count, 0, `${table} should be removed`);
+  }
+  assert.equal(response.flags, MessageFlags.IsComponentsV2);
+  assert.equal(Object.hasOwn(response, 'content'), false);
+  assert.match(JSON.stringify(response.components[0].toJSON()), /permanently deleted/i);
+});
+
+test('custom panel deletion keeps saved data when its published post cannot be removed', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'd'.repeat(32);
+  insertPanel(db, { panelId, channelId: oldChannelId, messageId: 'published-message' });
+  const client = {
+    user: { id: 'bot-id' },
+    channels: {
+      fetch: async () => ({
+        isTextBased: () => true,
+        messages: {
+          fetch: async () => ({
+            author: { id: 'bot-id' },
+            delete: async () => { throw new Error('Missing Manage Messages permission'); },
+          }),
+        },
+      }),
+    },
+  };
+  const interaction = managerInteraction(`gv:custom_panel:delete_confirm:${panelId}`, db, client);
+  let response;
+  interaction.reply = async (payload) => { response = payload; return payload; };
+  await handleCustomPanelButton(interaction, { db });
+
+  assert.ok(db.prepare('SELECT panel_id FROM custom_panels WHERE panel_id = ?').get(panelId));
+  assert.match(response.content, /saved configuration was kept/i);
+  assert.match(response.content, /Missing Manage Messages permission/);
 });

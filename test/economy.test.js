@@ -1184,6 +1184,43 @@ test('management dashboard exposes economy controls and persists settings, adjus
   assert.match(configuredRole.content, /restricted to/);
   const manager = await env.guild.members.fetch(managerId);
   manager.roles.cache.set(economyRoleId, { id: economyRoleId, name: 'Economy' });
+
+  const resetTargetId = 'balance-reset-target';
+  const resetTarget = getWallet(store.db, resetTargetId);
+  store.db.prepare(`
+    UPDATE economy_accounts
+    SET wallet_balance = 1234, bank_balance = 5678, lifetime_earnings = 9876, total_spent = 4321
+    WHERE user_id = ?
+  `).run(resetTarget.user_id);
+  let resetPrompt;
+  await handleEconomyManagementSelect({
+    customId: 'gv:economy:staff:reset-person-select',
+    values: [resetTargetId],
+    guild: env.guild,
+    user: { id: managerId },
+    update: async (payload) => { resetPrompt = payload; return payload; },
+  }, { db: store.db });
+  const confirmResetId = resetPrompt.components[0].components[0].data.custom_id;
+  assert.match(resetPrompt.embeds[0].data.description, /Current wallet/);
+  let resetReply;
+  await handleEconomyManagementButton({
+    customId: confirmResetId,
+    guild: env.guild,
+    user: { id: managerId },
+    update: async (payload) => { resetReply = payload; return payload; },
+  }, { db: store.db });
+  const resetAccount = store.db.prepare(`
+    SELECT wallet_balance, bank_balance, lifetime_earnings, total_spent
+    FROM economy_accounts WHERE user_id = ?
+  `).get(resetTargetId);
+  assert.deepEqual(resetAccount, {
+    wallet_balance: 0,
+    bank_balance: 0,
+    lifetime_earnings: 9876,
+    total_spent: 4321,
+  });
+  assert.match(resetReply.content, /balances reset/);
+
   let dashboard;
   let updatedDashboard = false;
   await handleEconomyManagementButton({
@@ -1346,7 +1383,7 @@ test('management dashboard exposes economy controls and persists settings, adjus
   }), { db: store.db });
   assert.match(commandAdjustment.content, /Updated <@1666064708795306158>/);
   assert.equal(getWallet(store.db, targetId).wallet_balance, 100);
-  assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM staff_audit_logs WHERE action LIKE 'economy_%'").get().count, 10);
+  assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM staff_audit_logs WHERE action LIKE 'economy_%'").get().count, 11);
   const reopened = store.reopen();
   assert.equal(getEconomySettings(reopened).cashDropAmount, 400);
   assert.equal(getEconomySettings(reopened).minimumReward, 60);

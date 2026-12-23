@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { MessageFlags } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
@@ -297,17 +298,23 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
     ...templateData('custom', {}, { db }),
     title: 'Test Announcement',
     description: 'Details',
+    imageUrl: 'https://example.com/announcement.png',
+    buttonPosition: 'inside',
+    imageDividerEnabled: true,
+    buttonDividerEnabled: true,
     destinationChannelId: destinationId,
   };
   db.prepare('UPDATE announcement_drafts SET data_json = ? WHERE id = ?')
     .run(JSON.stringify(data), draftId);
   let publishedMessages = 0;
+  let publishedPayload;
   const destination = {
     guildId: guild.id,
     isTextBased: () => true,
     permissionsFor: () => ({ has: () => true }),
-    send: async () => {
+    send: async (payload) => {
       publishedMessages += 1;
+      publishedPayload = payload;
       return { channelId: destinationId, id: '1776064708795306156' };
     },
   };
@@ -336,8 +343,13 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
 
   const previewInteraction = interaction('publish');
   const preview = await handleAnnouncementManagerInteraction(previewInteraction, { db });
-  assert.match(preview.content, /Confirm publishing/);
-  assert.equal(preview.components.at(-1).components[0].data.label, 'Confirm Publish');
+  const previewContainer = preview.components[0].toJSON();
+  assert.equal(preview.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
+  assert.equal(Object.hasOwn(preview, 'content'), false);
+  assert.ok(previewContainer.components.some((component) => component.type === 10
+    && component.content.includes('Confirm publishing')));
+  assert.ok(previewContainer.components.some((component) => component.type === 1
+    && component.components.some((button) => button.label === 'Confirm Publish')));
   assert.equal(publishedMessages, 0);
 
   const deniedInteraction = interaction('confirm', 'unauthorized-user');
@@ -349,10 +361,54 @@ test('publish requires confirmation, authorizes managers, and prevents duplicate
   const published = await handleAnnouncementManagerInteraction(publishInteraction, { db, client });
   assert.match(published.content, /Announcement published/);
   assert.equal(publishedMessages, 1);
+  assert.equal(publishedPayload.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
+  assert.equal(Object.hasOwn(publishedPayload, 'content'), false);
+  assert.equal(publishedPayload.components[0].toJSON().type, 17);
   const duplicateInteraction = interaction('confirm');
   await handleAnnouncementManagerInteraction(duplicateInteraction, { db, client });
   assert.match(duplicateInteraction.lastUpdate.content, /already been published/i);
   assert.equal(publishedMessages, 1);
+});
+
+test('published announcement role buttons grant only the configured role', async (t) => {
+  const db = createTestDatabase(t);
+  const draftId = createDraft(db, managerId);
+  const data = {
+    ...templateData('custom', {}, { db }),
+    title: 'Role Contact',
+    buttons: [{ type: 'role', label: 'Contact Staff', target: managerRoleId }],
+  };
+  db.prepare("UPDATE announcement_drafts SET data_json = ?, status = 'published' WHERE id = ?")
+    .run(JSON.stringify(data), draftId);
+  const role = { id: managerRoleId, name: 'Admin' };
+  const granted = [];
+  const guild = {
+    roles: { fetch: async (id) => id === managerRoleId ? role : null },
+    members: {
+      me: {
+        permissions: { has: () => true },
+        roles: { highest: { comparePositionTo: () => 1 } },
+      },
+    },
+  };
+  const interaction = {
+    customId: `gv:ann:role:${draftId}:${managerRoleId}`,
+    guild,
+    user: { id: hostId },
+    member: {
+      roles: {
+        add: async (grantedRole, reason) => { granted.push({ role: grantedRole, reason }); },
+      },
+    },
+    reply: async (payload) => payload,
+  };
+
+  const reply = await handleAnnouncementManagerInteraction(interaction, { db });
+  assert.deepEqual(granted, [{
+    role,
+    reason: `Announcement role button ${draftId}`,
+  }]);
+  assert.match(reply.content, /Role granted/);
 });
 
 test('announcement private buttons DM their configured text and reward buttons enforce persistent cooldowns', async (t) => {

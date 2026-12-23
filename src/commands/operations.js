@@ -443,6 +443,42 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
   });
 }
 
+function sessionEndedPayload(db, session, { buttonPosition } = {}) {
+  const endedAt = session.ended_at ?? new Date().toISOString();
+  const durationSeconds = Number.isSafeInteger(session.duration_seconds)
+    ? session.duration_seconds
+    : Math.max(0, Math.floor((Date.parse(endedAt) - new Date(session.started_at).getTime()) / 1000));
+  const embed = makeEmbed(config.EMBED_COLORS.info, '🎙️ RP Session Ended',
+    `**SESSION CONCLUDED**\n\n🎙️ **${session.name}**\n👤 **Host:** <@${session.host_id}>\n🕒 **Started:** ${unixTime(session.started_at)}\n🏁 **Ended:** ${unixTime(endedAt)}\n⏱️ **Duration:** ${formatDuration(durationSeconds)}`)
+    .setTimestamp(new Date(endedAt));
+  const defaults = getSessionQuickStartDefaults(db);
+  const panelReviews = require('./panelReviews');
+  const reviewSettings = panelReviews.getPanelReviewSettings(db, config.SERVER_ID, 'session_quick_start');
+  if (reviewSettings.enabled) {
+    panelReviews.appendReviewFooter(embed, panelReviews.reviewLine(
+      db, config.SERVER_ID, 'session_quick_start', 'session', String(session.id),
+    ));
+  }
+  embed.setFooter({
+    text: [embed.data.footer?.text, 'GREENVILLE ROLEPLAY • Session announcement'].filter(Boolean).join(' • '),
+  });
+  if (defaults.endedImageUrl) embed.setImage(defaults.endedImageUrl);
+  const reviewComponents = reviewSettings.enabled
+    ? [new ActionRowBuilder().addComponents(panelReviews.reviewButton(
+      db, config.SERVER_ID, 'session_quick_start', 'session', String(session.id),
+    ))]
+    : [];
+  return applyPanelButtonPosition({ embeds: [embed], components: reviewComponents },
+    buttonPosition ?? defaults.buttonPosition, {
+      headerImageUrl: defaults.imageUrl ?? '',
+      headerImageAltText: defaults.headerImageAltText,
+      headerImagePosition: defaults.headerImagePosition,
+      imageDividerEnabled: defaults.imageDividerEnabled,
+      buttonDividerEnabled: false,
+      compactText: defaults.compactText,
+    });
+}
+
 async function configureSessionQuickStart(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   const options = interaction.options;
@@ -870,35 +906,17 @@ async function endSession(interaction, ctx) {
     .run(endedAt, durationSeconds, session.id);
   if (!claimed.changes) return interaction.reply({ content: 'This RP session was already ended.', ephemeral: true });
 
-  const embed = makeEmbed(config.EMBED_COLORS.info, '🎙️ RP Session Ended',
-    `**SESSION CONCLUDED**\n\n🎙️ **${session.name}**\n👤 **Host:** <@${session.host_id}>\n🕒 **Started:** ${unixTime(session.started_at)}\n🏁 **Ended:** ${unixTime(endedAt)}\n⏱️ **Duration:** ${formatDuration(durationSeconds)}`)
-    .setFooter({ text: 'GREENVILLE ROLEPLAY • Session announcement' })
-    .setTimestamp(new Date(endedAt));
   const defaults = getSessionQuickStartDefaults(ctx.db);
-  if (defaults.endedImageUrl) embed.setImage(defaults.endedImageUrl);
-  const panelReviews = require('./panelReviews');
-  const reviewSettings = panelReviews.getPanelReviewSettings(ctx.db, config.SERVER_ID, 'session_quick_start');
-  const reviewComponents = reviewSettings.enabled
-    ? [new ActionRowBuilder().addComponents(panelReviews.reviewButton(
-      ctx.db, config.SERVER_ID, 'session_quick_start', 'session', String(session.id),
-    ))]
-    : [];
+  const endedPanel = sessionEndedPayload(ctx.db, { ...session, ended_at: endedAt, duration_seconds: durationSeconds });
   let originalUpdated = false;
   if (session.channel_id && session.message_id) {
     try {
       const channel = await interaction.client.channels.fetch(session.channel_id);
       const message = channel?.isTextBased() ? await channel.messages.fetch(session.message_id) : null;
       if (message && message.author?.id === interaction.client.user?.id) {
-        const defaults = getSessionQuickStartDefaults(ctx.db);
-        const payload = applyPanelButtonPosition({ embeds: [embed], components: reviewComponents },
-          isComponentsV2Message(message) ? 'inside' : defaults.buttonPosition, {
-            headerImageUrl: defaults.imageUrl ?? '',
-            headerImageAltText: defaults.headerImageAltText,
-            headerImagePosition: defaults.headerImagePosition,
-            imageDividerEnabled: defaults.imageDividerEnabled,
-            buttonDividerEnabled: false,
-            compactText: defaults.compactText,
-          });
+        const payload = sessionEndedPayload(ctx.db, { ...session, ended_at: endedAt, duration_seconds: durationSeconds }, {
+          buttonPosition: isComponentsV2Message(message) ? 'inside' : defaults.buttonPosition,
+        });
         await message.edit(payload);
         originalUpdated = true;
       }
@@ -907,10 +925,7 @@ async function endSession(interaction, ctx) {
     }
   }
   if (!originalUpdated) {
-    await sendToChannel(interaction.client, getConfigValue(ctx.db, 'SESSION_CHANNEL_ID'), {
-      embeds: [embed],
-      components: reviewComponents,
-    });
+    await sendToChannel(interaction.client, getConfigValue(ctx.db, 'SESSION_CHANNEL_ID'), endedPanel);
   }
   return interaction.reply({ content: `Session #${session.id} ended. Duration: **${formatDuration(durationSeconds)}**.`, ephemeral: true });
 }
@@ -1223,6 +1238,7 @@ module.exports = {
   renderSessionTemplate,
   getSessionQuickStartDefaults,
   quickStartSessionPayload,
+  sessionEndedPayload,
   publishSessionAnnouncement,
   configureSessionQuickStart,
   submitSessionModal,

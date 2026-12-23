@@ -67,6 +67,9 @@ function convertEmbedPayload(payload, position, data) {
   const images = [];
   const texts = [];
   const textSegments = [];
+  for (const content of displayParts(payload.content ?? '')) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
+  }
   for (const embed of embeds) {
     const embedData = embed.data ?? {};
     for (const url of [embedData.image?.url, embedData.thumbnail?.url]) {
@@ -124,9 +127,11 @@ function convertEmbedPayload(payload, position, data) {
   if (position === 'inside') {
     for (const row of rows) container.addActionRowComponents(row);
   }
+  const payloadWithoutContent = { ...payload };
+  delete payloadWithoutContent.content;
   const next = {
-    ...payload,
-    flags: MessageFlags.IsComponentsV2,
+    ...payloadWithoutContent,
+    flags: (payload.flags ?? 0) | MessageFlags.IsComponentsV2,
     embeds: [],
     components: position === 'inside' ? [container] : [container, ...rows, ...unsupported],
   };

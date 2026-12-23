@@ -8,6 +8,7 @@ const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { handleButton } = require('../src/buttons');
 const { createPanelComponents } = require('../src/commands/clock');
+const { handlePanelReviewButton } = require('../src/commands/panelReviews');
 const { applyPanelButtonPosition } = require('../src/utils/panelLayout');
 const {
   getSessionQuickStartDefaults,
@@ -39,6 +40,14 @@ function sessionPanelText(payload) {
     const data = component.toJSON?.() ?? component;
     return data.type === 17 ? data.components : [];
   }).filter((component) => component.type === 10).map((component) => component.content).join('\n');
+}
+
+function sessionPayloadText(payload) {
+  const embeds = (payload.embeds ?? []).map((embed) => {
+    const data = embed.toJSON?.() ?? embed.data ?? embed;
+    return [data.title, data.description, data.footer?.text].filter(Boolean).join('\n');
+  });
+  return [...embeds, sessionPanelText(payload)].join('\n');
 }
 
 test('staff panel starts and ends a branded RP session announcement through buttons and a modal', async (t) => {
@@ -163,6 +172,11 @@ test('staff panel starts and ends a branded RP session announcement through butt
   assert.ok(sessionButtons(quickAnnouncement).some((button) => button.custom_id === 'gv:session_checkin_reward:2'));
   assert.ok(!sessionButtons(quickAnnouncement).some((button) => button.custom_id === 'gv:session_join:2'));
 
+  db.prepare(`
+    INSERT INTO panel_review_settings (guild_id, panel_key, enabled, updated_by, updated_at)
+    VALUES (?, 'session_quick_start', 1, ?, ?)
+  `).run(config.SERVER_ID, managerId, new Date().toISOString());
+  db.prepare('UPDATE sessions SET channel_id = NULL, message_id = NULL WHERE id = 2').run();
   await handleButton({
     customId: 'gv:session_panel:end',
     user: { id: managerId, username: 'Manager' },
@@ -171,6 +185,28 @@ test('staff panel starts and ends a branded RP session announcement through butt
     reply: async (payload) => payload,
   }, { db, client });
   assert.equal(db.prepare('SELECT status FROM sessions WHERE id = 2').get().status, 'completed');
+  const endedPanel = sent.findLast((payload) => sessionPayloadText(payload).includes('RP Session Ended'));
+  assert.ok(endedPanel);
+  assert.match(sessionPayloadText(endedPanel), /RP Session Ended/);
+  assert.match(sessionPayloadText(endedPanel), /Rating: ☆☆☆☆☆ \(0\/5\)/);
+  let refreshedPanel;
+  const reviewMessage = {
+    components: endedPanel.components,
+    embeds: endedPanel.embeds,
+    edit: async (payload) => { refreshedPanel = payload; return payload; },
+  };
+  await handlePanelReviewButton({
+    customId: 'gv:panel_review:vote:session:2',
+    guildId: config.SERVER_ID,
+    user: { id: 'reviewer-id' },
+    message: reviewMessage,
+    deferReply: async () => {},
+    editReply: async (payload) => payload,
+  }, { db });
+  const refreshedText = sessionPayloadText(refreshedPanel);
+  assert.match(refreshedText, /RP Session Ended/);
+  assert.match(refreshedText, /Rating: ⭐☆☆☆☆ \(1\/5\)/);
+  assert.doesNotMatch(refreshedText, /SESSION LIVE/);
 });
 
 test('Quick Start keeps its link and combines a one-time reward with check-in', async (t) => {

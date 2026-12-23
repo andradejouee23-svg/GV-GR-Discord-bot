@@ -186,13 +186,8 @@ test('driver application requires staff approval before certification and police
   assert.match(sent[0].embeds[0].data.fields.find((field) => field.name === 'Driver License approval check').value,
     /valid driver license privately and confirm active vehicle insurance/);
   setConfigValue(db, 'role_driver_license', ['driver-license-role-id']);
-  const now = new Date().toISOString();
-  const paidUntil = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
-  db.prepare(`
-    INSERT INTO vehicle_insurance_memberships
-      (guild_id, user_id, status, fee, paid_until, next_charge_at, created_at, updated_at)
-    VALUES (?, ?, 'active', 250, ?, ?, ?, ?)
-  `).run(guildId, memberId, paidUntil, paidUntil, now, now);
+  assert.equal(db.prepare('SELECT 1 FROM vehicle_insurance_memberships WHERE guild_id = ? AND user_id = ?')
+    .get(guildId, memberId), undefined);
 
   const accepted = await handleFormReviewButton({
     customId: `gv:formreview:${submission.submission_id}:accepted`,
@@ -206,6 +201,14 @@ test('driver application requires staff approval before certification and police
   assert.match(accepted.embeds[0].data.description, /ACCEPTED/);
   assert.equal(db.prepare('SELECT certification_type, issued_by FROM driver_certifications WHERE user_id = ?')
     .get(memberId).issued_by, managerId);
+
+  const now = new Date().toISOString();
+  const paidUntil = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+  db.prepare(`
+    INSERT INTO vehicle_insurance_memberships
+      (guild_id, user_id, status, fee, paid_until, next_charge_at, created_at, updated_at)
+    VALUES (?, ?, 'active', 250, ?, ?, ?, ?)
+  `).run(guildId, memberId, paidUntil, paidUntil, now, now);
 
   const atsvPanel = applicationPanelPayload('atsv');
   assert.equal(atsvPanel.components[0].components[0].data.custom_id, 'gv:application:atsv');

@@ -245,6 +245,41 @@ test('social update payload renders author, title, thumbnail, counts, and link',
   assert.doesNotMatch(serialized, /gv:social:open:youtube:/);
 });
 
+test('social update image URLs bypass stale Twitch and YouTube CDN cache entries', (t) => {
+  const db = createStore(t);
+  const imageUrl = (platform, contentId, eventId, thumbnailCacheKey) => {
+    const payload = socialUpdatePayload(db, {
+      platform,
+      contentId,
+      eventId,
+      thumbnailCacheKey,
+      contentUrl: platform === 'twitch'
+        ? 'https://www.twitch.tv/gvgr'
+        : `https://www.youtube.com/watch?v=${contentId}`,
+      contentTitle: 'Live',
+      authorName: 'GV GR',
+      thumbnailUrl: platform === 'twitch'
+        ? 'https://static-cdn.jtvnw.net/previews-ttv/live_user_gvgr-1280x720.jpg'
+        : `https://i.ytimg.com/vi/${contentId}/hqdefault.jpg`,
+      contentType: 'live',
+    });
+    const container = payload.components[0].toJSON();
+    return container.components.find((component) => component.type === 12).items[0].media.url;
+  };
+
+  const twitchFirstStream = imageUrl('twitch', 'stream-1');
+  const twitchNextStream = imageUrl('twitch', 'stream-2');
+  assert.notEqual(twitchFirstStream, twitchNextStream);
+  assert.match(twitchNextStream, /gvgr_thumbnail=/);
+
+  const youtubeVideo = imageUrl('youtube', 'youtube-live', 'youtube-live');
+  const youtubeLive = imageUrl('youtube', 'youtube-live', 'youtube-live:live');
+  const youtubeLiveRefresh = imageUrl('youtube', 'youtube-live', 'youtube-live:live', 'refresh-2');
+  assert.notEqual(youtubeVideo, youtubeLive);
+  assert.notEqual(youtubeLive, youtubeLiveRefresh);
+  assert.match(youtubeLiveRefresh, /gvgr_thumbnail=/);
+});
+
 test('legacy YouTube open buttons still return a direct link reply', async (t) => {
   const db = createStore(t);
   const contentId = 'youtube-open';
@@ -403,7 +438,7 @@ test('Twitch polling posts a live event to the configured Discord destination', 
         game_name: 'Greenville',
         viewer_count: 7,
         started_at: '2026-12-20T23:00:00Z',
-        thumbnail_url: 'https://cdn.example.com/{width}x{height}.jpg',
+        thumbnail_url: 'https://static-cdn.jtvnw.net/previews-ttv/live_user_gvgr-{width}x{height}.jpg',
       }] : [] }) };
     }
     if (requestUrl.pathname === '/helix/videos') {
@@ -452,6 +487,7 @@ test('Twitch polling posts a live event to the configured Discord destination', 
   assert.match(JSON.stringify(sent[0]), /GV GR is now live on Twitch/);
   assert.equal(sent[0].flags, require('discord.js').MessageFlags.IsComponentsV2);
   assert.match(JSON.stringify(sent[0]), /1280x720\.jpg/);
+  assert.match(JSON.stringify(sent[0]), /gvgr_thumbnail=/);
   assert.equal(history.content_id, 'stream-social');
   assert.equal(JSON.parse(history.content_json).gameName, 'Greenville');
 
@@ -593,7 +629,7 @@ test('YouTube LIVE uses a green one-time like button and a capped live-only rati
   assert.equal(initialLikeButton.data.style, require('discord.js').ButtonStyle.Success);
   assert.equal(initialLikeButton.data.label, 'Like LIVE');
   assert.equal(initialLikeButton.data.emoji.name, '💚');
-  assert.match(JSON.stringify(initialPayload), /💚 LIVE LIKE METER ╞⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜╡ 0\/10 likes/);
+  assert.match(JSON.stringify(initialPayload), /💚 LIVE LIKE METER\\n╞⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜╡ 0\/10 likes/);
   setConfigValue(db, 'SOCIAL_YOUTUBE_LIKE_BUTTON_EMOJI', '🌱');
   assert.equal(findSocialLikeButton(socialUpdatePayload(db, update)).data.emoji.name, '🌱');
 
@@ -940,7 +976,7 @@ test('YouTube LIVE is confirmed before its viewer, like, and subscriber counts a
             resourceId: { videoId: 'priority-live' },
             title: 'Live Now',
             publishedAt: '2026-12-20T23:00:00Z',
-            thumbnails: { high: { url: 'https://example.com/live.png' } },
+            thumbnails: { high: { url: 'https://i.ytimg.com/vi/priority-live/old.jpg' } },
           },
         }] }),
       };
@@ -952,7 +988,10 @@ test('YouTube LIVE is confirmed before its viewer, like, and subscriber counts a
       return {
         ok: true,
         json: async () => ({ items: [{
-          snippet: { liveBroadcastContent: 'live' },
+          snippet: {
+            liveBroadcastContent: 'live',
+            thumbnails: { high: { url: 'https://i.ytimg.com/vi/priority-live/current-live.jpg' } },
+          },
           statistics: { viewCount: '900', likeCount: '70' },
           liveStreamingDetails: { concurrentViewers: '123' },
         }] }),
@@ -972,6 +1011,7 @@ test('YouTube LIVE is confirmed before its viewer, like, and subscriber counts a
 
   assert.equal(update.contentType, 'live');
   assert.equal(update.contentId, 'priority-live');
+  assert.equal(update.thumbnailUrl, 'https://i.ytimg.com/vi/priority-live/current-live.jpg');
   assert.equal(update.viewerCount, 123);
   assert.equal(update.likeCount, 70);
   assert.equal(update.followerCount, 100);
@@ -1032,7 +1072,7 @@ test('YouTube livestream transition posts one LIVE panel for the existing video'
     if (String(url).includes('/feeds/videos.xml')) {
       return {
         ok: true,
-        text: async () => '<feed><entry><yt:videoId>transition-123</yt:videoId><title>Stream</title><author><name>Creator</name></author><published>2026-12-20T18:00:00Z</published></entry></feed>',
+        text: async () => '<feed><entry><yt:videoId>transition-123</yt:videoId><title>Stream</title><author><name>Creator</name></author><published>2026-12-20T18:00:00Z</published><media:thumbnail url="https://i.ytimg.com/vi/transition-123/hqdefault.jpg"/></entry></feed>',
       };
     }
     if (String(url).includes('oembed')) {
@@ -1056,10 +1096,15 @@ test('YouTube livestream transition posts one LIVE panel for the existing video'
 
   await processSocialUpdates(client, db);
   assert.match(JSON.stringify(sent[0]), /GV GR New Video/);
+  const firstThumbnail = sent[0].components[0].toJSON().components
+    .find((component) => component.type === 12).items[0].media.url;
   live = true;
   await processSocialUpdates(client, db);
   assert.equal(sent.length, 2);
   assert.match(JSON.stringify(sent[1]), /GV GR is now live on YouTube/);
+  const liveThumbnail = sent[1].components[0].toJSON().components
+    .find((component) => component.type === 12).items[0].media.url;
+  assert.notEqual(liveThumbnail, firstThumbnail);
   const liveLikeButton = findSocialLikeButton(sent[1]);
   assert.equal(liveLikeButton.data.style, require('discord.js').ButtonStyle.Success);
   assert.equal(liveLikeButton.data.emoji.name, '💚');
@@ -1093,6 +1138,7 @@ test('YouTube counters refresh once exactly one hour after posting', async (t) =
       contentUrl: 'https://www.youtube.com/watch?v=refresh-video',
       contentTitle: 'Refresh Test',
       authorName: 'GV GR Creator',
+      thumbnailUrl: 'https://i.ytimg.com/vi/refresh-video/old.jpg',
       viewerCount: 10,
       likeCount: 2,
       followerCount: 100,
@@ -1100,6 +1146,7 @@ test('YouTube counters refresh once exactly one hour after posting', async (t) =
     }), destinationChannelId, 'refresh-message',
     new Date(now.getTime() - 1000).toISOString(), now.toISOString());
   let edits = 0;
+  let editedPayload;
   const originalFetch = global.fetch;
   global.fetch = async (url) => {
     if (String(url).includes('/feeds/videos.xml')) {
@@ -1127,7 +1174,7 @@ test('YouTube counters refresh once exactly one hour after posting', async (t) =
         isTextBased: () => true,
         messages: {
           fetch: async () => ({
-            edit: async () => { edits += 1; },
+            edit: async (payload) => { edits += 1; editedPayload = payload; },
           }),
         },
       }),
@@ -1138,6 +1185,11 @@ test('YouTube counters refresh once exactly one hour after posting', async (t) =
   assert.equal(first.posted, 0);
   assert.equal(second.posted, 0);
   assert.equal(edits, 1);
+  const refreshed = JSON.parse(db.prepare('SELECT content_json FROM social_update_history WHERE content_key = ?')
+    .get(contentKey).content_json);
+  assert.equal(refreshed.thumbnailUrl, 'https://i.ytimg.com/vi/refresh-video/old.jpg');
+  assert.ok(refreshed.thumbnailCacheKey);
+  assert.match(JSON.stringify(editedPayload), /gvgr_thumbnail=/);
   assert.ok(db.prepare('SELECT refreshed_at FROM social_update_history WHERE content_key = ?')
     .get(contentKey).refreshed_at);
 });
@@ -1164,6 +1216,7 @@ test('YouTube refreshes due older panels even after a newer upload is posted', a
       contentUrl: 'https://www.youtube.com/watch?v=older-video',
       contentTitle: 'Older Upload',
       authorName: 'GV GR Creator',
+      thumbnailUrl: 'https://i.ytimg.com/vi/older-video/old.jpg',
       viewerCount: 10,
       likeCount: 2,
       followerCount: 50,
@@ -1182,7 +1235,10 @@ test('YouTube refreshes due older panels even after a newer upload is posted', a
         ok: true,
         json: async () => ({
           items: [{
-            snippet: { liveBroadcastContent: 'none' },
+            snippet: {
+              liveBroadcastContent: 'none',
+              thumbnails: { high: { url: 'https://i.ytimg.com/vi/older-video/current.jpg' } },
+            },
             statistics: { viewCount: videoId === 'older-video' ? '88' : '900', likeCount: '7' },
           }],
         }),
@@ -1259,6 +1315,13 @@ test('YouTube refreshes due older panels even after a newer upload is posted', a
   assert.match(oldPanel, /88/);
   assert.match(oldPanel, /7/);
   assert.match(oldPanel, /900/);
+  assert.match(oldPanel, /current\.jpg/);
+  assert.match(oldPanel, /gvgr_thumbnail=/);
+  assert.equal(JSON.parse(db.prepare(`
+    SELECT content_json FROM social_update_history
+    WHERE guild_id = ? AND channel_key = ? AND content_id = 'older-video'
+  `).get(guildId, channel.channel_key).content_json).thumbnailUrl,
+  'https://i.ytimg.com/vi/older-video/current.jpg');
   assert.ok(db.prepare(`
     SELECT refreshed_at FROM social_update_history
     WHERE guild_id = ? AND channel_key = ? AND content_id = 'older-video'

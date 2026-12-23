@@ -26,6 +26,7 @@ const { ensureManagement } = require('./staff');
 const { getConfigValue, getRoleIds, makeEmbed, memberRoleIds, validId } = require('../utils/discord');
 const { parseDiscordEmoji } = require('../utils/emoji');
 const { acquireEditLock, releaseEditLock } = require('../utils/editLocks');
+const { applyPanelButtonPosition } = require('../utils/panelLayout');
 
 const buttonStyles = {
   primary: ButtonStyle.Primary,
@@ -106,7 +107,7 @@ function makeId() {
 }
 
 function panelLayoutPayload(panel, notice = '') {
-  return {
+  return applyPanelButtonPosition({
     embeds: [makeEmbed(config.EMBED_COLORS.management, `⚙️ ${panel.name} • Layout`,
       `${notice ? `${notice}\n\n` : ''}Choose button placement, the divider after an image, the divider before buttons, and standard image display or accessible alt text.`)],
     components: [
@@ -143,7 +144,7 @@ function panelLayoutPayload(panel, notice = '') {
         .setLabel('Back to Panel')
         .setStyle(ButtonStyle.Secondary)),
     ],
-  };
+  }, 'inside');
 }
 
 function validImageUrl(value) {
@@ -179,7 +180,7 @@ function dropdownButtonLimit(panel) {
 function panelTextComponentCount(panel, includeActionDetails = false) {
   const text = [
     panel.title ? `## ${panel.title}` : '',
-    panel.description || ' ',
+    panel.description || '',
     panel.footer_text ? `-# ${panel.footer_text}` : '',
   ].filter(Boolean).join('\n\n');
   return splitPanelText(text).length + Number(includeActionDetails);
@@ -270,10 +271,11 @@ function splitPanelText(content) {
   while (remaining.length > 4000) {
     let splitAt = remaining.lastIndexOf('\n', 4000);
     if (splitAt < 1) splitAt = 4000;
-    displays.push(remaining.slice(0, splitAt));
+    const segment = remaining.slice(0, splitAt);
+    if (segment.trim()) displays.push(segment);
     remaining = remaining.slice(splitAt).trimStart();
   }
-  if (remaining) displays.push(remaining);
+  if (remaining.trim()) displays.push(remaining);
   return displays;
 }
 
@@ -307,7 +309,7 @@ function panelComponentsV2Payload(db, panel, actions, { disabled = false, includ
   ].filter(Boolean);
   const text = [
     panel.title ? panelTitleText(panel.title, variables) : '',
-    interpolateCustomPanelText(panel.description, variables) || ' ',
+    interpolateCustomPanelText(panel.description, variables) || '',
     panel.footer_text ? `-# ${interpolateCustomPanelText(panel.footer_text, variables)}` : '',
     statusText.length ? `-# ${statusText.join(' • ')}` : '',
   ].filter(Boolean).join('\n\n');
@@ -326,6 +328,11 @@ function panelComponentsV2Payload(db, panel, actions, { disabled = false, includ
   const rows = customPanelComponents(db, panel.panel_id, { disabled });
   if (panel.button_position === 'inside') {
     for (const row of rows) container.addActionRowComponents(row);
+  }
+  if (container.components.every((component) => component.data?.type === 14)) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent('This panel has no text or image content configured.'));
+  }
+  if (panel.button_position === 'inside') {
     return [container];
   }
   return [container, ...rows];
@@ -367,6 +374,7 @@ function panelControls(db, panel) {
       new ButtonBuilder().setCustomId(`gv:custom_panel:publish:${panelId}`).setLabel('Publish / Update').setEmoji('📣').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`gv:custom_panel:dropdown:${panelId}`).setLabel('Edit Dropdown').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:custom_panel:archive:${panelId}`).setLabel('Archive').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId(`gv:custom_panel:delete:${panelId}`).setLabel('Delete Panel').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId(`gv:custom_panel:guide:${panelId}`).setLabel('Action Guide').setStyle(ButtonStyle.Primary),
     ),
     new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
@@ -441,6 +449,60 @@ function customPanelDetailsPayload(db, panel, notice = '') {
     components: panelControls(db, panel),
     ephemeral: true,
   };
+}
+
+function customPanelDetailsUpdatePayload(interaction, db, panel, notice = '') {
+  const payload = customPanelDetailsPayload(db, panel, notice);
+  return interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)
+    ? applyPanelButtonPosition(payload, 'inside')
+    : payload;
+}
+
+function customPanelInteractionUpdatePayload(interaction, content, rows = []) {
+  if (interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)) {
+    const container = new ContainerBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
+    rows.forEach((row) => container.addActionRowComponents(row));
+    return {
+      flags: MessageFlags.IsComponentsV2,
+      embeds: [],
+      components: [container],
+    };
+  }
+  return { content, embeds: [], components: rows };
+}
+
+async function removePublishedCustomPanel(interaction, panel) {
+  if (!panel.channel_id || !panel.message_id) return;
+  let message;
+  try {
+    const channel = await interaction.client.channels.fetch(panel.channel_id);
+    if (!channel?.isTextBased()) {
+      throw new Error('The saved panel channel is no longer a text channel.');
+    }
+    message = await channel.messages.fetch(panel.message_id);
+  } catch (error) {
+    if ([10003, 10008].includes(Number(error.code))) return;
+    throw error;
+  }
+  if (message.author?.id !== interaction.client.user?.id) {
+    throw new Error('The saved published message was not created by this bot.');
+  }
+  await message.delete();
+}
+
+function deleteCustomPanel(db, panel) {
+  return db.transaction(() => {
+    db.prepare('DELETE FROM custom_panel_versions WHERE panel_id = ?').run(panel.panel_id);
+    db.prepare('DELETE FROM panel_review_settings WHERE guild_id = ? AND panel_key = ?')
+      .run(panel.guild_id, panel.panel_id);
+    db.prepare("DELETE FROM panel_review_votes WHERE guild_id = ? AND target_type = 'custom' AND target_id = ?")
+      .run(panel.guild_id, panel.panel_id);
+    db.prepare("DELETE FROM panel_edit_locks WHERE scope = 'custom_panel' AND target_id = ?")
+      .run(panel.panel_id);
+    return db.prepare('DELETE FROM custom_panels WHERE panel_id = ? AND guild_id = ?')
+      .run(panel.panel_id, panel.guild_id).changes;
+  })();
 }
 
 function createPanelModal() {
@@ -1693,16 +1755,50 @@ async function handleCustomPanelButton(interaction, ctx) {
         console.error(`Could not disable archived custom panel ${panel.panel_id}:`, error.message);
       }
     }
-    return interaction.update({ content: 'The custom panel was archived. Its data and submissions remain stored; its published controls are disabled.', embeds: [], components: [] });
+    return interaction.update(customPanelInteractionUpdatePayload(
+      interaction,
+      'The custom panel was archived. Its data and submissions remain stored; its published controls are disabled.',
+    ));
+  }
+  const deleteConfirm = interaction.customId.match(/^gv:custom_panel:delete_confirm:([a-f0-9]{32})$/);
+  if (deleteConfirm) {
+    const panel = panelById(ctx.db, deleteConfirm[1], interaction.guildId);
+    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    try {
+      await removePublishedCustomPanel(interaction, panel);
+    } catch (error) {
+      console.error(`Could not delete custom panel ${panel.panel_id}:`, error);
+      return interaction.reply({
+        content: `Could not remove the published panel, so its saved configuration was kept. Check the bot's channel permissions and try again. (${error.message})`,
+        ephemeral: true,
+      });
+    }
+    const removed = deleteCustomPanel(ctx.db, panel);
+    if (!removed) return interaction.reply({ content: 'This custom panel is no longer available.', ephemeral: true });
+    return interaction.update(customPanelInteractionUpdatePayload(
+      interaction,
+      `Custom panel **${panel.name}** and its saved configuration were permanently deleted.`,
+    ));
   }
   if (interaction.customId.startsWith('gv:custom_panel:archive_cancel:')) {
     const panelId = interaction.customId.split(':').at(-1);
     const panel = panelById(ctx.db, panelId, interaction.guildId);
     return panel
-      ? interaction.update(customPanelDetailsPayload(ctx.db, panel, 'Archive cancelled.'))
+      ? interaction.update(interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)
+        ? customPanelInteractionUpdatePayload(interaction, 'Archive cancelled.')
+        : customPanelDetailsPayload(ctx.db, panel, 'Archive cancelled.'))
       : interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
   }
-  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|guide):([a-f0-9]{32})$/);
+  if (interaction.customId.startsWith('gv:custom_panel:delete_cancel:')) {
+    const panelId = interaction.customId.split(':').at(-1);
+    const panel = panelById(ctx.db, panelId, interaction.guildId);
+    return panel
+      ? interaction.update(interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)
+        ? customPanelInteractionUpdatePayload(interaction, 'Panel deletion cancelled.')
+        : customPanelDetailsPayload(ctx.db, panel, 'Panel deletion cancelled.'))
+      : interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+  }
+  const match = interaction.customId.match(/^gv:custom_panel:(edit|buttons|dropdown|image|layout|layout_back|preview|publish|archive|delete|guide):([a-f0-9]{32})$/);
   if (!match) return interaction.reply({ content: 'This custom panel control is not recognized.', ephemeral: true });
   const [, action, panelId] = match;
   const panel = panelById(ctx.db, panelId, interaction.guildId);
@@ -1725,7 +1821,9 @@ async function handleCustomPanelButton(interaction, ctx) {
     const payload = panelLayoutPayload(panel);
     return interaction.deferred ? interaction.editReply(payload) : interaction.update(payload);
   }
-  if (action === 'layout_back') return interaction.update(customPanelDetailsPayload(ctx.db, panel));
+  if (action === 'layout_back') {
+    return interaction.update(customPanelDetailsUpdatePayload(interaction, ctx.db, panel));
+  }
   if (action === 'preview') {
     const emojiError = await validatePanelEmojiAvailability(ctx.db, interaction.guild, panel);
     if (emojiError) {
@@ -1744,23 +1842,34 @@ async function handleCustomPanelButton(interaction, ctx) {
   }
   if (action === 'publish') {
     return interaction.reply({
-      content: 'Choose the text channel where the panel should be posted or updated.',
+      content: 'Choose a text channel, forum, or existing forum post where the panel should be posted or updated.',
       components: [new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
         .setCustomId(`gv:custom_panel:channel:${panelId}`)
-        .setChannelTypes(ChannelType.GuildText, ChannelType.GuildForum)
+        .setChannelTypes(ChannelType.GuildText, ChannelType.GuildForum, ChannelType.PublicThread)
         .setMinValues(1)
         .setMaxValues(1))],
       ephemeral: true,
     });
   }
-  return interaction.update({
-    content: `Archive **${panel.name}**? This disables its published buttons but retains the panel and its records.`,
-    embeds: [],
-    components: [new ActionRowBuilder().addComponents(
+  if (action === 'delete') {
+    const rows = [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`gv:custom_panel:delete_confirm:${panelId}`).setLabel('Permanently Delete').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId(`gv:custom_panel:delete_cancel:${panelId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+    )];
+    return interaction.update(customPanelInteractionUpdatePayload(
+      interaction,
+      `Permanently delete **${panel.name}**? This removes its saved configuration, ratings, and history, and deletes its published message.`,
+      rows,
+    ));
+  }
+  return interaction.update(customPanelInteractionUpdatePayload(
+    interaction,
+    `Archive **${panel.name}**? This disables its published buttons but retains the panel and its records.`,
+    [new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:custom_panel:archive_confirm:${panelId}`).setLabel('Confirm Archive').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId(`gv:custom_panel:archive_cancel:${panelId}`).setLabel('Keep Panel').setStyle(ButtonStyle.Secondary),
     )],
-  });
+  ));
 }
 
 async function handleCustomPanelSelect(interaction, ctx) {
@@ -1800,7 +1909,8 @@ async function handleCustomPanelSelect(interaction, ctx) {
         refreshNote = ' The setting was saved, but the published panel could not be refreshed; use Publish / Update to apply it.';
       }
     }
-    return interaction.editReply(customPanelDetailsPayload(
+    return interaction.editReply(customPanelDetailsUpdatePayload(
+      interaction,
       ctx.db, panelById(ctx.db, panel.panel_id, interaction.guildId),
       `Rating design saved as ${ratingStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}.${refreshNote}`,
     ));
@@ -2056,8 +2166,18 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
     return null;
   });
   const isForum = channel?.type === ChannelType.GuildForum;
+  const isForumPost = channel?.type === ChannelType.PublicThread;
   if ((!channel?.isTextBased() && !isForum) || (!channel.send && !isForum) || channel.guildId !== interaction.guildId) {
     return finish({ content: 'I could not access that text or forum channel in this server.', embeds: [], components: [] });
+  }
+  if (isForumPost) {
+    const parentForum = await interaction.client.channels.fetch(channel.parentId).catch((error) => {
+      console.error(`Could not fetch forum parent for custom panel destination ${channelId}:`, error.message);
+      return null;
+    });
+    if (parentForum?.type !== ChannelType.GuildForum) {
+      return finish({ content: 'Choose a forum channel or an existing post inside a forum channel.', embeds: [], components: [] });
+    }
   }
   let oldMessage;
   let publicationNotice = '';

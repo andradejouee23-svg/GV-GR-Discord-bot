@@ -8,11 +8,12 @@ const { createDatabase } = require('../src/database');
 const { commands } = require('../src/commands/definitions');
 const { canRefreshStaffPanel } = require('../src/commands/clock');
 const { isManagement, isOwner, isStaff } = require('../src/commands/staffCenter');
-const { handleManagementButton, handleOwnerButton } = require('../src/commands/staffManagement');
+const { handleManagementButton, handleOwnerButton, handleOwnerConfirm } = require('../src/commands/staffManagement');
 const { handleStaffCenterCommand } = require('../src/commands/staffCenter');
 const { ensureManagement, handleStaffCommand } = require('../src/commands/staff');
 const { handleButton } = require('../src/buttons');
 const { logMessageDeletion } = require('../src/events/messageDelete');
+const { getWallet } = require('../src/commands/economy');
 const {
   createPermanentLeaderboardEmbed,
   createStaffCenterComponents,
@@ -48,6 +49,50 @@ test('staff, management, and Owner access remain distinct', (t) => {
   assert.equal(canRefreshStaffPanel(configuredOwner, guild, db), true);
   assert.equal(canRefreshStaffPanel(regularStaff, guild, db), false);
   assert.equal(canRefreshStaffPanel(manager, guild, db), true);
+});
+
+test('Owner economy reset requires confirmation and only clears player balances', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-owner-economy-reset-'));
+  const db = createDatabase(path.join(directory, 'test.sqlite'));
+  t.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const targetId = 'owner-reset-target';
+  const account = getWallet(db, targetId);
+  db.prepare(`
+    UPDATE economy_accounts
+    SET wallet_balance = 12345, bank_balance = 54321, lifetime_earnings = 98765, total_spent = 4321
+    WHERE user_id = ?
+  `).run(account.user_id);
+  const owner = member('discord-server-owner');
+  const guild = { ownerId: owner.id };
+  const interaction = (customId) => ({
+    customId,
+    guild,
+    member: owner,
+    user: { id: owner.id },
+    update: async (payload) => payload,
+    reply: async (payload) => payload,
+  });
+
+  const prompt = await handleOwnerButton(interaction('owner:reset_economy'), { db });
+  assert.match(prompt.content, /Confirm resetting every player wallet and bank balance/);
+  assert.deepEqual(db.prepare('SELECT wallet_balance, bank_balance FROM economy_accounts WHERE user_id = ?')
+    .get(targetId), { wallet_balance: 12345, bank_balance: 54321 });
+  const confirmId = prompt.components[0].components[0].data.custom_id;
+  const result = await handleOwnerConfirm(interaction(confirmId), { db });
+  assert.match(result.content, /Economy reset confirmed/);
+  assert.deepEqual(db.prepare(`
+    SELECT wallet_balance, bank_balance, lifetime_earnings, total_spent
+    FROM economy_accounts WHERE user_id = ?
+  `).get(targetId), {
+    wallet_balance: 0,
+    bank_balance: 0,
+    lifetime_earnings: 98765,
+    total_spent: 4321,
+  });
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_audit_logs WHERE action = 'economy_balances_reset'").get().count, 1);
 });
 
 test('management command authorization uses roles on the interaction when member fetch fails', async (t) => {
