@@ -910,6 +910,7 @@ test('Open Announcement is a separate variable-driven panel and stale listing bu
     const db = createEnvironment(t);
     const business = createSampleBusiness(db);
     const openPanel = businessOpenPayload(db, business, 'Quick Start', { includeVariableGuide: true });
+    assert.doesNotThrow(() => businessOpenPayload(db, { ...business, logo_url: '' }, 'Quick Start'));
     assert.equal(openPanel.flags, 32768);
     const serialized = JSON.stringify(openPanel.components[0].toJSON());
     assert.match(serialized, /Greenville Market is Open/);

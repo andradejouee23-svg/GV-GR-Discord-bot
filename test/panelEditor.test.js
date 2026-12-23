@@ -134,11 +134,9 @@ test('selecting Components V2 business panels opens a separate private editor re
       followUp: async (payload) => { privateEditor = payload; return payload; },
     }), { db: env.db });
 
-    assert.equal('content' in selectorUpdate, false);
-    assert.equal('embeds' in selectorUpdate, false);
-    assert.ok(selectorUpdate.flags & MessageFlags.IsComponentsV2);
-    assert.equal('embeds' in selectorUpdate, false);
-    assert.ok(JSON.stringify(selectorUpdate.components).includes('editor opened in a private panel below'));
+    assert.match(selectorUpdate.content, /editor opened in a private panel below/);
+    assert.deepEqual(selectorUpdate.embeds, []);
+    assert.equal('flags' in selectorUpdate, false);
     assert.ok(privateEditor.flags & MessageFlags.IsComponentsV2);
     assert.ok(privateEditor.flags & MessageFlags.Ephemeral);
     assert.ok(privateEditor.components.length > 0);
@@ -169,6 +167,111 @@ test('Panel Editor can select every panel from a Components V2 message', async (
       assert.equal('embeds' in privateEditor, false);
       assert.ok(privateEditor.flags & MessageFlags.IsComponentsV2);
     }
+  }
+});
+
+test('Business Listing editor publishes the selected business and saves its current configuration', async (t) => {
+  const env = setup(t);
+  const created = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Publish Test Business',
+    logoUrl: 'https://example.com/logo.png',
+  });
+  assert.equal(created.ok, true, created.error);
+  const businessId = created.business.business_id;
+  const forumId = '1666064708795306161';
+  env.client.channels.fetch = async () => ({
+    id: forumId,
+    guildId: config.SERVER_ID,
+    type: ChannelType.GuildForum,
+  });
+
+  let preview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['business_listing'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+  const draftRow = env.db.prepare("SELECT * FROM panel_editor_drafts WHERE panel_key = 'business_listing'").get();
+  const draftData = JSON.parse(draftRow.data_json);
+  draftData.currentBusinessId = businessId;
+  draftData.publishChannelId = forumId;
+  draftData.title = 'Published from the editor';
+  env.db.prepare('UPDATE panel_editor_drafts SET data_json = ? WHERE draft_id = ?')
+    .run(JSON.stringify(draftData), draftRow.draft_id);
+
+  const publishButton = flattenComponents(preview).find((component) =>
+    component.data?.custom_id === `gv:panel_editor:pl:${draftRow.draft_id}:${businessId}:${created.business.revision}`);
+  assert.ok(publishButton, 'Business Listing preview should expose Publish Listing');
+
+  const businesses = require('../src/commands/businesses');
+  const originalPublish = businesses.publishBusinessPanel;
+  let published;
+  businesses.publishBusinessPanel = async (...args) => {
+    published = args;
+    return { ok: true, updated: false };
+  };
+  let response;
+  let deferred = false;
+  try {
+    await handlePanelEditorButton(managerInteraction(env, {
+      customId: publishButton.data.custom_id,
+      guildId: config.SERVER_ID,
+      deferred: false,
+      replied: false,
+      deferReply: async function deferReply() { deferred = true; this.deferred = true; },
+      editReply: async (payload) => { response = payload; return payload; },
+    }), { db: env.db });
+  } finally {
+    businesses.publishBusinessPanel = originalPublish;
+  }
+
+  assert.equal(deferred, true, 'publishing should acknowledge before doing work');
+  assert.match(response.content, /Publish Test Business.*published/i);
+  assert.equal(published[2], businessId);
+  assert.equal(published[3], config.SERVER_ID);
+  assert.equal(getPanelEditorConfig(env.db, 'business_listing').title, 'Published from the editor');
+  assert.equal(getConfigValue(env.db, 'BUSINESS_LISTING_FORUM_ID'), forumId);
+});
+
+test('business editor dropdowns acknowledge and render their selected business', async (t) => {
+  const env = setup(t);
+  const business = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Dropdown Test Business',
+    logoUrl: 'https://example.com/logo.png',
+  });
+  assert.equal(business.ok, true, business.error);
+
+  for (const panelKey of ['business_listing', 'business_open']) {
+    await handlePanelEditorSelect(managerInteraction(env, {
+      customId: 'gv:panel_editor:select',
+      values: [panelKey],
+      deferUpdate: async function deferUpdate() { this.deferred = true; },
+      editReply: async (payload) => payload,
+      followUp: async (payload) => payload,
+    }), { db: env.db });
+    const draftId = env.db.prepare('SELECT draft_id FROM panel_editor_drafts WHERE panel_key = ?')
+      .get(panelKey).draft_id;
+
+    let response;
+    let acknowledged = false;
+    await handlePanelEditorSelect(managerInteraction(env, {
+      customId: `gv:panel_editor:business:${draftId}`,
+      values: [business.business.business_id],
+      message: { flags: { bitfield: MessageFlags.IsComponentsV2 } },
+      deferUpdate: async () => { acknowledged = true; },
+      update: async () => { throw new Error('business selects must edit the acknowledged response'); },
+      editReply: async (payload) => { response = payload; return payload; },
+    }), { db: env.db });
+
+    assert.equal(acknowledged, true, `${panelKey} business select should be acknowledged`);
+    assert.ok(response.flags & MessageFlags.IsComponentsV2);
+    assert.equal('embeds' in response, false);
+    assert.match(JSON.stringify(response.components), /Dropdown Test Business/);
   }
 });
 

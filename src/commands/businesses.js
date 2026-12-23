@@ -365,14 +365,17 @@ function businessOpenPayload(db, business, sessionName, {
     [author, description, footer].filter(Boolean).join('\n\n') || `${business.name} is open.`,
   ));
   container.addSeparatorComponents(separator());
-  container.addSectionComponents(new SectionBuilder()
+  const detailsSection = new SectionBuilder()
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessDetailsText(business, businessData,
       sampleFields
         ? sampleFields.map((field) => ({ ...field, label: field.field_key[0].toUpperCase() + field.field_key.slice(1) }))
         : db.prepare('SELECT label, value FROM business_custom_fields WHERE business_id = ? ORDER BY position')
-          .all(business.business_id))))
-    .setThumbnailAccessory(new ThumbnailBuilder().setURL(business.logo_url)
-      .setDescription(`${business.name} logo`)));
+          .all(business.business_id))));
+  if (business.logo_url) {
+    detailsSection.setThumbnailAccessory(new ThumbnailBuilder().setURL(business.logo_url)
+      .setDescription(`${business.name} logo`));
+  }
+  container.addSectionComponents(detailsSection);
   if (includeVariableGuide) {
     container.addSeparatorComponents(separator());
     const variableNames = Object.keys(variables)

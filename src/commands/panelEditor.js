@@ -1021,6 +1021,9 @@ function businessEditorPreview(db, draft) {
           .setLabel('Fields & Buttons').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`gv:panel_editor:br:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
           .setLabel('Employee Role ID').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:pl:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
+          .setLabel(selectedBusiness.public_thread_id ? 'Publish / Update Listing' : 'Publish Listing')
+          .setEmoji('📣').setStyle(ButtonStyle.Success),
       );
     }
   }
@@ -1794,6 +1797,33 @@ async function refreshExistingPanel(client, db, panelKey, data) {
   return { refreshed: true, headerRemoved };
 }
 
+function persistPanelEditorConfig(db, draft, actorId) {
+  const { data } = draft;
+  const previousUpdatedAt = db.prepare('SELECT updated_at FROM panel_editor_configs WHERE panel_key = ?')
+    .get(draft.panel_key)?.updated_at;
+  const now = new Date(Math.max(Date.now(), previousUpdatedAt ? Date.parse(previousUpdatedAt) + 1 : 0)).toISOString();
+  db.prepare(`
+    INSERT INTO panel_editor_configs (panel_key, title, description, footer_text, author_text, color_hex,
+      header_image_url, header_image_alt_text, header_image_position, image_divider_enabled, title_divider_enabled, button_divider_enabled, button_position,
+      fields_json, fields_replace, button_labels_json, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(panel_key) DO UPDATE SET title = excluded.title, description = excluded.description,
+      footer_text = excluded.footer_text, author_text = excluded.author_text, color_hex = excluded.color_hex,
+      header_image_url = excluded.header_image_url, header_image_alt_text = excluded.header_image_alt_text,
+      header_image_position = excluded.header_image_position, image_divider_enabled = excluded.image_divider_enabled,
+      title_divider_enabled = excluded.title_divider_enabled,
+      button_divider_enabled = excluded.button_divider_enabled, button_position = excluded.button_position,
+      fields_json = excluded.fields_json, fields_replace = excluded.fields_replace,
+      button_labels_json = excluded.button_labels_json,
+      updated_by = excluded.updated_by, updated_at = excluded.updated_at
+  `).run(draft.panel_key, data.title, data.description, data.footerText, data.authorText, data.colorHex,
+    data.headerImageUrl, data.headerImageAltText ?? '', data.headerImagePosition === 'bottom' ? 'bottom' : 'top',
+    Number(Boolean(data.imageDividerEnabled)), Number(Boolean(data.titleDividerEnabled)), Number(Boolean(data.buttonDividerEnabled)),
+    data.buttonPosition ?? 'auto', JSON.stringify(data.fields ?? []), data.fieldsReplace ? 1 : 0,
+    JSON.stringify(data.buttonLabels), actorId, now);
+  return now;
+}
+
 async function saveConfiguration(interaction, ctx, draft) {
   const data = draft.data;
   if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
@@ -1828,28 +1858,7 @@ async function saveConfiguration(interaction, ctx, draft) {
       ? editEditorReply(interaction, draft, payload)
       : interaction.update(normalizeEditorV2Payload(interaction, draft, payload));
   }
-  const previousUpdatedAt = ctx.db.prepare('SELECT updated_at FROM panel_editor_configs WHERE panel_key = ?')
-    .get(draft.panel_key)?.updated_at;
-  const now = new Date(Math.max(Date.now(), previousUpdatedAt ? Date.parse(previousUpdatedAt) + 1 : 0)).toISOString();
-  ctx.db.prepare(`
-    INSERT INTO panel_editor_configs (panel_key, title, description, footer_text, author_text, color_hex,
-      header_image_url, header_image_alt_text, header_image_position, image_divider_enabled, title_divider_enabled, button_divider_enabled, button_position,
-      fields_json, fields_replace, button_labels_json, updated_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(panel_key) DO UPDATE SET title = excluded.title, description = excluded.description,
-      footer_text = excluded.footer_text, author_text = excluded.author_text, color_hex = excluded.color_hex,
-      header_image_url = excluded.header_image_url, header_image_alt_text = excluded.header_image_alt_text,
-      header_image_position = excluded.header_image_position, image_divider_enabled = excluded.image_divider_enabled,
-      title_divider_enabled = excluded.title_divider_enabled,
-      button_divider_enabled = excluded.button_divider_enabled, button_position = excluded.button_position,
-      fields_json = excluded.fields_json, fields_replace = excluded.fields_replace,
-      button_labels_json = excluded.button_labels_json,
-      updated_by = excluded.updated_by, updated_at = excluded.updated_at
-  `).run(draft.panel_key, data.title, data.description, data.footerText, data.authorText, data.colorHex,
-    data.headerImageUrl, data.headerImageAltText ?? '', data.headerImagePosition === 'bottom' ? 'bottom' : 'top',
-    Number(Boolean(data.imageDividerEnabled)), Number(Boolean(data.titleDividerEnabled)), Number(Boolean(data.buttonDividerEnabled)),
-    data.buttonPosition ?? 'auto', JSON.stringify(data.fields ?? []), data.fieldsReplace ? 1 : 0,
-    JSON.stringify(data.buttonLabels), interaction.user.id, now);
+  persistPanelEditorConfig(ctx.db, draft, interaction.user.id);
   ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
   releaseEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
   const target = panelTarget(ctx.db, draft.panel_key);
@@ -1997,6 +2006,60 @@ function sessionActionsModal(draft) {
 }
 
 async function handlePanelEditorButton(interaction, ctx) {
+  const publishListingMatch = interaction.customId.match(/^gv:panel_editor:pl:([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
+  if (publishListingMatch) {
+    if (!interaction.deferred && !interaction.replied) {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      interaction.deferred = true;
+    }
+    if (!await ensureManagement(interaction, ctx.db)) return;
+    const [, draftId, businessId, expectedRevision] = publishListingMatch;
+    const draft = getDraft(ctx.db, draftId, interaction.user.id);
+    if (!draft || draft.panel_key !== 'business_listing' || draft.data.currentBusinessId !== businessId) {
+      return interaction.editReply({ content: 'This Business Listing editor is out of date. Reopen Panel Editor and select the business again.' });
+    }
+    const business = ctx.db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
+      .get(businessId, config.SERVER_ID);
+    if (!business || business.revision !== Number(expectedRevision)) {
+      return interaction.editReply({ content: 'This business changed after the editor opened. Reopen Panel Editor and select the latest version before publishing.' });
+    }
+    const forumId = draft.data.publishChannelId;
+    if (!validId(forumId)) {
+      return interaction.editReply({ content: 'Choose a Business Listing Forum in this editor before publishing.' });
+    }
+    let forum;
+    try {
+      forum = await interaction.client.channels.fetch(forumId);
+    } catch (error) {
+      console.error(`Could not fetch Business Listing forum ${forumId}:`, error);
+      return interaction.editReply({ content: `I could not access the selected listing forum. Check the bot's permissions and try again. (${error.message})` });
+    }
+    if (forum?.type !== ChannelType.GuildForum || forum.guildId !== interaction.guildId) {
+      return interaction.editReply({ content: 'The selected channel is no longer a forum in this server. Choose the listing forum again.' });
+    }
+    const currentVersion = ctx.db.prepare('SELECT updated_at FROM panel_editor_configs WHERE panel_key = ?')
+      .get('business_listing')?.updated_at ?? null;
+    if (currentVersion !== (draft.data.baseConfigUpdatedAt ?? null)) {
+      return interaction.editReply({ content: 'This editor is not the latest version. Reopen Panel Editor before publishing.' });
+    }
+
+    setConfigValue(ctx.db, 'BUSINESS_LISTING_FORUM_ID', forumId);
+    draft.data.baseConfigUpdatedAt = persistPanelEditorConfig(ctx.db, draft, interaction.user.id);
+    saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+    try {
+      const result = await require('./businesses').publishBusinessPanel(
+        interaction.client, ctx.db, businessId, interaction.guildId,
+      );
+      return interaction.editReply({
+        content: result.ok
+          ? `**${business.name}** was ${result.updated ? 'updated' : 'published'} in <#${forumId}>.`
+          : `Listing settings were saved, but publishing failed: ${result.error}`,
+      });
+    } catch (error) {
+      console.error(`Could not publish business listing ${businessId} from Panel Editor:`, error);
+      return interaction.editReply({ content: `Listing settings were saved, but publishing failed. Check the forum permissions and try again. (${error.message})` });
+    }
+  }
   const businessSupportMatch = interaction.customId.match(/^gv:panel_editor:business_support:([a-f0-9]{32})$/);
   if (businessSupportMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
@@ -2317,11 +2380,9 @@ async function handlePanelEditorSelect(interaction, ctx) {
   const preview = editorPreview(draft, ctx.db);
   if (preview.flags & MessageFlags.IsComponentsV2) {
     await updateSelectionReply(draft, {
-      flags: MessageFlags.IsComponentsV2,
-      components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info)
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-          `${panelDefinitions[panelKey].label} editor opened in a private panel below.`,
-        ))],
+      content: `${panelDefinitions[panelKey].label} editor opened in a private panel below.`,
+      embeds: [],
+      components: [],
     });
     return interaction.followUp({
       ...preview,

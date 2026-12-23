@@ -134,6 +134,39 @@ test('management can create and edit a custom panel and save validated buttons',
   assert.equal(parsePanelButtons(db, guildId, staffActionLines).error, undefined);
 });
 
+test('managing a custom panel acknowledges its dropdown before authorization', async (t) => {
+  const db = openStore(t);
+  setConfigValue(db, 'role_management', [managerRoleId]);
+  const panelId = 'f'.repeat(32);
+  insertPanel(db, { panelId });
+  const interaction = managerInteraction('gv:custom_panel:select', db, {});
+  const order = [];
+  let response;
+  const fetchMember = interaction.guild.members.fetch;
+  interaction.guild.members.fetch = async (...args) => {
+    order.push('authorization');
+    assert.equal(interaction.deferred, true);
+    return fetchMember(...args);
+  };
+  interaction.deferUpdate = async function deferUpdate() {
+    order.push('acknowledged');
+    this.deferred = true;
+  };
+  interaction.update = async () => { throw new Error('deferred panel selects must use editReply'); };
+  interaction.editReply = async (payload) => {
+    order.push('updated');
+    response = payload;
+    return payload;
+  };
+  interaction.values = [panelId];
+
+  await handleCustomPanelSelect(interaction, { db });
+
+  assert.deepEqual(order, ['acknowledged', 'authorization', 'updated']);
+  assert.ok(response.flags & MessageFlags.IsComponentsV2);
+  assert.equal('embeds' in response, false);
+});
+
 test('custom panel Add Action offers supported presets and saves a selected feature action', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [managerRoleId]);
@@ -1375,7 +1408,9 @@ test('custom panel preview and layout acknowledge with the matching interaction 
     ...managerInteraction(`gv:custom_panel:layout_position:${panelId}`, db, {}),
     values: ['outside'],
     message: { flags: { has: (flag) => flag === MessageFlags.IsComponentsV2 } },
-    update: async (payload) => { savedLayout = payload; return payload; },
+    deferUpdate: async function deferUpdate() { this.deferred = true; },
+    update: async () => { throw new Error('deferred layout selects must use editReply'); },
+    editReply: async (payload) => { savedLayout = payload; return payload; },
   };
   await handleCustomPanelSelect(layoutSelect, { db });
   assert.equal(savedLayout.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);

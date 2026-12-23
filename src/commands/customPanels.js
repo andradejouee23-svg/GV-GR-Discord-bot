@@ -2014,16 +2014,31 @@ async function handleCustomPanelSelect(interaction, ctx) {
     if (!option) return interaction.reply({ content: 'This panel option is no longer available.', ephemeral: true });
     return executePanelAction(interaction, ctx, option.action_type, option.action_value, option.option_id, panel.panel_id);
   }
+  const actionPresetMatch = interaction.customId.match(/^gv:custom_panel:add_action:([a-z0-9_]+):([a-f0-9]{32})$/);
+  const opensActionModal = Boolean(actionPresetMatch);
+  if (!opensActionModal && !interaction.deferred && !interaction.replied
+    && typeof interaction.deferUpdate === 'function') {
+    await interaction.deferUpdate();
+    interaction.deferred = true;
+  }
+  const updateSelection = (payload) => interaction.deferred && typeof interaction.editReply === 'function'
+    ? interaction.editReply(payload)
+    : interaction.update(payload);
+  const selectNotice = (content) => {
+    const payload = customPanelInteractionUpdatePayload(interaction, content);
+    return interaction.deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.reply({ content, ephemeral: true });
+  };
   if (!await ensureManagement(interaction, ctx.db)) return;
   const actionGroupMatch = interaction.customId.match(/^gv:custom_panel:add_action_group:([a-f0-9]{32})$/);
   if (actionGroupMatch) {
     const panel = panelById(ctx.db, actionGroupMatch[1], interaction.guildId);
-    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    if (!panel) return selectNotice('This custom panel is not available.');
     const group = actionPresetGroups.find((entry) => entry.key === interaction.values[0]);
-    if (!group) return interaction.reply({ content: 'Choose a supported action group.', ephemeral: true });
-    return interaction.update(actionPresetPayload(panel.panel_id, group));
+    if (!group) return selectNotice('Choose a supported action group.');
+    return updateSelection(actionPresetPayload(panel.panel_id, group));
   }
-  const actionPresetMatch = interaction.customId.match(/^gv:custom_panel:add_action:([a-z0-9_]+):([a-f0-9]{32})$/);
   if (actionPresetMatch) {
     const panel = panelById(ctx.db, actionPresetMatch[2], interaction.guildId);
     if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
@@ -2035,15 +2050,18 @@ async function handleCustomPanelSelect(interaction, ctx) {
   const ratingStyleMatch = interaction.customId.match(/^gv:custom_panel:rating_style:([a-f0-9]{32})$/);
   if (ratingStyleMatch) {
     const panel = panelById(ctx.db, ratingStyleMatch[1], interaction.guildId);
-    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    if (!panel) return selectNotice('This custom panel is not available.');
     const [ratingStyle] = interaction.values;
     if (!['stars', 'bar'].includes(ratingStyle)) {
-      return interaction.reply({ content: 'Choose a supported rating design.', ephemeral: true });
+      return selectNotice('Choose a supported rating design.');
     }
     require('./panelReviews').setPanelReviewDisplayStyle(
       ctx.db, panel.guild_id, panel.panel_id, ratingStyle, interaction.user.id,
     );
-    await interaction.deferUpdate();
+    if (!interaction.deferred && !interaction.replied) {
+      await interaction.deferUpdate();
+      interaction.deferred = true;
+    }
     let refreshNote = ' It will appear when the panel is next published.';
     if (panel.channel_id && panel.message_id) {
       try {
@@ -2067,27 +2085,24 @@ async function handleCustomPanelSelect(interaction, ctx) {
   const layoutMatch = interaction.customId.match(/^gv:custom_panel:layout_(position|divider|image_divider|button_divider|image):([a-f0-9]{32})$/);
   if (layoutMatch) {
     const panel = panelById(ctx.db, layoutMatch[2], interaction.guildId);
-    if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    if (!panel) return selectNotice('This custom panel is not available.');
     const lock = acquireEditLock(ctx.db, 'custom_panel', panel.panel_id, interaction.user.id);
     if (!lock.acquired) {
-      return interaction.reply({
-        content: 'Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.',
-        ephemeral: true,
-      });
+      return selectNotice('Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.');
     }
     const [value] = interaction.values;
     const layoutType = layoutMatch[1] === 'divider' ? 'button_divider' : layoutMatch[1];
     if (layoutType === 'position' && !['inside', 'outside'].includes(value)) {
-      return interaction.reply({ content: 'Choose a supported button placement.', ephemeral: true });
+      return selectNotice('Choose a supported button placement.');
     }
     if (['image_divider', 'button_divider'].includes(layoutType) && !['on', 'off'].includes(value)) {
-      return interaction.reply({ content: 'Choose whether the divider should be on or off.', ephemeral: true });
+      return selectNotice('Choose whether the divider should be on or off.');
     }
     if (layoutType === 'image' && !['standard', 'alt_text'].includes(value)) {
-      return interaction.reply({ content: 'Choose standard image display or alt text.', ephemeral: true });
+      return selectNotice('Choose standard image display or alt text.');
     }
     if (layoutType === 'image' && value === 'alt_text' && panel.image_url && !panel.image_alt_text.trim()) {
-      return interaction.reply({ content: 'Add an image description with Edit Image before selecting alt-text display.', ephemeral: true });
+      return selectNotice('Add an image description with Edit Image before selecting alt-text display.');
     }
     const revisedLayout = { ...panel };
     if (layoutType === 'position') revisedLayout.button_position = value;
@@ -2100,10 +2115,7 @@ async function handleCustomPanelSelect(interaction, ctx) {
     const hasDropdown = Boolean(panelDropdown(ctx.db, panel.panel_id));
     const buttonLimit = customPanelButtonLimit(revisedLayout, hasDropdown, true);
     if (panelButtons(ctx.db, panel.panel_id).length > buttonLimit) {
-      return interaction.reply({
-        content: `This layout supports at most ${buttonLimit} buttons. Remove some buttons or choose a simpler layout.`,
-        ephemeral: true,
-      });
+      return selectNotice(`This layout supports at most ${buttonLimit} buttons. Remove some buttons or choose a simpler layout.`);
     }
     const save = ctx.db.transaction(() => {
       if (layoutType === 'position') {
@@ -2121,7 +2133,7 @@ async function handleCustomPanelSelect(interaction, ctx) {
       }
     });
     save();
-    return interaction.update(panelLayoutPayload(
+    return updateSelection(panelLayoutPayload(
       panelById(ctx.db, panel.panel_id, interaction.guildId),
       'Layout saved as a draft.',
     ));
@@ -2131,14 +2143,11 @@ async function handleCustomPanelSelect(interaction, ctx) {
     if (panel) {
       const lock = acquireEditLock(ctx.db, 'custom_panel', panel.panel_id, interaction.user.id);
       if (!lock.acquired) {
-        return interaction.reply({
-          content: 'Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.',
-          ephemeral: true,
-        });
+        return selectNotice('Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.');
       }
     }
     return panel
-      ? interaction.update({
+      ? updateSelection({
         ...panelPreviewPayload(ctx.db, panel, {
           disabled: true,
           includeActionDetails: true,
@@ -2146,9 +2155,9 @@ async function handleCustomPanelSelect(interaction, ctx) {
         }),
         components: panelControls(ctx.db, panel),
       })
-      : interaction.reply({ content: 'This custom panel is no longer available.', ephemeral: true });
+      : selectNotice('This custom panel is no longer available.');
   }
-  return null;
+  return selectNotice('This custom panel control is no longer available. Reopen the Panel Editor and try again.');
 }
 
 async function handleCustomPanelModal(interaction, ctx) {
