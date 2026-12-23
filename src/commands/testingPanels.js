@@ -588,7 +588,17 @@ function testingResultPayload(
       .setEmoji('📣')
       .setStyle(ButtonStyle.Success));
   }
-  if (!passed && retakeCustomId) {
+  if (passed && retakeCustomId) {
+    resultButtons.push(new ButtonBuilder()
+      .setCustomId(retakeCustomId)
+      .setLabel('Retake Test')
+      .setStyle(ButtonStyle.Secondary));
+    resultButtons.push(new ButtonBuilder()
+      .setCustomId('gv:vehicle:mine')
+      .setLabel('See Status')
+      .setEmoji('🚘')
+      .setStyle(ButtonStyle.Success));
+  } else if (!passed && retakeCustomId) {
     const retake = new ButtonBuilder()
       .setCustomId(retakeCustomId)
       .setLabel(settings.buttonLabels[0]?.label || 'Retake Test')

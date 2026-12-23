@@ -38,6 +38,6 @@ test('social add command places required options before optional options', () =>
   assert.deepEqual(socialAdd.options[0].choices.map((choice) => choice.value),
     ['youtube', 'tiktok', 'twitch']);
   assert.deepEqual(socialAdd.options.map((option) => Boolean(option.required)), [
-    true, true, true, true, false,
+    true, true, true, true, false, false, false,
   ]);
 });

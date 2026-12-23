@@ -18,8 +18,8 @@ function recordTransaction(db, userId, type, amount, account, description, now) 
 }
 
 function validBet(db, bet) {
-  const maximumBet = Number(getConfigValue(db, 'ECONOMY_GAME_MAX_BET') ?? config.ECONOMY_GAME_MAX_BET ?? 1_000_000_000);
-  if (!Number.isSafeInteger(maximumBet) || maximumBet < 1 || maximumBet > 1_000_000_000) {
+  const maximumBet = Number(getConfigValue(db, 'ECONOMY_GAME_MAX_BET') ?? config.ECONOMY_GAME_MAX_BET ?? 50_000_000_000);
+  if (!Number.isSafeInteger(maximumBet) || maximumBet < 1 || maximumBet > 50_000_000_000) {
     throw new Error('Economy game wager settings are invalid. Contact management.');
   }
   if (!Number.isSafeInteger(bet) || bet < 1 || bet > maximumBet) {

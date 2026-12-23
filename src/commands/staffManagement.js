@@ -106,6 +106,13 @@ function ownerComponents(db) {
     new ActionRowBuilder().addComponents(
       new UserSelectMenuBuilder().setCustomId('owner:select_staff').setPlaceholder('Select a staff member for owner actions'),
     ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('owner:reset_economy')
+        .setLabel('Reset Economy Balances')
+        .setEmoji('💸')
+        .setStyle(ButtonStyle.Danger),
+    ),
   ];
 }
 
@@ -472,6 +479,18 @@ function executeOwnerAction(db, pending, actorId) {
   const data = JSON.parse(pending.data_json);
   const common = { userId: pending.target_id, actorId, reason: pending.reason };
   switch (pending.action) {
+    case 'reset_economy': {
+      const count = db.prepare('UPDATE economy_accounts SET wallet_balance = 0, bank_balance = 0').run().changes;
+      logAudit(db, {
+        action: 'economy_balances_reset',
+        targetId: 'economy',
+        actorId,
+        reason: pending.reason,
+        previousValue: 'wallet and bank balances',
+        newValue: `0 for ${count} account(s)`,
+      });
+      return { resetEconomyCount: count };
+    }
     case 'add_points':
     case 'remove_points':
       return adjustStaffPoints(db, { ...common, amount: data.amount });
@@ -534,7 +553,10 @@ async function handleOwnerConfirm(interaction, ctx) {
       if (!claimed.changes) throw new Error('This action has already been processed.');
       return executeOwnerAction(ctx.db, pending, interaction.user.id);
     })();
-    return interaction.update({ content: `**${actionLabels[pending.action]}** confirmed for <@${pending.target_id}>. The action and audit record were saved.`, embeds: [], components: [] });
+    const confirmation = pending.action === 'reset_economy'
+      ? 'Economy reset confirmed. All player wallet and bank balances are now zero. Economy history, shop items, jobs, and settings were preserved.'
+      : `**${actionLabels[pending.action]}** confirmed for <@${pending.target_id}>. The action and audit record were saved.`;
+    return interaction.update({ content: confirmation, embeds: [], components: [] });
   } catch (error) {
     console.error('Owner action failed:', error);
     return interaction.reply({ content: `Action was not applied: ${error.message}`, ephemeral: true });
@@ -544,6 +566,22 @@ async function handleOwnerConfirm(interaction, ctx) {
 async function handleOwnerButton(interaction, ctx) {
   if (!interaction.customId.startsWith('owner:')) return null;
   if (!await requireManagerInteraction(interaction, ctx, true)) return;
+  if (interaction.customId === 'owner:reset_economy') {
+    const actionId = randomUUID();
+    const now = new Date().toISOString();
+    ctx.db.prepare(`
+      INSERT INTO staff_pending_actions (action_id, actor_id, target_id, action, reason, data_json, expires_at, created_at)
+      VALUES (?, ?, 'economy', 'reset_economy', ?, '{}', ?, ?)
+    `).run(actionId, interaction.user.id, 'Reset every player wallet and bank balance from the Owner Dashboard.', new Date(Date.now() + pendingDuration).toISOString(), now);
+    return interaction.update({
+      content: 'Confirm resetting every player wallet and bank balance to zero? Economy history, shop items, jobs, and settings will be preserved.',
+      embeds: [],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`owner:confirm:${actionId}`).setLabel('Confirm Reset Economy').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId(`owner:cancel:${actionId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+      )],
+    });
+  }
   if (interaction.customId === 'owner:toggle_message_delete_logging') {
     const previous = Boolean(getConfigValue(ctx.db, 'MESSAGE_DELETE_LOGGING_ENABLED'));
     const enabled = !previous;

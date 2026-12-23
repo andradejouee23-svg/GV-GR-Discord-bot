@@ -11,6 +11,8 @@ const {
   MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   StringSelectMenuBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
@@ -70,8 +72,8 @@ function validateVehicleDetails(data, { requireYear = true, requireColor = true 
   if (!/^(?!_)(?!.*__)[A-Za-z0-9_]{3,20}(?<!_)$/.test(data.robloxUsername ?? '')) {
     errors.push('Enter a Roblox username with 3–20 letters, numbers, or single underscores.');
   }
-  if (!data.makeModel?.trim() || data.makeModel.trim().length > 100) {
-    errors.push('Vehicle make and model must contain 1–100 characters.');
+  if (!data.makeModel?.trim()) {
+    errors.push('Vehicle make and model are required.');
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9 -]{0,15}$/.test(data.plate?.trim() ?? '')) {
     errors.push('License plates may contain 1–16 letters, numbers, spaces, and hyphens.');
@@ -79,8 +81,8 @@ function validateVehicleDetails(data, { requireYear = true, requireColor = true 
   if (!/^[A-Za-z0-9][A-Za-z0-9 .'-]{1,31}$/.test(data.registrationState?.trim() ?? '')) {
     errors.push('Enter a registration state or province between 2 and 32 characters.');
   }
-  if (requireColor && (!data.color?.trim() || data.color.trim().length > 40)) {
-    errors.push('Vehicle color must contain 1–40 characters.');
+  if (requireColor && !data.color?.trim()) {
+    errors.push('Vehicle color is required.');
   }
   if (requireYear && (!Number.isInteger(data.vehicleYear)
     || data.vehicleYear < 1900 || data.vehicleYear > new Date().getUTCFullYear() + 1)) {
@@ -108,7 +110,7 @@ function applicationBasicModal(db) {
     .setTitle('Vehicle Registration • 1 of 2');
   for (const [key, id, maxLength] of [
     ['roblox', 'roblox', 20],
-    ['vehicle', 'vehicle', 100],
+    ['vehicle', 'vehicle', 4000],
     ['year', 'year', 4],
     ['plate', 'plate', 16],
     ['state', 'state', 32],
@@ -124,7 +126,8 @@ function applicationDetailsModal(draftId, db) {
     .setCustomId(`gv:vehicle:apply:details:${draftId}`)
     .setTitle('Vehicle Registration • 2 of 2');
   const color = getFormQuestion(db, 'vehicle_registration', 'color');
-  addTextInput(modal, 'color', color.label, TextInputStyle.Short, 40, true, '', color.placeholder);
+  addTextInput(modal, 'color', color.label, TextInputStyle.Short, 4000, true, '', color.placeholder);
+  addTextInput(modal, 'trim', 'Vehicle trim (optional)', TextInputStyle.Short, 4000, false, '', 'Example: Sport, Limited, XL.');
   modal.addLabelComponents(new LabelBuilder()
     .setLabel('Vehicle picture (optional)')
     .setDescription('Upload one image, up to 8 MB.')
@@ -153,6 +156,7 @@ function vehiclePanelComponents() {
     new ButtonBuilder().setCustomId('gv:vehicle:register').setLabel('Register Vehicle').setEmoji('📝').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('gv:vehicle:mine').setLabel('My Registered Vehicles').setEmoji('🚘').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('gv:application:driver_license').setLabel('Apply for Driver License').setEmoji('🪪').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('gv:vehicle:insurance').setLabel('Buy Insurance').setEmoji('🛡️').setStyle(ButtonStyle.Primary),
   )];
 }
 
@@ -196,7 +200,7 @@ function vehiclePanelPayload(db, variables = {}) {
 
 function vehicleDescription(vehicle) {
   return [
-    `**Vehicle:** ${vehicle.vehicle_year} ${vehicle.color} ${vehicle.make_model}`,
+    `**Vehicle:** ${vehicle.vehicle_year} ${vehicle.color} ${vehicle.make_model}${vehicle.trim ? ` • ${vehicle.trim}` : ''}`,
     `**Plate:** ${vehicle.plate} • ${vehicle.registration_state}`,
     `**Roblox:** ${vehicle.roblox_username}`,
   ].join('\n');
@@ -340,6 +344,7 @@ async function submitBasicApplication(interaction, ctx) {
     plate: interaction.fields.getTextInputValue('plate').trim(),
     registrationState: normalizeState(interaction.fields.getTextInputValue('state')),
     color: '',
+    trim: '',
     vehicleYear: /^\d{4}$/.test(interaction.fields.getTextInputValue('year').trim())
       ? Number(interaction.fields.getTextInputValue('year').trim())
       : NaN,
@@ -423,11 +428,11 @@ function savePendingApplication(db, applicantId, data, reviewChannelId, now = ne
     const result = db.prepare(`
       INSERT INTO vehicle_applications (
         applicant_id, roblox_username, make_model, plate, plate_normalized, plate_key,
-        registration_state, color, vehicle_year, image_url, status, created_at, review_channel_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+        registration_state, color, trim, vehicle_year, image_url, status, created_at, review_channel_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
     `).run(
       applicantId, data.robloxUsername, data.makeModel, data.plate, normalizePlate(data.plate), key,
-      normalizeState(data.registrationState), data.color, data.vehicleYear, data.imageUrl, createdAt, reviewChannelId,
+      normalizeState(data.registrationState), data.color, data.trim || '', data.vehicleYear, data.imageUrl, createdAt, reviewChannelId,
     );
     const applicationId = Number(result.lastInsertRowid);
     db.prepare(`
@@ -442,7 +447,11 @@ async function submitVehicleApplication(interaction, ctx, draftId) {
   const draft = getApplicationDraft(ctx.db, draftId, interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This application form expired. Start a new registration from the panel.', ephemeral: true });
 
-  const data = { ...draft.data, color: interaction.fields.getTextInputValue('color').trim() };
+  const data = {
+    ...draft.data,
+    color: interaction.fields.getTextInputValue('color').trim(),
+    trim: interaction.fields.getTextInputValue('trim')?.trim() || '',
+  };
   const uploads = interaction.fields.getUploadedFiles('image');
   const image = uploads?.first() ?? null;
   if (image && (!image.contentType?.startsWith('image/') || image.size > maxVehicleImageBytes)) {
@@ -620,11 +629,26 @@ async function publishApprovedVehicleToMedia(interaction, ctx, applicantId, vehi
   `).run(vehicleId, applicantId);
   if (!claimed.changes) return interaction.reply({ content: 'This vehicle is already being published or has already been posted.', ephemeral: true });
   try {
-    const embed = makeEmbed(config.EMBED_COLORS.active, `🚘 Approved Civilian Vehicle • ${applicationCode(vehicleId)}`,
-      `**Owner:** <@${applicantId}>\n**Vehicle:** ${vehicle.vehicle_year} ${vehicle.color} ${vehicle.make_model}\n**Status:** Approved civilian vehicle`)
-      .setImage(vehicle.image_url)
-      .setFooter({ text: 'GV GR • Approved Civilian Vehicle' });
-    const message = await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+    const container = new ContainerBuilder()
+      .setAccentColor(config.EMBED_COLORS.active);
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`## 🚘 Approved Civilian Vehicle • ${applicationCode(vehicleId)}\n**Owner:** <@${applicantId}>\n**Vehicle:** ${vehicle.vehicle_year} ${vehicle.color} ${vehicle.make_model}${vehicle.trim ? ` • ${vehicle.trim}` : ''}\n**Status:** Approved civilian vehicle\n-# GV GR • Approved Civilian Vehicle`),
+    );
+    container.addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(vehicle.image_url)),
+    );
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+    );
+    container.addActionRowComponents(new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('gv:vehicle:register').setLabel('Register Another').setEmoji('📝').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('gv:vehicle:mine').setLabel('View My Vehicles').setEmoji('🚘').setStyle(ButtonStyle.Secondary),
+    ));
+    const message = await channel.send({
+      flags: MessageFlags.IsComponentsV2,
+      components: [container],
+      allowedMentions: { parse: [] },
+    });
     const publishedAt = new Date().toISOString();
     ctx.db.transaction(() => {
       ctx.db.prepare(`
@@ -933,10 +957,10 @@ function vehicleManagementEditModal(applicantId, vehicle) {
     .setTitle('Edit Vehicle Registration');
   const fields = [
     ['roblox', 'Roblox username', vehicle.roblox_username, 20, 'Enter the exact Roblox username.'],
-    ['vehicle', 'Vehicle model', vehicle.make_model, 100, 'Example: 2023 Chevrolet Tahoe.'],
+    ['vehicle', 'Vehicle model', vehicle.make_model, 4000, 'Example: 2023 Chevrolet Tahoe.'],
     ['plate', 'License plate', vehicle.plate, 16, 'Enter the vehicle plate.'],
     ['state', 'State / province', vehicle.registration_state, 32, 'Enter its registration region.'],
-    ['color', 'Vehicle color', vehicle.color, 40, 'Example: Midnight blue.'],
+    ['color', 'Vehicle color', vehicle.color, 4000, 'Example: Midnight blue.'],
   ];
   for (const [id, label, value, maxLength, placeholder] of fields) {
     modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
@@ -951,6 +975,8 @@ function vehicleManagementEditDetailsModal(draftId, data) {
     .addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('year').setLabel('Vehicle year (YYYY)')
         .setStyle(TextInputStyle.Short).setMaxLength(4).setRequired(true).setValue(String(data.vehicleYear)).setPlaceholder('Example: 2023')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('trim').setLabel('Vehicle trim (optional)')
+        .setStyle(TextInputStyle.Short).setMaxLength(4000).setRequired(false).setValue(data.trim || '').setPlaceholder('Example: Sport, Limited, XL')),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('Image URL (optional; blank removes)')
         .setStyle(TextInputStyle.Short).setMaxLength(500).setRequired(false).setValue(data.imageUrl ?? '').setPlaceholder('https://example.com/vehicle.jpg')),
     );
@@ -1030,10 +1056,10 @@ function saveManagedVehicleEdit(db, { vehicleId, applicantId, actorId, data }) {
     db.transaction(() => {
       const changed = db.prepare(`
         UPDATE vehicle_applications SET roblox_username = ?, make_model = ?, plate = ?, plate_normalized = ?, plate_key = ?,
-          registration_state = ?, color = ?, vehicle_year = ?, image_url = ?
+          registration_state = ?, color = ?, trim = ?, vehicle_year = ?, image_url = ?
         WHERE id = ? AND applicant_id = ? AND status IN ('pending', 'approved')
       `).run(data.robloxUsername, data.makeModel, data.plate, normalizePlate(data.plate), key,
-        data.registrationState, data.color, data.vehicleYear, data.imageUrl, vehicleId, applicantId);
+        data.registrationState, data.color, data.trim || '', data.vehicleYear, data.imageUrl, vehicleId, applicantId);
       if (!changed.changes) throw new Error('This registration is no longer editable.');
       db.prepare(`
         INSERT INTO vehicle_registration_history (application_id, actor_id, action, details_json, created_at)
@@ -1081,6 +1107,7 @@ async function handleVehicleManagementModal(interaction, ctx) {
     const data = {
       ...draft.data.data,
       vehicleYear: Number(interaction.fields.getTextInputValue('year').trim()),
+      trim: interaction.fields.getTextInputValue('trim')?.trim() || '',
       imageUrl: interaction.fields.getTextInputValue('image').trim() || null,
     };
     const result = saveManagedVehicleEdit(ctx.db, {
@@ -1142,6 +1169,7 @@ function currentVehicleSnapshot(vehicle) {
     plate: vehicle.plate,
     registrationState: vehicle.registration_state,
     color: vehicle.color,
+    trim: vehicle.trim || '',
     vehicleYear: vehicle.vehicle_year,
     imageUrl: vehicle.image_url,
   };
@@ -1161,6 +1189,7 @@ async function updateVehicle(interaction, ctx) {
     plate: interaction.options.getString('plate') ?? vehicle.plate,
     registrationState: normalizeState(interaction.options.getString('state') ?? vehicle.registration_state),
     color: interaction.options.getString('color') ?? vehicle.color,
+    trim: interaction.options.getString('trim') ?? vehicle.trim ?? '',
     vehicleYear: interaction.options.getInteger('year') ?? vehicle.vehicle_year,
     imageUrl: removeImage ? null : imageUrl ?? vehicle.image_url,
   };
@@ -1175,9 +1204,9 @@ async function updateVehicle(interaction, ctx) {
     ctx.db.transaction(() => {
       ctx.db.prepare(`
         UPDATE vehicle_applications SET roblox_username = ?, make_model = ?, plate = ?, plate_normalized = ?, plate_key = ?,
-          registration_state = ?, color = ?, vehicle_year = ?, image_url = ? WHERE id = ? AND status = 'approved'
+          registration_state = ?, color = ?, trim = ?, vehicle_year = ?, image_url = ? WHERE id = ? AND status = 'approved'
       `).run(data.robloxUsername, data.makeModel, data.plate, normalizePlate(data.plate), key,
-        data.registrationState, data.color, data.vehicleYear, data.imageUrl, id);
+        data.registrationState, data.color, data.trim || '', data.vehicleYear, data.imageUrl, id);
       ctx.db.prepare(`
         INSERT INTO vehicle_registration_history (application_id, actor_id, action, details_json, created_at)
         VALUES (?, ?, 'updated', ?, ?)
@@ -1247,6 +1276,19 @@ async function handleVehicleCommand(interaction, ctx) {
 async function handleVehicleButton(interaction, ctx, routedCustomId = interaction.customId) {
   if (routedCustomId === 'gv:vehicle:register') return startApplication(interaction, ctx);
   if (routedCustomId === 'gv:vehicle:mine') return showMyVehicles(interaction, ctx);
+  if (routedCustomId === 'gv:vehicle:insurance') {
+    return interaction.reply({
+      content: 'Would you like to buy 48-Hour Vehicle Insurance?',
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId('gv:economy:shop:buy:00000000-0000-4000-8000-000000000003')
+          .setLabel('Confirm Buy Insurance')
+          .setEmoji('🛡️')
+          .setStyle(ButtonStyle.Primary),
+      )],
+      ephemeral: true,
+    });
+  }
   if (routedCustomId === 'gv:vehicle:delete_cancel') {
     return interaction.update(myVehiclesPayload(ctx.db, interaction.user.id));
   }

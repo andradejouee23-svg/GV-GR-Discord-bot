@@ -140,10 +140,13 @@ async function refreshRatedPanel(interaction, ctx, targetType, targetId) {
   if (targetType === 'session') {
     const session = ctx.db.prepare(`
       SELECT id, name, channel_id, message_id, started_at, panel_config_json,
-        checkin_count, last_checkin_at
-      FROM sessions WHERE id = ? AND status = 'active'
-    `).get(Number(targetId));
-    if (!session?.panel_config_json) throw new Error('The Quick Start session has ended or has no saved panel.');
+          ended_at, duration_seconds, checkin_count, last_checkin_at
+        FROM sessions WHERE id = ?
+      `).get(Number(targetId));
+      if (!session?.panel_config_json) throw new Error('The Quick Start session has no saved panel.');
+      if (session.status === 'completed') {
+        return interaction.message.edit({ components: interaction.message.components });
+      }
     const operations = require('./operations');
     const payload = operations.quickStartSessionPayload(
       ctx.db,
@@ -218,7 +221,7 @@ async function recordPanelReview(interaction, ctx, targetType, targetId) {
     const session = ctx.db.prepare('SELECT status, panel_config_json FROM sessions WHERE id = ?').get(Number(targetId));
     const hasReviewAction = session?.panel_config_json
       && JSON.parse(session.panel_config_json).extraButtons?.some((button) => button.action_value === 'review');
-    if (session?.status !== 'active' || !session.panel_config_json
+    if (!session || !['active', 'completed'].includes(session.status) || !session.panel_config_json
       || (!hasReviewAction && !getPanelReviewSettings(ctx.db, guildId, panelKey).enabled)) {
       return interaction.reply({ content: 'This session no longer accepts reviews.', ephemeral: true });
     }

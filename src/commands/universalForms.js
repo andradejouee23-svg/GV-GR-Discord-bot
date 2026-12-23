@@ -26,7 +26,6 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
-const { hasActiveInsurance } = require('./insurance');
 const { fetchGuildMember, getConfigValue, getRoleIds, hasRoleGroup, makeEmbed } = require('../utils/discord');
 
 const draftLifetimeMs = 30 * 60_000;
@@ -1744,13 +1743,6 @@ async function handleFormReviewButton(interaction, ctx) {
   }
   let grantedRole = null;
   let grantedRoleIds = [];
-  if (status === 'accepted' && isDriverLicenseVerification
-    && !hasActiveInsurance(ctx.db, interaction.guildId, submission.user_id)) {
-    return interaction.reply({
-      content: 'This driver-license form cannot be approved until the member has active vehicle insurance.',
-      ephemeral: true,
-    });
-  }
   if (status === 'accepted' && (submission.workflow_type === 'role_grant' || isDriverLicenseVerification)) {
     const result = await grantApprovedFormRole(interaction, submission, ctx.db, isDriverLicenseVerification);
     if (result.error) return interaction.reply({ content: result.error, ephemeral: true });

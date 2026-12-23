@@ -152,29 +152,7 @@ async function fetchTwitchLatest(channel, options = {}) {
     };
   }
 
-  const videos = await fetchTwitchApi('videos', {
-    ...userOptions,
-    type: 'archive',
-    first: '1',
-  }, options);
-  const video = videos[0];
-  if (!video?.id) return null;
-  return {
-    platform: 'twitch',
-    contentId: String(video.id),
-    contentUrl: video.url || `https://www.twitch.tv/${user.login || login}/video/${video.id}`,
-    contentTitle: video.title || 'Twitch video',
-    authorName: user.display_name || channel.channel_name || login,
-    authorAvatar: channel.author_avatar_url || user.profile_image_url || '',
-    thumbnailUrl: thumbnailUrl(video.thumbnail_url),
-    viewerCount: parseTwitchCount(video.view_count),
-    likeCount: null,
-    followerCount: null,
-    gameName: video.game_name || '',
-    streamId: video.stream_id || '',
-    publishedAt: video.created_at || '',
-    contentType: 'video',
-  };
+  return null;
 }
 
 module.exports = {

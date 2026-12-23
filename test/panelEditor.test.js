@@ -773,7 +773,13 @@ test('Quick Start editor saves image, dividers, and in-panel button placement', 
   }), { db: env.db });
   preview = await handlePanelEditorModal(managerInteraction(env, {
     customId: imageModal.data.custom_id,
-    fields: { getTextInputValue: (key) => key === 'image' ? 'https://example.com/session.png' : 'Session banner' },
+    fields: {
+      getTextInputValue: (key) => key === 'image'
+        ? 'https://example.com/session.png'
+        : key === 'alt'
+          ? 'Session banner'
+          : '',
+    },
     update: async (payload) => payload,
   }), { db: env.db });
 
@@ -1401,6 +1407,7 @@ test('panel editor refreshes the existing Vehicle Registration panel without cha
     'gv:vehicle:register',
     'gv:vehicle:mine',
     'gv:application:driver_license',
+    'gv:vehicle:insurance',
   ]);
 });
 

@@ -186,7 +186,9 @@ test('Testing answer clicks advance and submit once', async (t) => {
   assert.match(resultPanel, /Your result was recorded/);
   assert.match(resultPanel, /Staff were notified/);
   assert.match(resultPanel, /Publish Your Results/);
-  assert.doesNotMatch(resultPanel, new RegExp(`gv:form:open:${formId}`));
+  assert.match(resultPanel, new RegExp(`gv:form:open:${formId}`));
+  assert.match(resultPanel, /Retake Test/);
+  assert.match(resultPanel, /See Status/);
   const publishCustomId = updated.components[0].toJSON().components
     .flatMap((component) => component.components ?? [])
     .find((component) => component.custom_id?.startsWith('gv:testing_result:publish:'))?.custom_id;
@@ -1490,7 +1492,7 @@ test('universal form questions support select types, safe reorder, and duplicati
   assert.equal(db.prepare('SELECT enabled FROM universal_forms WHERE form_id = ?').get(duplicateId).enabled, 0);
 });
 
-test('Driver License linked forms require insurance and grant the configured role on approval', async (t) => {
+test('Driver License linked forms grant the configured role on approval even without active insurance', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [reviewerRoleId]);
   const driverLicenseRoleId = 'driver-license-role-id';
@@ -1581,20 +1583,6 @@ test('Driver License linked forms require insurance and grant the configured rol
     reply: async (payload) => payload,
     update: async (payload) => payload,
   };
-  let insuranceError;
-  await handleFormReviewButton({
-    ...review,
-    reply: async (payload) => { insuranceError = payload; return payload; },
-  }, { db });
-  assert.match(insuranceError.content, /active vehicle insurance/);
-  assert.equal(db.prepare('SELECT status FROM universal_form_submissions WHERE submission_id = ?')
-    .get(submissionId).status, 'pending');
-  const paidUntil = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
-  db.prepare(`
-    INSERT INTO vehicle_insurance_memberships
-      (guild_id, user_id, status, fee, paid_until, next_charge_at, created_at, updated_at)
-    VALUES (?, ?, 'active', 250, ?, ?, ?, ?)
-  `).run(guildId, memberId, paidUntil, paidUntil, now, now);
   const accepted = await handleFormReviewButton(review, { db });
   assert.equal(accepted.embeds[0].data.description.includes('ACCEPTED'), true);
   assert.deepEqual(grantedRoles, [reviewerRoleId, driverLicenseRoleId]);

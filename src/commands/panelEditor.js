@@ -20,6 +20,7 @@ const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, makeEmbed, setConfigValue, validId } = require('../utils/discord');
 const { parseDiscordEmoji } = require('../utils/emoji');
+const { acquireEditLock, releaseEditLock } = require('../utils/editLocks');
 const {
   getSocialLikeButtonSettings,
   getSocialLikeReply,
@@ -27,7 +28,7 @@ const {
   socialLikeButtonSettingKeys,
   socialLikeReplyKey,
 } = require('../utils/socialLikes');
-const { applyPanelButtonPosition } = require('../utils/panelLayout');
+const { applyPanelButtonPosition, convertEmbedPayload } = require('../utils/panelLayout');
 const {
   appendReviewButton,
   appendReviewFooter,
@@ -808,6 +809,17 @@ function socialLikeModal(db, draft) {
     );
 }
 
+async function editEditorReply(interaction, draft, payload) {
+  const originalIsV2 = interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)
+    || interaction.message?.flags?.has?.(32768)
+    || Boolean(payload?.flags & MessageFlags.IsComponentsV2);
+  if (originalIsV2 && payload?.embeds?.length) {
+    payload = convertEmbedPayload(payload, 'outside', draft?.data ?? {});
+  }
+  if (originalIsV2 && payload?.embeds) payload.embeds = [];
+  return interaction.editReply(payload);
+}
+
 function editorPreview(draft) {
   const data = draft.data;
   if (draft.panel_key === 'session_quick_start') {
@@ -855,7 +867,7 @@ function editorPreview(draft) {
       },
       {
         name: 'Template variables',
-        value: 'Move these anywhere in title, description, or footer: {{checkin_count}}, {{last_checkin}}, {{sent_at}}. A variable placed outside the footer is removed from its default footer line.',
+        value: 'Move these anywhere in title, description, or footer: {{checkin_count}}, {{last_checkin}}, {{sent_at}}, {{host}}, {{time_started}}. Variables placed outside the footer are removed from their default footer line.',
       },
     );
     return {
@@ -952,6 +964,8 @@ function editorPreview(draft) {
     checkin_count: '12',
     last_checkin: 'Not yet',
     sent_at: 'When published',
+    host: '<@123456789012345678>',
+    time_started: '<t:1766510000:f>',
   };
   let description = interpolatePanelText(data.description, previewVariables);
   if (draft.panel_key === 'ticket_citation') {
@@ -1027,7 +1041,7 @@ function editorPreview(draft) {
       new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
         .setCustomId(`gv:panel_editor:channel:${draft.draft_id}`)
         .setPlaceholder('Choose where to publish this panel')
-        .setChannelTypes(ChannelType.GuildText)
+        .setChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildForum)
         .setMinValues(1)
         .setMaxValues(1)),
     ],
@@ -1169,6 +1183,19 @@ function colorModal(draft) {
 }
 
 function imageModal(draft) {
+  if (draft.panel_key === 'session_quick_start') {
+    return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle('Quick Start Session Images')
+      .addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('Active session HTTPS image URL')
+          .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512).setValue(draft.data.imageUrl ?? '').setPlaceholder('https://example.com/session-active.png')),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('alt').setLabel('Active session image alt text')
+          .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(1000).setValue(draft.data.headerImageAltText ?? '')),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('ended-image').setLabel('Session-ended HTTPS image URL')
+          .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512).setValue(draft.data.endedImageUrl ?? '').setPlaceholder('https://example.com/session-ended.png')),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('ended-alt').setLabel('Session-ended image alt text')
+          .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(1000).setValue(draft.data.endedImageAltText ?? '')),
+      );
+  }
   return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle(draft.panel_key === 'townjobs' ? 'Town Jobs Top Image' : 'Panel Header Image')
     .addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('Image URL or server sticker ID').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512).setValue(draft.data.headerImageUrl).setPlaceholder('https://example.com/header.png or sticker ID')),
@@ -1389,7 +1416,8 @@ async function refreshExistingPanel(client, db, panelKey, data) {
   let channel;
   try { channel = await client.channels.fetch(target.channelId); }
   catch (error) { return { refreshed: false, reason: 'channel', error: error.message }; }
-  if (!channel?.isTextBased() || !channel.send) return { refreshed: false, reason: 'channel' };
+  const isForum = channel?.type === ChannelType.GuildForum;
+  if ((!channel?.isTextBased() && !isForum) || (!channel.send && !isForum)) return { refreshed: false, reason: 'channel' };
   let payload;
   try { payload = await renderPanelPayload(db, panelKey, client); }
   catch (error) {
@@ -1408,7 +1436,29 @@ async function refreshExistingPanel(client, db, panelKey, data) {
     }
   }
   try {
-    if (oldMessage?.author?.id === client.user?.id) {
+    if (isForum) {
+      let starterMessage = null;
+      if (validId(target.messageId) && validId(target.messageChannelId)) {
+        try {
+          const thread = await channel.threads.fetch(target.messageChannelId);
+          starterMessage = thread?.fetchStarterMessage ? await thread.fetchStarterMessage() : null;
+        } catch {}
+      }
+      if (starterMessage?.author?.id === client.user?.id) {
+        await starterMessage.edit(payload);
+        setConfigValue(db, target.messageKey, starterMessage.id);
+        if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, starterMessage.channel.id);
+      } else {
+        const thread = await channel.threads.create({
+          name: panelDefinitions[panelKey]?.label?.slice(0, 100) || panelKey,
+          message: { ...payload, allowedMentions: { parse: [] } },
+          reason: `Publish panel ${panelKey}`,
+        });
+        const posted = await thread.fetchStarterMessage();
+        setConfigValue(db, target.messageKey, posted.id);
+        if (target.messageChannelKey) setConfigValue(db, target.messageChannelKey, thread.id);
+      }
+    } else if (oldMessage?.author?.id === client.user?.id) {
       if (oldMessageChannel.id === channel.id) {
         await oldMessage.edit(payload);
       } else {
@@ -1441,6 +1491,7 @@ async function saveConfiguration(interaction, ctx, draft) {
       ['SESSION_QUICK_START_BUTTON_POSITION', data.buttonPosition === 'outside' ? 'outside' : 'inside'],
     ]) setConfigValue(ctx.db, key, value);
     ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
+    releaseEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
     const payload = {
       content: 'Quick Start session panel layout saved. These settings apply to the next session announcement.',
       embeds: [],
@@ -1471,6 +1522,7 @@ async function saveConfiguration(interaction, ctx, draft) {
     data.buttonPosition ?? 'auto', JSON.stringify(data.fields ?? []), data.fieldsReplace ? 1 : 0,
     JSON.stringify(data.buttonLabels), interaction.user.id, now);
   ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
+  releaseEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
   const target = panelTarget(ctx.db, draft.panel_key);
   if (target && validId(data.publishChannelId)) setConfigValue(ctx.db, target.channelKey, data.publishChannelId);
   let refreshed = { refreshed: false, reason: 'no-existing-panel' };
@@ -1494,7 +1546,22 @@ async function saveConfiguration(interaction, ctx, draft) {
 
 async function openPanelEditor(interaction, ctx) {
   if (!interaction.deferred && !interaction.replied && typeof interaction.deferReply === 'function') {
-    await interaction.deferReply({ ephemeral: true });
+    try {
+      await interaction.deferReply({ ephemeral: true });
+    } catch (error) {
+      if (error?.status !== 503 && error?.code !== 10062) throw error;
+      if (typeof interaction.reply === 'function') {
+        try {
+          await interaction.reply({
+            content: 'Discord is temporarily unavailable. Please retry `/panel-editor` in a moment.',
+            ephemeral: true,
+          });
+        } catch (replyError) {
+          console.error('Could not acknowledge Panel Editor after Discord returned 503:', replyError);
+        }
+      }
+      return;
+    }
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
   const customPanels = require('./customPanels');
@@ -1510,7 +1577,22 @@ async function openPanelEditor(interaction, ctx) {
 
 async function openPanelEditorForPanel(interaction, ctx, panelKey) {
   if (!interaction.deferred && !interaction.replied && typeof interaction.deferReply === 'function') {
-    await interaction.deferReply({ ephemeral: true });
+    try {
+      await interaction.deferReply({ ephemeral: true });
+    } catch (error) {
+      if (error?.status !== 503 && error?.code !== 10062) throw error;
+      if (typeof interaction.reply === 'function') {
+        try {
+          await interaction.reply({
+            content: 'Discord is temporarily unavailable. Please retry this panel in a moment.',
+            ephemeral: true,
+          });
+        } catch (replyError) {
+          console.error('Could not acknowledge the Panel Editor retry after Discord returned 503:', replyError);
+        }
+      }
+      return;
+    }
   }
   if (!await ensureManagement(interaction, ctx.db)) return;
   if (!panelDefinitions[panelKey]) {
@@ -1518,6 +1600,13 @@ async function openPanelEditorForPanel(interaction, ctx, panelKey) {
     return interaction.deferred && typeof interaction.editReply === 'function'
       ? interaction.editReply(payload)
       : interaction.reply({ ...payload, ephemeral: true });
+  }
+  const lock = acquireEditLock(ctx.db, 'panel_editor', panelKey, interaction.user.id);
+  if (!lock.acquired) {
+    const payload = { content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true };
+    return interaction.deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.reply(payload);
   }
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
   const draft = getDraft(ctx.db, draftId, interaction.user.id);
@@ -1573,6 +1662,10 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+  const lock = acquireEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
+  if (!lock.acquired) {
+    return interaction.reply({ content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true });
+  }
   if (match[1] === 'session_guide') {
     return interaction.reply({
       embeds: [makeEmbed(config.EMBED_COLORS.info, '📖 Quick Start Action Guide',
@@ -1622,6 +1715,7 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (match[1] === 'sections') return interaction.showModal(sectionsModal(draft));
   if (match[1] === 'cancel') {
     ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
+    releaseEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
     return interaction.update({ content: 'Panel customization cancelled. No saved configuration was changed.', embeds: [], components: [] });
   }
   return saveConfiguration(interaction, ctx, draft);
@@ -1636,6 +1730,10 @@ async function handlePanelEditorSelect(interaction, ctx) {
   if (layoutMatch) {
     const draft = getDraft(ctx.db, layoutMatch[1], interaction.user.id);
     if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+    const lock = acquireEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
+    if (!lock.acquired) {
+      return interaction.reply({ content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true });
+    }
     const [option] = interaction.values;
     const liveRatingStyle = {
       youtube_live_rating_green: 'live',
@@ -1655,7 +1753,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
       const preview = editorPreview(draft);
       preview.content = `YouTube LIVE rating saved as ${liveRatingStyle === 'live' ? 'Green goal meter' : 'Regular post meter'}. It applies to future YouTube LIVE updates.`;
       return interaction.deferred && typeof interaction.editReply === 'function'
-        ? interaction.editReply(preview)
+        ? editEditorReply(interaction, draft, preview)
         : interaction.update(preview);
     }
     const reviewStyle = {
@@ -1682,7 +1780,7 @@ async function handlePanelEditorSelect(interaction, ctx) {
       preview.content = `Rating design saved as ${reviewStyle === 'bar' ? 'Framed Meter' : 'Classic Stars'}.${refreshed.refreshed
         ? ' The published panel was updated.'
         : ' It will appear when the panel is next published.'}`;
-      if (typeof interaction.editReply === 'function') return interaction.editReply(preview);
+      if (typeof interaction.editReply === 'function') return editEditorReply(interaction, draft, preview);
       return interaction.update(preview);
     }
     if (typeof interaction.deferUpdate === 'function') {
@@ -1724,6 +1822,10 @@ async function handlePanelEditorSelect(interaction, ctx) {
   if (positionMatch) {
     const draft = getDraft(ctx.db, positionMatch[1], interaction.user.id);
     if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
+    const lock = acquireEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
+    if (!lock.acquired) {
+      return interaction.reply({ content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true });
+    }
     const [position] = interaction.values;
     if (!['inside', 'outside'].includes(position)) {
       const payload = { content: 'Choose inside or outside placement.', ephemeral: true };
@@ -1751,6 +1853,10 @@ async function handlePanelEditorSelect(interaction, ctx) {
   }
   const panelKey = interaction.values[0];
   if (!panelDefinitions[panelKey]) return interaction.reply({ content: 'That panel type is not supported.', ephemeral: true });
+  const lock = acquireEditLock(ctx.db, 'panel_editor', panelKey, interaction.user.id);
+  if (!lock.acquired) {
+    return interaction.reply({ content: 'Another manager is currently editing this panel. Wait for them to finish or choose another panel.', ephemeral: true });
+  }
   const draftId = createDraft(ctx.db, interaction.user.id, panelKey);
   const draft = getDraft(ctx.db, draftId, interaction.user.id);
   return interaction.update(editorPreview(draft));
@@ -1769,12 +1875,13 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
   const channelId = interaction.values[0];
   let channel;
   try { channel = await interaction.client.channels.fetch(channelId); } catch {}
-  if (!channel?.isTextBased() || channel.guildId !== interaction.guildId) {
-    return interaction.editReply({ content: 'Choose a text channel in this server.', embeds: [], components: [] });
+  const isForum = channel?.type === ChannelType.GuildForum;
+  if ((!channel?.isTextBased() && !isForum) || channel.guildId !== interaction.guildId) {
+    return interaction.editReply({ content: 'Choose a text, announcement, or forum channel in this server.', embeds: [], components: [] });
   }
   draft.data.publishChannelId = channel.id;
   saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-  return interaction.editReply(editorPreview(draft));
+  return editEditorReply(interaction, draft, editorPreview(draft));
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
@@ -2202,7 +2309,17 @@ async function handlePanelEditorModal(interaction, ctx) {
       }
       image = sticker.url;
     }
-    if (!isHttpsUrl(image)) return interaction.reply({ content: 'Enter a valid HTTPS image URL or a sticker ID from this server.', ephemeral: true });
+    if (draft.panel_key === 'session_quick_start') {
+      const endedImage = String(interaction.fields.getTextInputValue('ended-image') ?? '').trim();
+      const endedAlt = String(interaction.fields.getTextInputValue('ended-alt') ?? '').trim();
+      if (endedAlt.length > 1000) return interaction.reply({ content: 'Session-ended image alt text must be 1,000 characters or fewer.', ephemeral: true });
+      if (endedImage && !isHttpsUrl(endedImage)) return interaction.reply({ content: 'The session-ended image must use a valid HTTPS URL.', ephemeral: true });
+      data.endedImageUrl = endedImage;
+      data.endedImageAltText = endedImage ? endedAlt : '';
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_ENDED_IMAGE_URL', endedImage || null);
+      setConfigValue(ctx.db, 'SESSION_QUICK_START_ENDED_IMAGE_ALT_TEXT', data.endedImageAltText);
+    }
+    if (image && !isHttpsUrl(image)) return interaction.reply({ content: 'Enter a valid HTTPS image URL or a sticker ID from this server.', ephemeral: true });
     data.headerImageUrl = image;
     data.headerImageAltText = image ? altText : '';
     if (draft.panel_key === 'session_quick_start') {

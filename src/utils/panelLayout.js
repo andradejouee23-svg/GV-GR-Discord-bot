@@ -229,4 +229,4 @@ function applyPanelButtonPosition(payload, position, data = {}) {
   return payload;
 }
 
-module.exports = { applyPanelButtonPosition };
+module.exports = { applyPanelButtonPosition, convertEmbedPayload };

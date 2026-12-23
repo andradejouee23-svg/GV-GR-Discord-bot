@@ -25,6 +25,7 @@ const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const { getConfigValue, getRoleIds, makeEmbed, memberRoleIds, validId } = require('../utils/discord');
 const { parseDiscordEmoji } = require('../utils/emoji');
+const { acquireEditLock, releaseEditLock } = require('../utils/editLocks');
 
 const buttonStyles = {
   primary: ButtonStyle.Primary,
@@ -1668,6 +1669,7 @@ async function handleCustomPanelButton(interaction, ctx) {
   if (archiveConfirm) {
     const panel = panelById(ctx.db, archiveConfirm[1], interaction.guildId);
     if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    releaseEditLock(ctx.db, 'custom_panel', panel.panel_id, interaction.user.id);
     const now = new Date().toISOString();
     ctx.db.prepare('UPDATE custom_panels SET archived_at = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL')
       .run(now, now, panel.panel_id, interaction.guildId);
@@ -1705,6 +1707,15 @@ async function handleCustomPanelButton(interaction, ctx) {
   const [, action, panelId] = match;
   const panel = panelById(ctx.db, panelId, interaction.guildId);
   if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+  if (['edit', 'buttons', 'dropdown', 'image', 'layout'].includes(action)) {
+    const lock = acquireEditLock(ctx.db, 'custom_panel', panel.panel_id, interaction.user.id);
+    if (!lock.acquired) {
+      return interaction.reply({
+        content: 'Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.',
+        ephemeral: true,
+      });
+    }
+  }
   if (action === 'guide') return interaction.reply(buttonGuidePayload());
   if (action === 'edit') return interaction.showModal(panelEditModal(panel));
   if (action === 'buttons') return interaction.showModal(buttonListModal(ctx.db, panel));
@@ -1798,6 +1809,13 @@ async function handleCustomPanelSelect(interaction, ctx) {
   if (layoutMatch) {
     const panel = panelById(ctx.db, layoutMatch[2], interaction.guildId);
     if (!panel) return interaction.reply({ content: 'This custom panel is not available.', ephemeral: true });
+    const lock = acquireEditLock(ctx.db, 'custom_panel', panel.panel_id, interaction.user.id);
+    if (!lock.acquired) {
+      return interaction.reply({
+        content: 'Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.',
+        ephemeral: true,
+      });
+    }
     const [value] = interaction.values;
     const layoutType = layoutMatch[1] === 'divider' ? 'button_divider' : layoutMatch[1];
     if (layoutType === 'position' && !['inside', 'outside'].includes(value)) {
@@ -1851,6 +1869,15 @@ async function handleCustomPanelSelect(interaction, ctx) {
   }
   if (interaction.customId === 'gv:custom_panel:select') {
     const panel = panelById(ctx.db, interaction.values[0], interaction.guildId);
+    if (panel) {
+      const lock = acquireEditLock(ctx.db, 'custom_panel', panel.panel_id, interaction.user.id);
+      if (!lock.acquired) {
+        return interaction.reply({
+          content: 'Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.',
+          ephemeral: true,
+        });
+      }
+    }
     return panel
       ? interaction.update({
         ...panelPreviewPayload(ctx.db, panel, {
@@ -1868,6 +1895,16 @@ async function handleCustomPanelSelect(interaction, ctx) {
 async function handleCustomPanelModal(interaction, ctx) {
   if (!interaction.customId.startsWith('gv:custom_panel:modal:')) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const modalPanelMatch = interaction.customId.match(/^gv:custom_panel:modal:[^:]+:([a-f0-9]{32})$/);
+  if (modalPanelMatch) {
+    const lock = acquireEditLock(ctx.db, 'custom_panel', modalPanelMatch[1], interaction.user.id);
+    if (!lock.acquired) {
+      return interaction.reply({
+        content: 'Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.',
+        ephemeral: true,
+      });
+    }
+  }
   if (interaction.customId === 'gv:custom_panel:modal:create') {
     const name = interaction.fields.getTextInputValue('name').trim();
     const title = interaction.fields.getTextInputValue('title').trim();
@@ -2098,6 +2135,7 @@ async function handleCustomPanelChannelSelect(interaction, ctx) {
   }
   ctx.db.prepare('UPDATE custom_panels SET channel_id = ?, message_id = ?, updated_at = ? WHERE panel_id = ? AND guild_id = ?')
     .run(publishedChannelId, published.id, new Date().toISOString(), panel.panel_id, interaction.guildId);
+  releaseEditLock(ctx.db, 'custom_panel', panel.panel_id, interaction.user.id);
   return finish({
     content: `Custom panel **${panel.name}** was ${panel.message_id && panel.channel_id === channelId ? 'updated' : 'published'} in <#${channelId}>.${publicationNotice}`,
     embeds: [],

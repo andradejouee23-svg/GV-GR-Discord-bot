@@ -174,7 +174,7 @@ async function fetchYouTubeChannelMetadata(channelId, youtubeApiKey, { forceRefr
   );
   const channel = data.items?.[0];
   const uploadsPlaylistId = channel?.contentDetails?.relatedPlaylists?.uploads;
-  const value = {
+  let value = {
     uploadsPlaylistId,
     authorName: channel?.snippet?.title || '',
     authorAvatar: channel?.snippet?.thumbnails?.high?.url
@@ -218,6 +218,14 @@ async function fetchYouTubeLatestFromApi(channelId, youtubeApiKey) {
     publishedAt: item.publishedAt || '',
     contentType: 'video',
   };
+  const liveStatus = await fetchYouTubeLiveStatus(value.contentUrl);
+  if (liveStatus) value.contentType = liveStatus;
+  if (value.contentType === 'live') {
+    try {
+      const stats = await fetchYouTubeStats(videoId, channelId);
+      value = { ...value, ...stats };
+    } catch {}
+  }
   youtubeLatestUploadCache.set(channelId, { value, cachedAt: Date.now() });
   return value;
 }
@@ -336,7 +344,9 @@ async function fetchYouTubeLatest(channelUrl, authorAvatarUrl = '', { forceRefre
     update = parseYouTubeFeed(await feedResponse.text());
   }
   if (!update) throw new Error('YouTube returned no readable latest upload.');
-  const liveStatus = await fetchYouTubeLiveStatus(update.contentUrl);
+  const liveStatus = usedYouTubeApi && update.contentType
+    ? update.contentType
+    : await fetchYouTubeLiveStatus(update.contentUrl);
   if (liveStatus !== 'live' && (!usedYouTubeApi || !update.authorName || !update.thumbnailUrl)) {
     const oembedResponse = await fetchWithTimeout(
       `https://www.youtube.com/oembed?url=${encodeURIComponent(update.contentUrl)}&format=json`,
@@ -600,7 +610,7 @@ async function fetchTikTokLatestForChannel(db, channel) {
 }
 
 function addSocialChannel(db, guildId, platform, channelUrl, channelName, destinationChannelId,
-  channelId = '', authorAvatarUrl = '') {
+  channelId = '', authorAvatarUrl = '', streamPingRoleId = '', videoPingRoleId = '') {
   if (!['youtube', 'tiktok', 'twitch'].includes(platform)) {
     throw new Error('Choose YouTube, TikTok, or Twitch.');
   }
@@ -615,15 +625,22 @@ function addSocialChannel(db, guildId, platform, channelUrl, channelName, destin
   if (authorAvatarUrl && !/^https:\/\//i.test(authorAvatarUrl)) {
     throw new Error('The channel profile image must use a valid HTTPS URL.');
   }
+  if (streamPingRoleId && !validId(streamPingRoleId)) {
+    throw new Error('Enter a valid stream ping role ID.');
+  }
+  if (videoPingRoleId && !validId(videoPingRoleId)) {
+    throw new Error('Enter a valid YouTube video ping role ID.');
+  }
   const now = new Date().toISOString();
   const key = randomUUID().replaceAll('-', '');
   db.prepare(`
     INSERT INTO social_channels
-      (channel_key, guild_id, platform, channel_url, channel_name, author_avatar_url, destination_channel_id,
+      (channel_key, guild_id, platform, channel_url, channel_name, author_avatar_url,
+       stream_ping_role_id, video_ping_role_id, destination_channel_id,
        enabled, last_content_id, last_content_url, last_checked_at, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?)
   `).run(key, guildId, platform, channelUrl, channelName.trim(), authorAvatarUrl.trim(),
-    destinationChannelId, channelId || null, channelUrl, now, now);
+    streamPingRoleId, videoPingRoleId, destinationChannelId, channelId || null, channelUrl, now, now);
   return key;
 }
 
@@ -831,13 +848,25 @@ async function postSocialUpdate(client, db, channel, update) {
     likeReply: getSocialLikeReply(db, update.platform, likeReward, update.contentType),
   };
   const eventId = savedUpdate.eventId ?? savedUpdate.contentId;
-  const message = await destination.send(socialUpdatePayload(db, {
+  const pingRoleId = update.platform === 'twitch'
+    ? (update.contentType === 'live' ? channel.stream_ping_role_id : '')
+    : update.platform === 'youtube'
+      ? (update.contentType === 'live' ? channel.stream_ping_role_id : channel.video_ping_role_id)
+      : '';
+  const payload = socialUpdatePayload(db, {
     ...savedUpdate,
     guildId: channel.guild_id,
-  }));
+  });
+  if (pingRoleId) {
+    payload.content = `<@&${pingRoleId}>`;
+    payload.allowedMentions = { parse: [], roles: [pingRoleId] };
+  }
+  const message = await destination.send(payload);
   const now = new Date().toISOString();
-  const refreshAt = update.platform === 'youtube'
-    ? new Date(Date.parse(now) + 60 * 60 * 1000).toISOString()
+  const refreshAt = update.contentType === 'live'
+    ? new Date(Date.parse(now) + 15 * 60 * 1000).toISOString()
+    : update.platform === 'youtube'
+      ? new Date(Date.parse(now) + 60 * 60 * 1000).toISOString()
     : null;
   db.prepare(`
     INSERT INTO social_update_history
@@ -880,6 +909,7 @@ async function refreshDueYouTubeCounters(client, db, channel, now = new Date().t
         likeCount: stats.likeCount ?? update.likeCount ?? null,
         followerCount: stats.followerCount ?? update.followerCount ?? null,
         authorAvatar: stats.authorAvatar || update.authorAvatar || channel.author_avatar_url,
+        contentType: stats.contentType || update.contentType,
       };
       const destination = await client.channels.fetch(row.channel_id);
       const message = destination?.isTextBased()
@@ -899,10 +929,18 @@ async function refreshDueYouTubeCounters(client, db, channel, now = new Date().t
       }, {
         componentsV2: message.flags?.has?.(MessageFlags.IsComponentsV2) ?? false,
       }));
-      db.prepare(`
-        UPDATE social_update_history SET refreshed_at = ?, content_json = ?
-        WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
-      `).run(now, JSON.stringify(refreshedUpdate), row.guild_id, row.channel_key, row.content_id);
+      if (refreshedUpdate.contentType === 'live') {
+        db.prepare(`
+          UPDATE social_update_history SET content_json = ?, refresh_at = ?
+          WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
+        `).run(JSON.stringify(refreshedUpdate), new Date(Date.parse(now) + 15 * 60_000).toISOString(),
+          row.guild_id, row.channel_key, row.content_id);
+      } else {
+        db.prepare(`
+          UPDATE social_update_history SET refreshed_at = ?, content_json = ?
+          WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
+        `).run(now, JSON.stringify(refreshedUpdate), row.guild_id, row.channel_key, row.content_id);
+      }
     } catch (error) {
       if (error?.code === 10003 || error?.code === 10008) {
         db.prepare(`
@@ -912,6 +950,76 @@ async function refreshDueYouTubeCounters(client, db, channel, now = new Date().t
         console.warn(`YouTube update ${row.content_id} can no longer be refreshed because its Discord message is missing.`);
       } else {
         console.error(`Could not refresh YouTube counters for ${channel.channel_name}:`, error.message);
+      }
+    }
+  }
+}
+
+async function refreshDueTwitchCounters(client, db, channel, now = new Date().toISOString()) {
+  const rows = db.prepare(`
+    SELECT * FROM social_update_history
+    WHERE guild_id = ? AND channel_key = ? AND refresh_at <= ? AND refreshed_at IS NULL
+    ORDER BY refresh_at, posted_at
+  `).all(channel.guild_id, channel.channel_key, now);
+  if (!rows.length) return;
+  let latest;
+  try {
+    latest = await fetchTwitchLatest(channel);
+  } catch (error) {
+    console.error(`Could not refresh Twitch live counters for ${channel.channel_name}:`, error.message);
+    return;
+  }
+  if (!latest || latest.contentType !== 'live') {
+    const endedAt = now;
+    db.prepare(`
+      UPDATE social_update_history SET refreshed_at = ?
+      WHERE guild_id = ? AND channel_key = ? AND refreshed_at IS NULL
+        AND content_json LIKE '%"contentType":"live"%'
+        AND refresh_at <= ?
+    `).run(endedAt, channel.guild_id, channel.channel_key, now);
+    return;
+  }
+  for (const row of rows) {
+    try {
+      const update = JSON.parse(row.content_json);
+      if (update.contentType !== 'live') continue;
+      const destination = await client.channels.fetch(row.channel_id);
+      const message = destination?.isTextBased()
+        ? await destination.messages.fetch(row.message_id)
+        : null;
+      if (!message) {
+        db.prepare(`
+          UPDATE social_update_history SET refreshed_at = ?
+          WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
+        `).run(now, row.guild_id, row.channel_key, row.content_id);
+        continue;
+      }
+      const refreshedUpdate = {
+        ...update,
+        contentTitle: latest.contentTitle,
+        thumbnailUrl: latest.thumbnailUrl || update.thumbnailUrl || '',
+        viewerCount: latest.viewerCount,
+        publishedAt: latest.publishedAt || update.publishedAt,
+      };
+      await message.edit(socialUpdatePayload(db, {
+        ...refreshedUpdate,
+        guildId: row.guild_id,
+      }, {
+        componentsV2: message.flags?.has?.(MessageFlags.IsComponentsV2) ?? false,
+      }));
+      db.prepare(`
+        UPDATE social_update_history SET content_json = ?, refresh_at = ?
+        WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
+      `).run(JSON.stringify(refreshedUpdate), new Date(Date.parse(now) + 15 * 60_000).toISOString(),
+        row.guild_id, row.channel_key, row.content_id);
+    } catch (error) {
+      if (error?.code === 10003 || error?.code === 10008) {
+        db.prepare(`
+          UPDATE social_update_history SET refreshed_at = ?
+          WHERE guild_id = ? AND channel_key = ? AND content_id = ? AND refreshed_at IS NULL
+        `).run(now, row.guild_id, row.channel_key, row.content_id);
+      } else {
+        console.error(`Could not refresh Twitch live counters for ${channel.channel_name}:`, error.message);
       }
     }
   }
@@ -1099,6 +1207,9 @@ async function processSocialUpdates(client, db) {
       if (channel.platform === 'youtube') {
         await refreshDueYouTubeCounters(client, db, channel);
       }
+      if (channel.platform === 'twitch') {
+        await refreshDueTwitchCounters(client, db, channel);
+      }
       const update = channel.platform === 'youtube'
         ? await fetchYouTubeLatest(channel.channel_url, channel.author_avatar_url)
         : channel.platform === 'tiktok'
@@ -1112,56 +1223,10 @@ async function processSocialUpdates(client, db) {
         `).run(now, now, channel.channel_key, channel.guild_id);
         continue;
       }
-      if (channel.platform === 'twitch' && update.contentType === 'video' && update.publishedAt) {
-        const latestLive = db.prepare(`
-          SELECT content_json FROM social_update_history
-          WHERE guild_id = ? AND channel_key = ?
-          ORDER BY posted_at DESC LIMIT 20
-        `).all(channel.guild_id, channel.channel_key)
-          .map((row) => {
-            try { return JSON.parse(row.content_json); } catch { return null; }
-          })
-          .find((historyUpdate) => historyUpdate?.contentType === 'live'
-            && historyUpdate.publishedAt);
-        if (latestLive
-          && Date.parse(update.publishedAt) < Date.parse(latestLive.publishedAt)) {
-          db.prepare(`
-            UPDATE social_channels SET last_checked_at = ?, updated_at = ?
-            WHERE channel_key = ? AND guild_id = ?
-          `).run(now, now, channel.channel_key, channel.guild_id);
-          continue;
-        }
-      }
       const history = db.prepare(`
         SELECT content_id, content_json FROM social_update_history
         WHERE guild_id = ? AND channel_key = ? AND content_id = ?
       `).get(channel.guild_id, channel.channel_key, update.contentId);
-      if (channel.platform === 'twitch' && update.contentType === 'video'
-        && !channel.last_checked_at && !history) {
-        const channelCreatedAt = Date.parse(channel.created_at);
-        const publishedAt = Date.parse(update.publishedAt);
-        if (!Number.isFinite(publishedAt) || !Number.isFinite(channelCreatedAt)
-          || publishedAt < channelCreatedAt) {
-          db.prepare(`
-            UPDATE social_channels SET last_content_id = ?, last_content_url = ?, last_checked_at = ?, updated_at = ?
-            WHERE channel_key = ? AND guild_id = ?
-          `).run(update.contentId, update.contentUrl, now, now, channel.channel_key, channel.guild_id);
-          continue;
-        }
-      }
-      if (channel.platform === 'twitch' && update.contentType === 'video'
-        && !update.thumbnailUrl && update.streamId) {
-        const liveRows = db.prepare(`
-          SELECT content_json FROM social_update_history
-          WHERE guild_id = ? AND channel_key = ?
-          ORDER BY posted_at DESC LIMIT 20
-        `).all(channel.guild_id, channel.channel_key);
-        const liveUpdate = liveRows.map((row) => {
-          try { return JSON.parse(row.content_json); } catch { return null; }
-        }).find((candidate) => candidate?.contentType === 'live'
-          && candidate.contentId === update.streamId && candidate.thumbnailUrl);
-        if (liveUpdate) update.thumbnailUrl = liveUpdate.thumbnailUrl;
-      }
       if (history) {
         const previousUpdate = JSON.parse(history.content_json);
         if (update.contentType === 'live' && previousUpdate.contentType !== 'live') {
@@ -1216,8 +1281,8 @@ function socialChannelModal(platform) {
     ['channel-url', 'Channel URL', 512, ''],
     ['channel-name', 'Channel name', 100, ''],
     ['destination-channel', 'Destination channel ID', 20, ''],
-    ['channel-id', 'Platform channel ID (optional)', 100, ''],
     ['avatar-url', 'Channel profile image URL (optional)', 512, ''],
+    ['ping-roles', 'Ping roles: stream|YouTube video (optional)', 100, ''],
   ];
   const modal = new ModalBuilder()
     .setCustomId(`mgmt:social:modal:add:${platform}`)
@@ -1227,11 +1292,28 @@ function socialChannelModal(platform) {
       .setCustomId(id)
       .setLabel(label)
       .setStyle(TextInputStyle.Short)
-      .setRequired(!['channel-id', 'avatar-url'].includes(id))
+      .setRequired(!['channel-id', 'avatar-url', 'ping-roles'].includes(id))
       .setMaxLength(maxLength);
     modal.addComponents(new ActionRowBuilder().addComponents(input));
   }
   return modal;
+}
+
+function socialPingRolesModal() {
+  return new ModalBuilder()
+    .setCustomId('mgmt:social:modal:ping_roles')
+    .setTitle('Edit Social Ping Roles')
+    .addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder()
+        .setCustomId('channel-key').setLabel('Social channel key').setStyle(TextInputStyle.Short)
+        .setRequired(true).setMaxLength(32).setPlaceholder('Get the key with the channel list')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder()
+        .setCustomId('stream-role').setLabel('Stream ping role ID (blank removes)')
+        .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(20)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder()
+        .setCustomId('video-role').setLabel('YouTube video ping role ID (blank removes)')
+        .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(20)),
+    );
 }
 
 function manualSocialModal() {
@@ -1261,7 +1343,11 @@ function manualSocialModal() {
 function socialDashboardPayload(db, guildId) {
   const channels = getSocialChannels(db, guildId);
   const description = channels.length
-    ? channels.map((channel) => `**${channel.channel_name}** • ${channel.platform}\n<${channel.channel_url}> → <#${channel.destination_channel_id}>`).join('\n\n')
+    ? channels.map((channel) => {
+      const streamPing = channel.stream_ping_role_id ? ` • Stream ping <@&${channel.stream_ping_role_id}>` : '';
+      const videoPing = channel.video_ping_role_id ? ` • Video ping <@&${channel.video_ping_role_id}>` : '';
+      return `**${channel.channel_name}** • ${channel.platform}\n<${channel.channel_url}> → <#${channel.destination_channel_id}>${streamPing}${videoPing}`;
+    }).join('\n\n')
     : 'No YouTube, TikTok, or Twitch channels are configured.';
   const embed = {
     color: config.EMBED_COLORS.info,
@@ -1280,6 +1366,7 @@ function socialDashboardPayload(db, guildId) {
       new ButtonBuilder().setCustomId('mgmt:social:editor:tiktok').setLabel('Edit TikTok Panel').setEmoji('🎨').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('mgmt:social:editor:twitch').setLabel('Edit Twitch Panel').setEmoji('🎨').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('mgmt:social:list').setLabel('Refresh Channel List').setEmoji('🔄').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('mgmt:social:ping_roles').setLabel('Edit Ping Roles').setEmoji('🔔').setStyle(ButtonStyle.Primary),
     ),
   ];
   const removableChannels = channels.slice(0, 15);
@@ -1322,6 +1409,9 @@ async function handleSocialManagementButton(interaction, ctx) {
   if (interaction.customId === 'mgmt:social:post') {
     return interaction.showModal(manualSocialModal());
   }
+  if (interaction.customId === 'mgmt:social:ping_roles') {
+    return interaction.showModal(socialPingRolesModal());
+  }
   if (['mgmt:social:editor:youtube', 'mgmt:social:editor:tiktok', 'mgmt:social:editor:twitch']
     .includes(interaction.customId)) {
     const platform = interaction.customId.slice('mgmt:social:editor:'.length);
@@ -1351,11 +1441,13 @@ async function handleSocialManagementModal(interaction, ctx) {
     const channelUrl = interaction.fields.getTextInputValue('channel-url').trim();
     const channelName = interaction.fields.getTextInputValue('channel-name').trim();
     const destinationChannelId = interaction.fields.getTextInputValue('destination-channel').trim();
-    const channelId = interaction.fields.getTextInputValue('channel-id')?.trim() ?? '';
     const authorAvatarUrl = interaction.fields.getTextInputValue('avatar-url')?.trim() ?? '';
+    const pingParts = interaction.fields.getTextInputValue('ping-roles')?.trim().split('|').map((value) => value.trim()) ?? [];
+    const streamPingRoleId = pingParts[0] || '';
+    const videoPingRoleId = pingParts[1] || '';
     try {
       addSocialChannel(ctx.db, interaction.guildId, platform, channelUrl, channelName,
-        destinationChannelId, channelId, authorAvatarUrl);
+        destinationChannelId, '', authorAvatarUrl, streamPingRoleId, videoPingRoleId);
       return interaction.reply({
         content: `${socialPlatformLabel(platform)} channel added. Automatic checks run every 30 seconds; platform publishing delays may still apply.`,
         ephemeral: true,
@@ -1363,6 +1455,26 @@ async function handleSocialManagementModal(interaction, ctx) {
     } catch (error) {
       return interaction.reply({ content: error.message, ephemeral: true });
     }
+  }
+  if (interaction.customId === 'mgmt:social:modal:ping_roles') {
+    const channelKey = interaction.fields.getTextInputValue('channel-key').trim();
+    const streamRoleId = interaction.fields.getTextInputValue('stream-role').trim();
+    const videoRoleId = interaction.fields.getTextInputValue('video-role').trim();
+    if (streamRoleId && !validId(streamRoleId)) {
+      return interaction.reply({ content: 'Enter a valid stream ping role ID or leave it blank.', ephemeral: true });
+    }
+    if (videoRoleId && !validId(videoRoleId)) {
+      return interaction.reply({ content: 'Enter a valid YouTube video ping role ID or leave it blank.', ephemeral: true });
+    }
+    const changed = ctx.db.prepare(`
+      UPDATE social_channels
+      SET stream_ping_role_id = ?, video_ping_role_id = ?, updated_at = ?
+      WHERE channel_key = ? AND guild_id = ?
+    `).run(streamRoleId, videoRoleId, new Date().toISOString(), channelKey, interaction.guildId);
+    if (!changed.changes) {
+      return interaction.reply({ content: 'That social channel key was not found.', ephemeral: true });
+    }
+    return interaction.reply({ content: 'Social stream and video ping roles updated.', ephemeral: true });
   }
   if (interaction.customId === 'mgmt:social:modal:manual') {
     const platform = interaction.fields.getTextInputValue('platform').trim().toLowerCase();
@@ -1453,6 +1565,8 @@ async function handleSocialCommand(interaction, ctx) {
         interaction.options.getChannel('channel', true).id,
         '',
         interaction.options.getString('avatar-url') ?? '',
+        interaction.options.getRole('stream-ping-role')?.id ?? '',
+        interaction.options.getRole('video-ping-role')?.id ?? '',
       );
       return interaction.reply({ content: `Social channel added: \`${channelKey}\``, ephemeral: true });
     } catch (error) {

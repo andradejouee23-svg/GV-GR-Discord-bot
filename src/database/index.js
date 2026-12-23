@@ -237,6 +237,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       plate_key TEXT NOT NULL,
       registration_state TEXT NOT NULL,
       color TEXT NOT NULL,
+      trim TEXT NOT NULL DEFAULT '',
       vehicle_year INTEGER NOT NULL,
       image_url TEXT,
       status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied', 'revoked', 'expired')),
@@ -764,6 +765,18 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE INDEX IF NOT EXISTS panel_editor_drafts_expiry
       ON panel_editor_drafts(expires_at);
 
+    CREATE TABLE IF NOT EXISTS panel_edit_locks (
+      scope TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (scope, target_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS panel_edit_locks_expiry
+      ON panel_edit_locks(expires_at);
+
     CREATE TABLE IF NOT EXISTS custom_panels (
       panel_id TEXT PRIMARY KEY,
       guild_id TEXT NOT NULL,
@@ -853,6 +866,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       channel_url TEXT NOT NULL,
       channel_name TEXT NOT NULL,
       author_avatar_url TEXT NOT NULL DEFAULT '',
+      stream_ping_role_id TEXT NOT NULL DEFAULT '',
+      video_ping_role_id TEXT NOT NULL DEFAULT '',
       destination_channel_id TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
       last_content_id TEXT,
@@ -1278,6 +1293,12 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     if (!socialChannelColumns.has('author_avatar_url')) {
       db.exec("ALTER TABLE social_channels ADD COLUMN author_avatar_url TEXT NOT NULL DEFAULT ''");
     }
+    if (!socialChannelColumns.has('stream_ping_role_id')) {
+      db.exec("ALTER TABLE social_channels ADD COLUMN stream_ping_role_id TEXT NOT NULL DEFAULT ''");
+    }
+    if (!socialChannelColumns.has('video_ping_role_id')) {
+      db.exec("ALTER TABLE social_channels ADD COLUMN video_ping_role_id TEXT NOT NULL DEFAULT ''");
+    }
     const socialHistoryColumns = new Set(db.pragma('table_info(social_update_history)').map((column) => column.name));
     if (!socialHistoryColumns.has('content_key')) {
       db.exec('ALTER TABLE social_update_history ADD COLUMN content_key TEXT');
@@ -1315,6 +1336,8 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
           channel_url TEXT NOT NULL,
           channel_name TEXT NOT NULL,
           author_avatar_url TEXT NOT NULL DEFAULT '',
+          stream_ping_role_id TEXT NOT NULL DEFAULT '',
+          video_ping_role_id TEXT NOT NULL DEFAULT '',
           destination_channel_id TEXT NOT NULL,
           enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
           last_content_id TEXT,
@@ -1325,12 +1348,12 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
         );
         INSERT INTO social_channels (
           channel_key, guild_id, platform, channel_url, channel_name, author_avatar_url,
-          destination_channel_id, enabled, last_content_id, last_content_url,
+          stream_ping_role_id, video_ping_role_id, destination_channel_id, enabled, last_content_id, last_content_url,
           last_checked_at, created_at, updated_at
         )
         SELECT
           channel_key, guild_id, platform, channel_url, channel_name, author_avatar_url,
-          destination_channel_id, enabled, last_content_id, last_content_url,
+          stream_ping_role_id, video_ping_role_id, destination_channel_id, enabled, last_content_id, last_content_url,
           last_checked_at, created_at, updated_at
         FROM social_channels_previous;
         DROP TABLE social_channels_previous;
@@ -1372,6 +1395,11 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!giveawayRewardColumns.has('reward_role_id')) db.exec('ALTER TABLE giveaways ADD COLUMN reward_role_id TEXT');
   if (!giveawayRewardColumns.has('reward_amount')) {
     db.exec('ALTER TABLE giveaways ADD COLUMN reward_amount INTEGER NOT NULL DEFAULT 0 CHECK(reward_amount >= 0)');
+  }
+
+  const vehicleColumns = new Set(db.pragma('table_info(vehicle_applications)').map((column) => column.name));
+  if (!vehicleColumns.has('trim')) {
+    db.exec("ALTER TABLE vehicle_applications ADD COLUMN trim TEXT NOT NULL DEFAULT ''");
   }
 
   const accountColumns = new Set(db.pragma('table_info(economy_accounts)').map((column) => column.name));
@@ -1542,11 +1570,11 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!universalSubmissionColumns.has('result_status')) db.exec('ALTER TABLE universal_form_submissions ADD COLUMN result_status TEXT');
   const appealColumns = new Set(db.pragma('table_info(blacklist_appeals)').map((column) => column.name));
   if (!appealColumns.has('applicant_response')) db.exec("ALTER TABLE blacklist_appeals ADD COLUMN applicant_response TEXT NOT NULL DEFAULT ''");
-  const vehicleColumns = new Set(db.pragma('table_info(vehicle_applications)').map((column) => column.name));
-  if (!vehicleColumns.has('media_channel_id')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_channel_id TEXT');
-  if (!vehicleColumns.has('media_message_id')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_message_id TEXT');
-  if (!vehicleColumns.has('media_published_at')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_published_at TEXT');
-  if (!vehicleColumns.has('owner_deleted_at')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN owner_deleted_at TEXT');
+  const vehicleMediaColumns = new Set(db.pragma('table_info(vehicle_applications)').map((column) => column.name));
+  if (!vehicleMediaColumns.has('media_channel_id')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_channel_id TEXT');
+  if (!vehicleMediaColumns.has('media_message_id')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_message_id TEXT');
+  if (!vehicleMediaColumns.has('media_published_at')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN media_published_at TEXT');
+  if (!vehicleMediaColumns.has('owner_deleted_at')) db.exec('ALTER TABLE vehicle_applications ADD COLUMN owner_deleted_at TEXT');
   const gameTableSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'economy_games'").get()?.sql ?? '';
   if (!gameTableSql.includes("'mines'") || !gameTableSql.includes("'risk_roll'") || !gameTableSql.includes("'lucky_draw'")) {
     db.exec(`

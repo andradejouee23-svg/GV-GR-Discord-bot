@@ -177,7 +177,8 @@ test('dedicated Testing Panel validates enablement, links, grades, and persists 
   assert.match(JSON.stringify(completedPanel), /Test Passed|PASSED/);
   assert.match(JSON.stringify(completedPanel), /Great job!/);
   assert.match(JSON.stringify(completedPanel), /Publish Your Results/);
-  assert.doesNotMatch(JSON.stringify(completedPanel), /Retake Test/);
+  assert.match(JSON.stringify(completedPanel), /Retake Test/);
+  assert.match(JSON.stringify(completedPanel), /See Status/);
   assert.ok(completedPanel.components.filter((component) => component.type === 14).length >= 1);
   assert.equal(completedPanel.components.at(-1).type, 1);
   const publishCustomId = completedPanel.components.at(-1).components

@@ -138,7 +138,7 @@ test('panel posts and refreshes; applicants submit a validated application with 
   assert.equal(env.panelPosts[0].flags, MessageFlags.IsComponentsV2);
   const vehiclePanel = env.panelPosts[0].components[0].toJSON();
   assert.deepEqual(vehiclePanel.components.find((component) => component.type === 1).components.map((button) => button.label), [
-    'Register Vehicle', 'My Registered Vehicles', 'Apply for Driver License',
+    'Register Vehicle', 'My Registered Vehicles', 'Apply for Driver License', 'Buy Insurance',
   ]);
   const publicPanelText = JSON.stringify(vehiclePanel);
   assert.match(publicPanelText, /CIVILIAN VEHICLES ONLY/);
@@ -186,8 +186,9 @@ test('panel posts and refreshes; applicants submit a validated application with 
   }, { db });
   const modalJson = detailModal.toJSON();
   assert.equal(modalJson.components[0].components[0].custom_id, 'color');
-  assert.equal(modalJson.components[1].type, 18);
-  assert.equal(modalJson.components[1].component.type, 19);
+  assert.equal(modalJson.components[1].components[0].custom_id, 'trim');
+  const fileLabel = modalJson.components.find((component) => component.type === 18);
+  assert.equal(fileLabel.component.type, 19);
 
   const attachment = {
     contentType: 'image/png',
@@ -582,8 +583,12 @@ test('only management can publish an approved vehicle with a photo to Media, onc
   }), { db: env.db });
   const published = env.db.prepare('SELECT * FROM vehicle_applications WHERE id = ?').get(vehicleId);
   assert.equal(env.mediaPosts.length, 1);
-  assert.equal(env.mediaPosts[0].embeds[0].data.image.url, 'https://cdn.example.com/car.jpg');
-  assert.doesNotMatch(env.mediaPosts[0].embeds[0].data.description, /MEDIA 1/);
+  assert.equal(env.mediaPosts[0].flags, MessageFlags.IsComponentsV2);
+  const mediaJson = JSON.stringify(env.mediaPosts[0].components[0].toJSON());
+  assert.match(mediaJson, /https:\/\/cdn\.example\.com\/car\.jpg/);
+  assert.match(mediaJson, /Register Another/);
+  assert.match(mediaJson, /View My Vehicles/);
+  assert.match(mediaJson, /"type":14/);
   assert.equal(published.media_channel_id, mediaChannelId);
   assert.equal(published.media_message_id, 'media-post-1');
   assert.ok(published.media_published_at);

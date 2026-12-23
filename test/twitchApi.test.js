@@ -61,7 +61,7 @@ test('Twitch checks public LIVE status before requesting archived videos', async
   assert.equal(calls[1].options.headers['Client-Id'], env.TWITCH_CLIENT_ID);
 });
 
-test('Twitch uses the latest archived video when the channel is offline', async () => {
+test('Twitch returns no update when the channel is offline and never checks archived videos', async () => {
   const env = {
     TWITCH_CLIENT_ID: 'twitch-vod-test-client',
     TWITCH_CLIENT_SECRET: 'twitch-vod-test-secret',
@@ -81,17 +81,7 @@ test('Twitch uses the latest archived video when the channel is offline', async 
     }
     if (requestUrl.pathname === '/helix/streams') return jsonResponse({ data: [] });
     if (requestUrl.pathname === '/helix/videos') {
-      assert.equal(requestUrl.searchParams.get('type'), 'archive');
-      assert.equal(requestUrl.searchParams.get('first'), '1');
-      return jsonResponse({ data: [{
-        id: 'video-456',
-        title: 'Latest Twitch VOD',
-        url: 'https://www.twitch.tv/videos/video-456',
-        view_count: 99,
-        created_at: '2026-12-20T22:00:00Z',
-        thumbnail_url: 'https://cdn.example.com/{width}x{height}.jpg',
-        game_name: 'Greenville',
-      }] });
+      throw new Error('Twitch archived videos must not be requested');
     }
     throw new Error(`Unexpected Twitch request: ${requestUrl}`);
   };
@@ -102,11 +92,7 @@ test('Twitch uses the latest archived video when the channel is offline', async 
     author_avatar_url: '',
   }, { env, fetchImpl });
 
-  assert.equal(update.contentType, 'video');
-  assert.equal(update.contentId, 'video-456');
-  assert.equal(update.contentUrl, 'https://www.twitch.tv/videos/video-456');
-  assert.equal(update.viewerCount, 99);
-  assert.equal(update.gameName, 'Greenville');
+  assert.equal(update, null);
 });
 
 test('Twitch channel URLs reject non-channel and non-HTTPS links', async () => {

@@ -459,22 +459,9 @@ test('Twitch polling posts a live event to the configured Discord destination', 
   const staleArchiveResult = await processSocialUpdates(client, db);
   assert.deepEqual(staleArchiveResult, { posted: 0, failed: 0 });
   assert.equal(sent.length, 1);
-
-  archiveCreatedAt = '2026-12-20T23:01:00Z';
-  const newArchiveResult = await processSocialUpdates(client, db);
-  assert.deepEqual(newArchiveResult, { posted: 1, failed: 0 });
-  assert.equal(sent.length, 2);
-  assert.match(JSON.stringify(sent[1]), /GV GR New Video · GV GR/);
-  assert.match(JSON.stringify(sent[1]), /1280x720\.jpg/);
-  assert.equal(JSON.parse(db.prepare(`
-    SELECT content_json FROM social_update_history
-    WHERE guild_id = ? AND channel_key = ? AND content_id = 'archive-social'
-  `).get(guildId, db.prepare('SELECT channel_key FROM social_channels WHERE channel_url = ?')
-    .get(channelUrl).channel_key).content_json).thumbnailUrl,
-  'https://cdn.example.com/1280x720.jpg');
 });
 
-test('Twitch polling establishes an old archive baseline without announcing it', async (t) => {
+test('Twitch polling ignores archived videos and never announces them', async (t) => {
   const db = createStore(t);
   const originalClientId = process.env.TWITCH_CLIENT_ID;
   const originalClientSecret = process.env.TWITCH_CLIENT_SECRET;
@@ -541,15 +528,11 @@ test('Twitch polling establishes an old archive baseline without announcing it',
   const baseline = await processSocialUpdates(client, db);
   assert.deepEqual(baseline, { posted: 0, failed: 0 });
   assert.equal(sent.length, 0);
-  assert.equal(db.prepare('SELECT last_content_id FROM social_channels WHERE channel_key = ?')
-    .get(channel.channel_key).last_content_id, 'old-archive');
-
   archiveId = 'new-archive';
   archiveCreatedAt = new Date().toISOString();
   const newArchive = await processSocialUpdates(client, db);
-  assert.deepEqual(newArchive, { posted: 1, failed: 0 });
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].flags, require('discord.js').MessageFlags.IsComponentsV2);
+  assert.deepEqual(newArchive, { posted: 0, failed: 0 });
+  assert.equal(sent.length, 0);
 });
 
 test('YouTube likes use the configured one-time reward and update the panel counter', async (t) => {

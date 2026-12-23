@@ -20,6 +20,7 @@ const {
 } = require('discord.js');
 const config = require('../../config');
 const insuranceShopItemId = '00000000-0000-4000-8000-000000000003';
+const ECONOMY_MAX_BALANCE = 50_000_000_000;
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
 const { ensureManagement: ensureStaffManagement } = require('./staff');
 const { getTownJobOptions } = require('./townJobs');
@@ -162,6 +163,12 @@ function formatCurrency(amount) {
   return `$${new Intl.NumberFormat('en-US').format(amount)}`;
 }
 
+function isWithinEconomyBalanceLimit(...balances) {
+  return balances.every((balance) => Number.isSafeInteger(balance)
+    && balance >= 0
+    && balance <= ECONOMY_MAX_BALANCE);
+}
+
 function ensureEconomyAccount(db, userId, now = new Date().toISOString()) {
   const settings = getEconomySettings(db);
   const startingBalance = Number(settings.startingBalance ?? config.ECONOMY_STARTING_BALANCE ?? 0);
@@ -211,7 +218,7 @@ function claimDailyReward(db, userId, settings = getEconomySettings(db), now = n
     const account = ensureEconomyAccount(db, userId, nowIso);
     const cooldownHours = Number(settings.dailyRewardCooldownHours ?? 24);
     const amount = Number(settings.dailyReward ?? 0);
-    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > ECONOMY_MAX_BALANCE
       || !Number.isSafeInteger(cooldownHours) || cooldownHours < 1 || cooldownHours > 168) {
       throw new Error('Daily reward settings are invalid.');
     }
@@ -311,7 +318,7 @@ function depositToBank(db, userId, amount, description = 'Bank deposit', now = n
     if (account.wallet_balance < amount) throw new Error('You do not have enough wallet cash to make that deposit.');
     const newWallet = account.wallet_balance - amount;
     const newBank = account.bank_balance + amount;
-    if (!Number.isSafeInteger(newBank)) throw new Error('Bank balance would exceed the safe account limit.');
+    if (!isWithinEconomyBalanceLimit(newBank)) throw new Error('Bank balance cannot exceed 50 billion.');
     db.prepare('UPDATE economy_accounts SET wallet_balance = ?, bank_balance = ? WHERE user_id = ?').run(newWallet, newBank, userId);
     recordEconomyTransaction(db, { userId, type: 'bank_deposit', amount, walletAfter: newWallet, bankAfter: newBank, description, now });
     return { walletAfter: newWallet, bankAfter: newBank, amount };
@@ -325,7 +332,7 @@ function withdrawFromBank(db, userId, amount, description = 'Bank withdrawal', n
     if (account.bank_balance < amount) throw new Error('You do not have enough funds in your bank account.');
     const newWallet = account.wallet_balance + amount;
     const newBank = account.bank_balance - amount;
-    if (!Number.isSafeInteger(newWallet)) throw new Error('Wallet balance would exceed the safe account limit.');
+    if (!isWithinEconomyBalanceLimit(newWallet)) throw new Error('Wallet balance cannot exceed 50 billion.');
     db.prepare('UPDATE economy_accounts SET wallet_balance = ?, bank_balance = ? WHERE user_id = ?').run(newWallet, newBank, userId);
     recordEconomyTransaction(db, { userId, type: 'bank_withdrawal', amount, walletAfter: newWallet, bankAfter: newBank, description, now });
     return { walletAfter: newWallet, bankAfter: newBank, amount };
@@ -350,7 +357,7 @@ function transferToPlayer(db, fromUserId, toUserId, amount, description = 'Playe
     const senderWallet = sender.wallet_balance - amount;
     const recipientWallet = recipient.wallet_balance + amount;
     const transferredTotal = sender.total_transferred + amount;
-    if (!Number.isSafeInteger(recipientWallet) || !Number.isSafeInteger(transferredTotal)) throw new Error('Transfer would exceed a safe account balance limit.');
+    if (!isWithinEconomyBalanceLimit(recipientWallet) || !Number.isSafeInteger(transferredTotal)) throw new Error('Transfer would exceed the 50 billion balance limit.');
     db.prepare('UPDATE economy_accounts SET wallet_balance = ?, total_transferred = ? WHERE user_id = ?').run(senderWallet, transferredTotal, fromUserId);
     db.prepare('UPDATE economy_accounts SET wallet_balance = ? WHERE user_id = ?').run(recipientWallet, toUserId);
     recordEconomyTransaction(db, { userId: fromUserId, relatedUserId: toUserId, type: 'player_transfer', amount, walletAfter: senderWallet, bankAfter: sender.bank_balance, description, metadata: { recipientId: toUserId }, idempotencyKey: senderKey, now });
@@ -364,7 +371,7 @@ function createTransferConfirmation(db, { senderId, recipientId, amount, descrip
   if (!Number.isFinite(nowDate.getTime())) throw new Error('Transfer confirmation time is invalid.');
   if (senderId === recipientId) throw new Error('You cannot transfer money to yourself.');
   if (!validId(senderId) || !validId(recipientId)) throw new Error('Choose a valid server member.');
-  if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > ECONOMY_MAX_BALANCE) {
     throw new Error('Transfer amount must be from 1 to 1,000,000,000.');
   }
   if (typeof creationKey !== 'string' || !creationKey) throw new Error('Transfer confirmation key is missing.');
@@ -998,7 +1005,7 @@ async function reconcileClaimedCashDropMessages(client, db) {
 function createManualEconomyCashDrop(db, { channelId, amount, maxClaims, lifetimeMinutes, actorId }, now = new Date()) {
   const nowDate = now instanceof Date ? now : new Date(now);
   if (!Number.isFinite(nowDate.getTime())) throw new Error('Cash drop time is invalid.');
-  if (!validId(channelId) || !Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000
+  if (!validId(channelId) || !Number.isSafeInteger(amount) || amount < 1 || amount > ECONOMY_MAX_BALANCE
     || !Number.isSafeInteger(maxClaims) || maxClaims < 1 || maxClaims > 100
     || !Number.isSafeInteger(lifetimeMinutes) || lifetimeMinutes < 1 || lifetimeMinutes > 1440) {
     throw new Error('Cash drop channel, amount, claim limit, or lifetime is invalid.');
@@ -1574,10 +1581,10 @@ async function configureEconomy(interaction, ctx) {
   if (settingsError) return interaction.reply({ content: settingsError, ephemeral: true });
   const deliveryError = validateDeliverySettings({ deliveryMinimumReward, deliveryMaximumReward, deliveryCooldownMinutes });
   if (deliveryError) return interaction.reply({ content: deliveryError, ephemeral: true });
-  if (!Number.isSafeInteger(maximumBet) || maximumBet < 1 || maximumBet > 1_000_000_000) {
+  if (!Number.isSafeInteger(maximumBet) || maximumBet < 1 || maximumBet > ECONOMY_MAX_BALANCE) {
     return interaction.reply({ content: 'Maximum game wager must be from 1 to 1,000,000,000.', ephemeral: true });
   }
-  if (!Number.isSafeInteger(dropAmount) || dropAmount < 1 || dropAmount > 1_000_000_000
+  if (!Number.isSafeInteger(dropAmount) || dropAmount < 1 || dropAmount > ECONOMY_MAX_BALANCE
     || !Number.isSafeInteger(dropClaims) || dropClaims < 1 || dropClaims > 100
     || !Number.isSafeInteger(dropInterval) || dropInterval < 1 || dropInterval > 1440
     || !Number.isSafeInteger(dropLifetime) || dropLifetime < 1 || dropLifetime > 1440) {
@@ -3175,6 +3182,11 @@ function economyStaffComponents() {
       new ButtonBuilder().setCustomId('gv:economy:staff:game-settings').setLabel('Delivery Rush Settings').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId('mgmt:overview').setLabel('Back to Management').setStyle(ButtonStyle.Secondary),
     ),
+    new ActionRowBuilder().addComponents(
+      new UserSelectMenuBuilder()
+        .setCustomId('gv:economy:staff:reset-person-select')
+        .setPlaceholder('Select a person to reset wallet + bank balance'),
+    ),
   ];
 }
 
@@ -3328,6 +3340,29 @@ async function handleEconomyManagementButton(interaction, ctx, routedCustomId = 
   if (routedCustomId === 'mgmt:economy') {
     return interaction.reply({ embeds: [economyStaffEmbed(ctx.db)], components: economyStaffComponents(), ephemeral: true });
   }
+  const resetPerson = routedCustomId.match(/^gv:economy:staff:reset-person-confirm:([^:]+)$/);
+  if (resetPerson) {
+    const userId = resetPerson[1];
+    const result = ctx.db.transaction(() => {
+      const account = ctx.db.prepare('SELECT wallet_balance, bank_balance FROM economy_accounts WHERE user_id = ?').get(userId);
+      if (!account) return { reset: false };
+      ctx.db.prepare('UPDATE economy_accounts SET wallet_balance = 0, bank_balance = 0 WHERE user_id = ?').run(userId);
+      recordEconomyAudit(ctx.db, {
+        actorId: interaction.user.id,
+        targetId: userId,
+        action: 'person_balances_reset',
+        reason: 'Wallet and bank balances reset from Economy Management.',
+        previousValue: JSON.stringify({ wallet: account.wallet_balance, bank: account.bank_balance }),
+        newValue: JSON.stringify({ wallet: 0, bank: 0 }),
+      });
+      return { reset: true };
+    })();
+    return interaction.update({
+      embeds: [economyStaffEmbed(ctx.db)],
+      components: economyStaffComponents(),
+      content: result.reset ? `Wallet and bank balances reset for <@${userId}>.` : 'That person has no economy account to reset.',
+    });
+  }
   const productAction = routedCustomId.match(/^gv:economy:staff:product:(edit|toggle|remove|image):([a-f0-9-]{36})$/);
   if (productAction) {
     const [, action, itemId] = productAction;
@@ -3402,6 +3437,21 @@ async function handleEconomyManagementButton(interaction, ctx, routedCustomId = 
 }
 
 async function handleEconomyManagementSelect(interaction, ctx) {
+  if (interaction.customId === 'gv:economy:staff:reset-person-select') {
+    if (!await ensureManagement(interaction, ctx.db)) return;
+    const userId = interaction.values[0];
+    const account = ctx.db.prepare('SELECT wallet_balance, bank_balance FROM economy_accounts WHERE user_id = ?').get(userId);
+    const wallet = account?.wallet_balance ?? 0;
+    const bank = account?.bank_balance ?? 0;
+    return interaction.update({
+      embeds: [makeEmbed(config.EMBED_COLORS.warning, 'Confirm Person Balance Reset',
+        `<@${userId}>\n**Current wallet:** ${formatCurrency(wallet, getEconomySettings(ctx.db).currencyName)}\n**Current bank:** ${formatCurrency(bank, getEconomySettings(ctx.db).currencyName)}\n\nThis resets only this person’s wallet and bank to zero. Shop, jobs, settings, and history are preserved.`)],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`gv:economy:staff:reset-person-confirm:${userId}`).setLabel('Confirm Reset').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('gv:economy:staff:back').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+      )],
+    });
+  }
   if (interaction.customId !== 'gv:economy:staff:product-select') return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const itemId = interaction.values[0];
@@ -3685,7 +3735,7 @@ async function handleEconomyModal(interaction, ctx) {
     const rawAmount = interaction.fields.getTextInputValue('amount').trim();
     const amount = Number(rawAmount);
     const reason = interaction.fields.getTextInputValue('reason').trim();
-    if (!/^\d{1,10}$/.test(rawAmount) || !Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000 || !reason) {
+    if (!/^\d{1,12}$/.test(rawAmount) || !Number.isSafeInteger(amount) || amount < 1 || amount > ECONOMY_MAX_BALANCE || !reason) {
       return interaction.reply({ content: 'Enter a whole-dollar amount from 1 to 1,000,000,000 and a required audit reason.', ephemeral: true });
     }
     try {
@@ -3702,7 +3752,7 @@ async function handleEconomyModal(interaction, ctx) {
       return interaction.reply({ content: 'Enter a whole-dollar amount from 1 to 1,000,000,000.', ephemeral: true });
     }
     const amount = Number(rawAmount);
-    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > ECONOMY_MAX_BALANCE) {
       return interaction.reply({ content: 'Enter a whole-dollar amount from 1 to 1,000,000,000.', ephemeral: true });
     }
     try {
@@ -3726,7 +3776,7 @@ async function handleEconomyModal(interaction, ctx) {
     }
     const amount = Number(interaction.fields.getTextInputValue('amount').trim());
     const maxClaims = Number(interaction.fields.getTextInputValue('claims').trim());
-    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > ECONOMY_MAX_BALANCE
       || !Number.isSafeInteger(maxClaims) || maxClaims < 1 || maxClaims > 100) {
       return interaction.reply({ content: 'Amount must be 1–1,000,000,000 and claimants must be 1–100.', ephemeral: true });
     }
@@ -3777,8 +3827,8 @@ async function handleEconomyModal(interaction, ctx) {
     }
     const invalid = validateDeliverySettings(next);
     if (invalid) return interaction.reply({ content: invalid, ephemeral: true });
-    if (!Number.isSafeInteger(next.maximumBet) || next.maximumBet < 1 || next.maximumBet > 1_000_000_000) {
-      return interaction.reply({ content: 'Maximum game wager must be from 1 to 1,000,000,000.', ephemeral: true });
+    if (!Number.isSafeInteger(next.maximumBet) || next.maximumBet < 1 || next.maximumBet > ECONOMY_MAX_BALANCE) {
+      return interaction.reply({ content: 'Maximum game wager must be from 1 to 50 billion.', ephemeral: true });
     }
     if (!changes.length) return interaction.reply({ content: 'No game settings were changed.', ephemeral: true });
     ctx.db.transaction(() => {
@@ -3812,7 +3862,7 @@ async function handleEconomyModal(interaction, ctx) {
     }
     const workError = validateWorkSettings(next);
     if (workError) return interaction.reply({ content: workError, ephemeral: true });
-    if (!Number.isSafeInteger(next.dailyReward) || next.dailyReward < 1 || next.dailyReward > 1_000_000_000
+    if (!Number.isSafeInteger(next.dailyReward) || next.dailyReward < 1 || next.dailyReward > ECONOMY_MAX_BALANCE
       || !Number.isSafeInteger(next.dailyRewardCooldownHours) || next.dailyRewardCooldownHours < 1 || next.dailyRewardCooldownHours > 168) {
       return interaction.reply({ content: 'Daily reward amount must be 1–1,000,000,000 and cooldown must be 1–168 hours.', ephemeral: true });
     }
@@ -3831,7 +3881,7 @@ async function handleEconomyModal(interaction, ctx) {
     const stock = Number(interaction.fields.getTextInputValue('stock').trim());
     const description = interaction.fields.getTextInputValue('description').trim();
     const category = interaction.fields.getTextInputValue('category').trim() || 'General';
-    if (!name || !Number.isSafeInteger(price) || price < 1 || price > 1_000_000_000
+    if (!name || !Number.isSafeInteger(price) || price < 1 || price > ECONOMY_MAX_BALANCE
       || !Number.isSafeInteger(stock) || stock < 0 || stock > 1_000_000) {
       return interaction.reply({ content: 'Provide a product name, price from 1 to 1,000,000,000, and stock from 0 to 1,000,000.', ephemeral: true });
     }
@@ -3846,7 +3896,7 @@ async function handleEconomyModal(interaction, ctx) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const settings = getEconomySettings(ctx.db);
     const fields = {
-      'drop-amount': ['ECONOMY_CASH_DROP_AMOUNT', settings.cashDropAmount, 1, 1_000_000_000],
+      'drop-amount': ['ECONOMY_CASH_DROP_AMOUNT', settings.cashDropAmount, 1, ECONOMY_MAX_BALANCE],
       'drop-interval': ['ECONOMY_CASH_DROP_INTERVAL_MINUTES', settings.cashDropIntervalMinutes, 1, 1440],
       'drop-claims': ['ECONOMY_CASH_DROP_MAX_CLAIMS', settings.cashDropMaxClaims, 1, 100],
     };
@@ -3878,7 +3928,7 @@ async function handleEconomyModal(interaction, ctx) {
     const userId = interaction.fields.getTextInputValue('user-id').trim();
     const amount = Number(interaction.fields.getTextInputValue('amount').trim());
     const reason = interaction.fields.getTextInputValue('reason').trim();
-    if (!validId(userId) || !Number.isSafeInteger(amount) || amount === 0 || Math.abs(amount) > 1_000_000_000 || !reason) {
+    if (!validId(userId) || !Number.isSafeInteger(amount) || amount === 0 || Math.abs(amount) > ECONOMY_MAX_BALANCE || !reason) {
       return interaction.reply({ content: 'Provide a valid Discord user ID, nonzero signed whole amount (up to 1,000,000,000), and audit reason.', ephemeral: true });
     }
     try {

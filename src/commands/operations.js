@@ -174,7 +174,7 @@ function sessionQuickStartTitle(value) {
   return normalizeSessionQuickStartName(value);
 }
 
-function sessionVariableValues(checkinCount, lastCheckinAt, sentAt = null) {
+function sessionVariableValues(checkinCount, lastCheckinAt, sentAt = null, hostId = null, startedAt = null) {
   const lastCheckin = lastCheckinAt
     ? new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/New_York',
@@ -188,27 +188,31 @@ function sessionVariableValues(checkinCount, lastCheckinAt, sentAt = null) {
     : 'Not yet';
   const sentTimestamp = sentAt ? Math.floor(Date.parse(sentAt) / 1000) : null;
   const sentTime = Number.isSafeInteger(sentTimestamp) ? `<t:${sentTimestamp}:f>` : 'When published';
+  const startedTimestamp = startedAt ? Math.floor(Date.parse(startedAt) / 1000) : null;
+  const startedTime = Number.isSafeInteger(startedTimestamp) ? `<t:${startedTimestamp}:f>` : 'When started';
   return {
     checkin_count: Number(checkinCount || 0).toLocaleString('en-US'),
     last_checkin: lastCheckin,
     sent_at: sentTime,
+    host: hostId ? `<@${hostId}>` : 'When started',
+    time_started: startedTime,
   };
 }
 
 function renderSessionTemplate(template, variables) {
-  return String(template ?? '').replace(/\{\{\s*(checkin_count|last_checkin|sent_at)\s*\}\}/gi,
+  return String(template ?? '').replace(/\{\{\s*(checkin_count|last_checkin|sent_at|host|time_started)\s*\}\}/gi,
     (_token, name) => variables[name.toLowerCase()]);
 }
 
 function sessionTemplateVariables(...templates) {
   const source = templates.join('\n');
-  return new Set([...source.matchAll(/\{\{\s*(checkin_count|last_checkin|sent_at)\s*\}\}/gi)]
+  return new Set([...source.matchAll(/\{\{\s*(checkin_count|last_checkin|sent_at|host|time_started)\s*\}\}/gi)]
     .map((match) => match[1].toLowerCase()));
 }
 
-function sessionFooterText(baseFooter, checkinCount, lastCheckinAt, sentAt = null, placedVariables = new Set()) {
+function sessionFooterText(baseFooter, checkinCount, lastCheckinAt, sentAt = null, placedVariables = new Set(), hostId = null, startedAt = null) {
   const base = String(baseFooter ?? '').split('\n\nCheck-ins:')[0].trim();
-  const variables = sessionVariableValues(checkinCount, lastCheckinAt, sentAt);
+  const variables = sessionVariableValues(checkinCount, lastCheckinAt, sentAt, hostId, startedAt);
   const footer = renderSessionTemplate(base, variables);
   const lines = [];
   if (!placedVariables.has('checkin_count')) lines.push(`Check-ins: ${variables.checkin_count}`);
@@ -305,6 +309,8 @@ function getSessionQuickStartDefaultsFromConfig() {
     dividerEnabled: false,
     joinEnabled: true,
     headerImageAltText: '',
+    endedImageUrl: '',
+    endedImageAltText: '',
     headerImagePosition: 'top',
     imageDividerEnabled: false,
     titleDividerEnabled: false,
@@ -335,6 +341,8 @@ function getSessionQuickStartDefaults(db) {
     dividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_DIVIDER_ENABLED'),
     joinEnabled: getConfigValue(db, 'SESSION_QUICK_START_JOIN_ENABLED'),
     headerImageAltText: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_ALT_TEXT'),
+    endedImageUrl: getConfigValue(db, 'SESSION_QUICK_START_ENDED_IMAGE_URL'),
+    endedImageAltText: getConfigValue(db, 'SESSION_QUICK_START_ENDED_IMAGE_ALT_TEXT'),
     headerImagePosition: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_POSITION'),
     imageDividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_IMAGE_DIVIDER_ENABLED'),
     titleDividerEnabled: getConfigValue(db, 'SESSION_QUICK_START_TITLE_DIVIDER_ENABLED'),
@@ -361,6 +369,8 @@ function getSessionQuickStartDefaults(db) {
     dividerEnabled: saved.dividerEnabled === null ? defaults.dividerEnabled : Boolean(saved.dividerEnabled),
     joinEnabled: saved.joinEnabled === null ? defaults.joinEnabled : Boolean(saved.joinEnabled),
     headerImageAltText: saved.headerImageAltText ?? defaults.headerImageAltText,
+    endedImageUrl: String(saved.endedImageUrl ?? '').trim(),
+    endedImageAltText: String(saved.endedImageAltText ?? '').trim(),
     headerImagePosition: ['top', 'bottom'].includes(saved.headerImagePosition) ? saved.headerImagePosition : defaults.headerImagePosition,
     imageDividerEnabled: saved.imageDividerEnabled === null ? defaults.imageDividerEnabled : Boolean(saved.imageDividerEnabled),
     titleDividerEnabled: saved.titleDividerEnabled === null ? defaults.titleDividerEnabled : Boolean(saved.titleDividerEnabled),
@@ -377,8 +387,9 @@ function getSessionQuickStartDefaults(db) {
 }
 
 function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, lastCheckinAt, sentAt) {
+  const session = db.prepare('SELECT host_id, started_at FROM sessions WHERE id = ?').get(sessionId);
   const variables = {
-    ...sessionVariableValues(checkinCount, lastCheckinAt, sentAt),
+    ...sessionVariableValues(checkinCount, lastCheckinAt, sentAt, session?.host_id, session?.started_at ?? sentAt),
     ...require('./panelReviews').reviewTemplateVariables(
       db, config.SERVER_ID, 'session_quick_start', 'session', sessionId,
     ),
@@ -406,6 +417,8 @@ function quickStartSessionPayload(db, sessionId, panelConfig, checkinCount, last
     lastCheckinAt,
     sentAt,
     placedVariables,
+    session?.host_id,
+    session?.started_at ?? sentAt,
   );
   const embed = (title
     ? makeEmbed(panelConfig.color, title, description || ' ')
@@ -861,6 +874,15 @@ async function endSession(interaction, ctx) {
     `**SESSION CONCLUDED**\n\n🎙️ **${session.name}**\n👤 **Host:** <@${session.host_id}>\n🕒 **Started:** ${unixTime(session.started_at)}\n🏁 **Ended:** ${unixTime(endedAt)}\n⏱️ **Duration:** ${formatDuration(durationSeconds)}`)
     .setFooter({ text: 'GREENVILLE ROLEPLAY • Session announcement' })
     .setTimestamp(new Date(endedAt));
+  const defaults = getSessionQuickStartDefaults(ctx.db);
+  if (defaults.endedImageUrl) embed.setImage(defaults.endedImageUrl);
+  const panelReviews = require('./panelReviews');
+  const reviewSettings = panelReviews.getPanelReviewSettings(ctx.db, config.SERVER_ID, 'session_quick_start');
+  const reviewComponents = reviewSettings.enabled
+    ? [new ActionRowBuilder().addComponents(panelReviews.reviewButton(
+      ctx.db, config.SERVER_ID, 'session_quick_start', 'session', String(session.id),
+    ))]
+    : [];
   let originalUpdated = false;
   if (session.channel_id && session.message_id) {
     try {
@@ -868,7 +890,7 @@ async function endSession(interaction, ctx) {
       const message = channel?.isTextBased() ? await channel.messages.fetch(session.message_id) : null;
       if (message && message.author?.id === interaction.client.user?.id) {
         const defaults = getSessionQuickStartDefaults(ctx.db);
-        const payload = applyPanelButtonPosition({ embeds: [embed], components: [] },
+        const payload = applyPanelButtonPosition({ embeds: [embed], components: reviewComponents },
           isComponentsV2Message(message) ? 'inside' : defaults.buttonPosition, {
             headerImageUrl: defaults.imageUrl ?? '',
             headerImageAltText: defaults.headerImageAltText,
@@ -885,7 +907,10 @@ async function endSession(interaction, ctx) {
     }
   }
   if (!originalUpdated) {
-    await sendToChannel(interaction.client, getConfigValue(ctx.db, 'SESSION_CHANNEL_ID'), { embeds: [embed] });
+    await sendToChannel(interaction.client, getConfigValue(ctx.db, 'SESSION_CHANNEL_ID'), {
+      embeds: [embed],
+      components: reviewComponents,
+    });
   }
   return interaction.reply({ content: `Session #${session.id} ended. Duration: **${formatDuration(durationSeconds)}**.`, ephemeral: true });
 }

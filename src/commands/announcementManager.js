@@ -60,6 +60,9 @@ function newDraftData(hostId = null) {
     buttons: [],
     destinationChannelId: null,
     mentionEveryone: false,
+    buttonPosition: 'outside',
+    imageDividerEnabled: false,
+    buttonDividerEnabled: false,
   };
 }
 
@@ -318,6 +321,42 @@ function buildAnnouncementComponents(data, draftId, guildId, { preview = false, 
   return buttons.length ? [new ActionRowBuilder().addComponents(...buttons.slice(0, 5))] : [];
 }
 
+function announcementLayoutPayload(draft) {
+  const data = draft.data;
+  return {
+    content: 'Choose how the announcement panel should be laid out.',
+    embeds: [],
+    components: [
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:ann:layout_position:${draft.id}`)
+        .setPlaceholder('Button placement')
+        .addOptions([
+          { label: 'Inside the panel', value: 'inside', default: data.buttonPosition === 'inside' },
+          { label: 'Outside the panel', value: 'outside', default: data.buttonPosition !== 'inside' },
+        ])),
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:ann:layout_image_divider:${draft.id}`)
+        .setPlaceholder('Divider after image')
+        .addOptions([
+          { label: 'Show divider', value: 'on', default: Boolean(data.imageDividerEnabled) },
+          { label: 'No divider', value: 'off', default: !data.imageDividerEnabled },
+        ])),
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`gv:ann:layout_button_divider:${draft.id}`)
+        .setPlaceholder('Divider before buttons')
+        .addOptions([
+          { label: 'Show divider', value: 'on', default: Boolean(data.buttonDividerEnabled) },
+          { label: 'No divider', value: 'off', default: !data.buttonDividerEnabled },
+        ])),
+      new ActionRowBuilder().addComponents(new ButtonBuilder()
+        .setCustomId(`gv:ann:edit:${draft.id}`)
+        .setLabel('Back to Editor')
+        .setStyle(ButtonStyle.Secondary)),
+    ],
+    ephemeral: true,
+  };
+}
+
 function buttonTargetSummary(button) {
   if (button.type === 'link') return button.target || 'URL not set';
   if (button.type === 'channel') return `<#${button.target}>`;
@@ -340,6 +379,7 @@ function editorPayload(draft) {
       { label: 'Edit title, description, image, and color', value: 'content' },
       { label: 'Edit additional sections', value: 'sections' },
       { label: 'Manage buttons', value: 'buttons' },
+      { label: 'Choose panel layout', value: 'layout' },
       { label: 'Set destination channel', value: 'destination' },
       { label: `Toggle @everyone (${data.mentionEveryone ? 'on' : 'off'})`, value: 'mention' },
     );
@@ -502,12 +542,21 @@ function previewPayload(draft, guildId) {
     new ButtonBuilder().setCustomId(`gv:ann:edit:${draft.id}`).setLabel('Edit').setEmoji('✏️').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`gv:ann:publish:${draft.id}`).setLabel('Publish').setEmoji('📣').setStyle(ButtonStyle.Primary),
   );
-  return {
+  let payload = {
     content: `**Preview** · ${templateLabels[data.template] ?? 'Announcement'} · Destination: ${data.destinationChannelId ? `<#${data.destinationChannelId}>` : 'not selected'}${data.mentionEveryone ? ' · @everyone enabled' : ''}`,
     embeds: [buildAnnouncementEmbed(data, { guildId })],
     components: [...announcementButtons, controls],
     ephemeral: true,
   };
+  payload = applyPanelButtonPosition(payload, draft.data.buttonPosition ?? 'outside', {
+    headerImageUrl: draft.data.imageUrl ?? '',
+    headerImageAltText: '',
+    headerImagePosition: 'top',
+    imageDividerEnabled: Boolean(draft.data.imageDividerEnabled),
+    buttonDividerEnabled: Boolean(draft.data.buttonDividerEnabled),
+  });
+  payload.ephemeral = true;
+  return payload;
 }
 
 function confirmationPayload(draft, guildId) {
@@ -600,6 +649,7 @@ async function handleEditorSelect(interaction, ctx, draft) {
   if (selection === 'content') return interaction.showModal(editorModal(draft, 'content'));
   if (selection === 'sections') return interaction.showModal(editorModal(draft, 'sections'));
   if (selection === 'buttons') return replyOrUpdate(interaction, editorButtonMenu(draft));
+  if (selection === 'layout') return replyOrUpdate(interaction, announcementLayoutPayload(draft));
   if (selection === 'destination') {
     const channelMenu = new ChannelSelectMenuBuilder().setCustomId(`gv:ann:destination:${draft.id}`)
       .setPlaceholder('Choose the announcement channel').setChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
@@ -760,13 +810,21 @@ async function publishAnnouncement(interaction, ctx, draft) {
       payload.content = undefined;
     }
     const defaults = require('./operations').getSessionQuickStartDefaults(ctx.db);
-    payload = applyPanelButtonPosition(payload, defaults.buttonPosition, {
+    payload = applyPanelButtonPosition(payload, draft.data.buttonPosition ?? defaults.buttonPosition, {
       headerImageUrl: draft.data.imageUrl ?? '',
       headerImageAltText: defaults.imageUrl === draft.data.imageUrl ? defaults.headerImageAltText : '',
       headerImagePosition: defaults.headerImagePosition,
-      imageDividerEnabled: defaults.imageDividerEnabled,
-      buttonDividerEnabled: defaults.buttonDividerEnabled,
+      imageDividerEnabled: draft.data.imageDividerEnabled ?? defaults.imageDividerEnabled,
+      buttonDividerEnabled: draft.data.buttonDividerEnabled ?? defaults.buttonDividerEnabled,
       compactText: defaults.compactText,
+    });
+  } else {
+    payload = applyPanelButtonPosition(payload, draft.data.buttonPosition ?? 'outside', {
+      headerImageUrl: draft.data.imageUrl ?? '',
+      headerImageAltText: '',
+      headerImagePosition: 'top',
+      imageDividerEnabled: Boolean(draft.data.imageDividerEnabled),
+      buttonDividerEnabled: Boolean(draft.data.buttonDividerEnabled),
     });
   }
   let message;
@@ -829,6 +887,23 @@ async function handleButtonInteraction(interaction, ctx, draft) {
 
 async function handleSelectInteraction(interaction, ctx, draft) {
   const customId = interaction.customId;
+  if (customId.startsWith('gv:ann:layout_position:')) {
+    const position = interaction.values[0];
+    if (!['inside', 'outside'].includes(position)) return replyOrUpdate(interaction, { content: 'Choose inside or outside button placement.', components: [] });
+    draft.data.buttonPosition = position;
+    saveDraft(ctx.db, draft);
+    return replyOrUpdate(interaction, announcementLayoutPayload(draft));
+  }
+  if (customId.startsWith('gv:ann:layout_image_divider:')) {
+    draft.data.imageDividerEnabled = interaction.values[0] === 'on';
+    saveDraft(ctx.db, draft);
+    return replyOrUpdate(interaction, announcementLayoutPayload(draft));
+  }
+  if (customId.startsWith('gv:ann:layout_button_divider:')) {
+    draft.data.buttonDividerEnabled = interaction.values[0] === 'on';
+    saveDraft(ctx.db, draft);
+    return replyOrUpdate(interaction, announcementLayoutPayload(draft));
+  }
   if (customId.startsWith('gv:ann:template:')) return handleTemplateSelect(interaction, ctx, draft);
   if (customId.startsWith('gv:ann:host:')) {
     const hostId = interaction.values[0];
@@ -950,7 +1025,20 @@ async function handleRoleButton(interaction, ctx) {
     && draft.data.buttons.some((button) => button.type === 'role' && button.target === roleId);
   const role = roleConfigured ? await interaction.guild.roles.fetch(roleId).catch(() => null) : null;
   if (!role) return interaction.reply(response({ content: 'This role contact action is no longer available.' }));
-  return interaction.reply({ content: `Contact role: <@&${roleId}>`, allowedMentions: { parse: [] }, ephemeral: true });
+  if (!interaction.guild.members.me?.permissions?.has(PermissionFlagsBits.ManageRoles)) {
+    return interaction.reply({ content: 'I need the Manage Roles permission to grant this role.', ephemeral: true });
+  }
+  if (interaction.guild.members.me.roles.highest.comparePositionTo(role) <= 0) {
+    return interaction.reply({ content: 'My highest role must be above this role to grant it.', ephemeral: true });
+  }
+  try {
+    const member = interaction.member ?? await interaction.guild.members.fetch(interaction.user.id);
+    await member.roles.add(role, `Announcement role button ${draftId}`);
+  } catch (error) {
+    console.error(`Could not grant announcement role ${roleId}:`, error.message);
+    return interaction.reply({ content: 'I could not grant that role. Check the bot permissions and role position.', ephemeral: true });
+  }
+  return interaction.reply({ content: `Role granted: <@&${roleId}>`, allowedMentions: { parse: [] }, ephemeral: true });
 }
 
 function publishedButtonDraft(db, draftId, buttonIndex, expectedType) {
