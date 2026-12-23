@@ -94,9 +94,10 @@ test('selecting Components V2 business panels opens a separate private editor re
       followUp: async (payload) => { privateEditor = payload; return payload; },
     }), { db: env.db });
 
-    assert.deepEqual(selectorUpdate.embeds, []);
-    assert.deepEqual(selectorUpdate.components, []);
-    assert.match(selectorUpdate.content, /editor opened in a private panel below/);
+    assert.equal('content' in selectorUpdate, false);
+    assert.equal('embeds' in selectorUpdate, false);
+    assert.ok(selectorUpdate.flags & MessageFlags.IsComponentsV2);
+    assert.ok(JSON.stringify(selectorUpdate.components).includes('editor opened in a private panel below'));
     assert.ok(privateEditor.flags & MessageFlags.IsComponentsV2);
     assert.ok(privateEditor.flags & MessageFlags.Ephemeral);
     assert.ok(privateEditor.components.length > 0);
@@ -236,7 +237,7 @@ test('Panel Editor acknowledges its command before checking management access', 
     ...managerInteraction(env),
     commandName: 'panel-editor',
     deferReply: async function deferReply(options) {
-      assert.deepEqual(options, { ephemeral: true });
+      assert.deepEqual(options, { flags: MessageFlags.Ephemeral });
       this.deferred = true;
       acknowledged = true;
     },

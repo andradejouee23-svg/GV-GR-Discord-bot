@@ -71,33 +71,41 @@ function createSampleBusiness(db, overrides = {}) {
 test('business creation validates required HTTPS media and unique server names', (t) => {
   const db = createEnvironment(t);
   assert.equal(createBusiness(db, {
-    guildId, ownerId, name: 'Missing Banner',
+    guildId, ownerId, name: 'Missing Logo',
   }).ok, false);
   assert.equal(createBusiness(db, {
-    guildId, ownerId, name: 'Bad Banner', bannerUrl: 'http://example.com/banner.png',
+    guildId, ownerId, name: 'Bad Logo', logoUrl: 'http://example.com/logo.png',
   }).ok, false);
+  assert.equal(createBusiness(db, {
+    guildId, ownerId: `${ownerId}-other`, name: 'Logo Without Header',
+    logoUrl: 'https://example.com/logo.png',
+  }).ok, true);
 
   const created = createSampleBusiness(db, { name: '  Greenville   Market ' });
   assert.equal(created.name, 'Greenville Market');
   assert.equal(createBusiness(db, {
-    guildId, ownerId, name: 'greenville market', bannerUrl: 'https://example.com/other.png',
+    guildId, ownerId, name: 'greenville market',
+    bannerUrl: 'https://example.com/other.png', logoUrl: 'https://example.com/other-logo.png',
   }).error, 'A business with that name already exists in this server.');
   assert.equal(createBusiness(db, {
-    guildId, ownerId, name: 'Second Market', bannerUrl: 'https://example.com/second.png',
+    guildId, ownerId, name: 'Second Market',
+    bannerUrl: 'https://example.com/second.png', logoUrl: 'https://example.com/second-logo.png',
   }).ok, true);
   assert.equal(createBusiness(db, {
-    guildId, ownerId, name: 'Third Market', bannerUrl: 'https://example.com/third.png',
+    guildId, ownerId, name: 'Third Market',
+    bannerUrl: 'https://example.com/third.png', logoUrl: 'https://example.com/third-logo.png',
   }).ok, true);
   assert.match(createBusiness(db, {
-    guildId, ownerId, name: 'Fourth Market', bannerUrl: 'https://example.com/fourth.png',
+    guildId, ownerId, name: 'Fourth Market',
+    bannerUrl: 'https://example.com/fourth.png', logoUrl: 'https://example.com/fourth-logo.png',
   }).error, /up to 3 businesses/);
   assert.equal(createBusiness(db, {
     guildId: `${guildId}-other`, ownerId, name: 'Greenville Market',
-    bannerUrl: 'https://example.com/other.png',
+    bannerUrl: 'https://example.com/other.png', logoUrl: 'https://example.com/other-logo.png',
   }).ok, true);
 });
 
-test('business editing lock serializes editors and expires safely', (t) => {
+test('business edit sessions do not block other owner sessions', (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
   const now = new Date('2027-01-01T00:00:00.000Z');
@@ -107,9 +115,9 @@ test('business editing lock serializes editors and expires safely', (t) => {
   assert.equal(first.acquired, true);
   assert.equal(acquireBusinessLock(db, {
     lockType: 'edit', businessId: business.business_id, actorId: workerId, token: 'second-token',
-  }, new Date(now.getTime() + 1000)).acquired, false);
+  }, new Date(now.getTime() + 1000)).acquired, true);
   assert.equal(releaseBusinessLock(db, {
-    lockType: 'edit', businessId: business.business_id, token: 'first-token',
+    lockType: 'edit', businessId: business.business_id, token: 'second-token',
   }), true);
   assert.equal(acquireBusinessLock(db, {
     lockType: 'edit', businessId: business.business_id, actorId: workerId, token: 'second-token',
@@ -390,7 +398,7 @@ test('ratings are updatable per user and public panels render business variables
     data: { ...panelEditor.getPanelEditorConfig(db, 'business_listing'), currentBusinessId: business.business_id },
   }, db);
   assert.equal(editorPreview.flags, 32768);
-  assert.ok(editorPreview.components.length <= 5);
+  assert.ok(editorPreview.components.length <= 10);
   assert.equal('content' in editorPreview, false);
   assert.match(JSON.stringify(editorPreview), /\{\{business_id\}\}/);
   assert.match(JSON.stringify(editorPreview), /\{\{business_desc\}\}/);

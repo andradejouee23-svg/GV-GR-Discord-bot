@@ -6,6 +6,10 @@ const { applicationCommands } = require('./applications');
 
 const commandBuilders = [
   new SlashCommandBuilder()
+    .setName('business')
+    .setDescription('Publish or refresh the GV GR Business Hub (management).')
+    .addSubcommand((subcommand) => subcommand.setName('panel').setDescription('Publish or refresh the public Business Create / Manage Hub.')),
+  new SlashCommandBuilder()
     .setName('staff-panel')
     .setDescription('Post or refresh the GV GR staff duty panel.'),
   new SlashCommandBuilder()
@@ -146,6 +150,7 @@ const commandBuilders = [
           { name: 'Vehicle registration panel', value: 'VEHICLE_REGISTRATION_CHANNEL_ID' },
           { name: 'Vehicle application review', value: 'VEHICLE_REVIEW_CHANNEL_ID' },
           { name: 'Insurance notifications', value: 'INSURANCE_NOTIFICATION_CHANNEL_ID' },
+          { name: 'Business open announcements', value: 'BUSINESS_OPEN_ALERT_CHANNEL_ID' },
           { name: 'Approved vehicle media', value: 'VEHICLE_MEDIA_CHANNEL_ID' },
           { name: 'Public citation tickets', value: 'TICKET_CHANNEL_ID' },
           { name: 'Welcome messages', value: 'WELCOME_CHANNEL_ID' },
@@ -164,6 +169,7 @@ const commandBuilders = [
           { name: 'Management', value: 'management' },
           { name: 'Owners', value: 'owners' },
           { name: 'Driver License', value: 'driver_license' },
+          { name: 'Business Employee', value: 'business_employee' },
         ))
       .addStringOption((option) => option.setName('action').setDescription('Add or remove this role').setRequired(true)
         .addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' }))

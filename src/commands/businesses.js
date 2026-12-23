@@ -20,6 +20,7 @@ const {
 } = require('discord.js');
 const { randomBytes, randomUUID } = require('node:crypto');
 const config = require('../../config');
+const { ensureManagement } = require('./staff');
 const {
   acquireBusinessLock,
   applyForBusinessJob,
@@ -170,9 +171,11 @@ function businessPublicPayload(db, businessId, {
     container.addMediaGalleryComponents(bannerGallery);
     if (settings.imageDividerEnabled) container.addSeparatorComponents(separator());
   }
-  const title = safeText(interpolate(settings.title || '{{business_name}}', renderedVariables), 240);
-  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
-  if (settings.titleDividerEnabled) container.addSeparatorComponents(separator());
+  const title = safeText(interpolate(settings.title === undefined ? '{{business_name}}' : settings.title, renderedVariables), 240);
+  if (title) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
+    if (settings.titleDividerEnabled) container.addSeparatorComponents(separator());
+  }
   const status = business.status === 'open' ? '🟢 Open' : '🔴 Closed';
   const profileInfo = [
     `**Owner:** <@${business.owner_id}>`,
@@ -219,8 +222,10 @@ function businessPublicPayload(db, businessId, {
     if (settings.imageDividerEnabled) container.addSeparatorComponents(separator());
     container.addMediaGalleryComponents(bannerGallery);
   }
+  const ratingStars = '★'.repeat(Math.round((businessData.business_rating_stars === 'Not rated yet' ? 0 : Number.parseFloat(businessData.business_rating_stars)) || 0));
+  const ratingEmpty = '☆'.repeat(5 - ratingStars.length);
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-    `**Rating:** ${businessData.business_rating_percent}% (${businessData.business_rating_stars}, ${businessData.business_rating_count} ratings)`,
+    `**Rating:** ${ratingStars}${ratingEmpty} ${businessData.business_rating_percent}% (${businessData.business_rating_stars}, ${businessData.business_rating_count} ratings)`,
   ));
   if (includeVariableGuide) {
     container.addSeparatorComponents(separator());
@@ -259,8 +264,17 @@ function hubPayload(db, { preview = false, settingsOverride = null } = {}) {
     ? Number.parseInt(colorHex.replace(/^#/, ''), 16)
     : config.EMBED_COLORS.management;
   const container = new ContainerBuilder().setAccentColor(color);
+  const headerImage = settings.headerImageUrl && /^https:\/\//i.test(settings.headerImageUrl)
+    ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder()
+      .setURL(settings.headerImageUrl)
+      .setDescription(settings.headerImageAltText || 'Business Hub header image'))
+    : null;
+  if (headerImage && settings.headerImagePosition !== 'bottom') {
+    container.addMediaGalleryComponents(headerImage);
+    if (settings.imageDividerEnabled) container.addSeparatorComponents(separator());
+  }
   const title = safeText(interpolate(settings.title, {}), 240);
-  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
+  if (title) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
   if (settings.titleDividerEnabled) container.addSeparatorComponents(separator());
   const description = safeText(interpolate(settings.description, {}));
   const body = [
@@ -270,9 +284,13 @@ function hubPayload(db, { preview = false, settingsOverride = null } = {}) {
   ].filter(Boolean).join('\n\n');
   if (body) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
   if (settings.dividerEnabled) container.addSeparatorComponents(separator());
+  if (headerImage && settings.headerImagePosition === 'bottom') {
+    if (settings.imageDividerEnabled) container.addSeparatorComponents(separator());
+    container.addMediaGalleryComponents(headerImage);
+  }
   const rows = [new ActionRowBuilder().addComponents(
     makeButton('Create a Business', customId('create'), ButtonStyle.Success, '🏢', preview),
-    makeButton('Manage My Business', customId('manage'), ButtonStyle.Primary, '🛠️', preview),
+    makeButton('Manage Business', customId('manage'), ButtonStyle.Primary, '🛠️', preview),
   )];
   if (settings.buttonDividerEnabled) container.addSeparatorComponents(separator());
   if (settings.buttonPosition === 'outside') {
@@ -327,7 +345,6 @@ function dashboardRows(businessId, sessionId, business) {
     new ActionRowBuilder().addComponents(
       button('Edit Profile', 'edit_profile', ButtonStyle.Primary, '✏️'),
       button('Edit Images', 'edit_images', ButtonStyle.Secondary, '🖼️'),
-      button('Business Fields & Actions', 'edit_panel', ButtonStyle.Secondary, '🧩'),
       button(business.status === 'open' ? 'Close Business' : 'Open Business', 'toggle_status',
         business.status === 'open' ? ButtonStyle.Danger : ButtonStyle.Success, '🔄'),
       button('Close Dashboard', 'close', ButtonStyle.Secondary, '✖️'),
@@ -384,8 +401,8 @@ function ownerModal(action, business, sessionId, db) {
   }
   if (action === 'edit_images') {
     return formModal(prefix, 'Edit Business Images', [
-      { id: 'banner', label: 'Banner image HTTPS URL (required)', value: business.banner_url, required: true, maxLength: 1024 },
-      { id: 'logo', label: 'Logo HTTPS URL (optional)', value: business.logo_url, maxLength: 1024 },
+      { id: 'banner', label: 'Header image HTTPS URL (optional)', value: business.banner_url, required: false, maxLength: 1024 },
+      { id: 'logo', label: 'Logo HTTPS URL (required)', value: business.logo_url, required: true, maxLength: 1024 },
     ]);
   }
   if (action === 'edit_panel') {
@@ -511,17 +528,6 @@ function ownedBusinessSession(db, interaction, businessId, sessionId) {
   if (!business || business.owner_id !== interaction.user.id) {
     return { error: 'You are not the owner of this business.' };
   }
-  const lock = db.prepare(`
-    SELECT actor_id, token, expires_at FROM business_locks
-    WHERE lock_type = 'edit' AND business_id = ?
-  `).get(businessId);
-  if (!lock || lock.actor_id !== interaction.user.id || lock.token !== sessionId
-    || Date.parse(lock.expires_at) <= Date.now()) {
-    return { error: 'This owner session expired. Open your business dashboard again to continue editing.' };
-  }
-  const nextExpiry = new Date(Date.now() + businessSessionLifetimeMs).toISOString();
-  db.prepare('UPDATE business_locks SET expires_at = ? WHERE lock_type = ? AND business_id = ? AND token = ?')
-    .run(nextExpiry, 'edit', businessId, sessionId);
   return { business };
 }
 
@@ -666,7 +672,8 @@ function findActiveRpSession(db) {
 async function publishOpenAlert(client, db, business, guildId) {
   const session = findActiveRpSession(db);
   if (!session) return { ok: false, error: 'There is no active RP session to announce this business in.' };
-  const channel = await getSettingChannel(client, db, 'BUSINESS_HUB_PANEL_CHANNEL_ID');
+  const channel = await getSettingChannel(client, db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID')
+    ?? await getSettingChannel(client, db, 'BUSINESS_HUB_PANEL_CHANNEL_ID');
   if (!channel?.isTextBased() || channel.type === ChannelType.GuildForum) {
     return { ok: false, error: 'Set a Business Hub text channel in Panel Editor before announcing.' };
   }
@@ -692,7 +699,7 @@ async function publishOpenAlert(client, db, business, guildId) {
   alert.addActionRowComponents(new ActionRowBuilder().addComponents(
     makeButton('View Business', customId('view', business.business_id), ButtonStyle.Primary, '🏢'),
     makeButton('Apply for a Job', customId('do', business.business_id, 'apply'), ButtonStyle.Success, '📝'),
-    makeButton('Business Shop', customId('do', business.business_id, 'shop'), ButtonStyle.Secondary, '🛍️'),
+    makeButton('Rate Business', customId('rate', business.business_id), ButtonStyle.Secondary, '⭐'),
   ));
   const message = await channel.send({
     flags: MessageFlags.IsComponentsV2,
@@ -805,34 +812,27 @@ function ownerShopPayload(db, business, sessionId) {
 
 function shopPayload(db, business) {
   const items = listBusinessShopItems(db, business.business_id);
-  if (!items.length) return { content: 'This business has no items in its shop right now.', components: [] };
-  return {
-    content: `**${business.name} • Shop**\nSelect an item to buy it. Purchases use your wallet and go into the business account.`,
-    components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management);
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🛍️ ${business.name} • Shop`));
+  container.addSeparatorComponents(separator());
+  if (!items.length) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent('This business has no items in its shop right now.'));
+  } else {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent('Select an item to buy it. Purchases use your wallet and go into the business account.'));
+    container.addActionRowComponents(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId(customId('shop_select', business.business_id))
       .setPlaceholder('Choose an item')
       .addOptions(items.map((item) => ({
         label: item.name.slice(0, 100),
         description: `${item.price.toLocaleString('en-US')} • ${item.stock === -1 ? 'Unlimited stock' : `${item.stock} in stock`}`.slice(0, 100),
         value: item.item_id,
-      }))))],
-  };
+      })))));
+  }
+  return { flags: MessageFlags.IsComponentsV2, components: [container] };
 }
 
 async function openOwnerDashboard(interaction, db, business) {
   const sessionId = randomUUID().replaceAll('-', '').slice(0, 12);
-  const lock = acquireBusinessLock(db, {
-    lockType: 'edit',
-    businessId: business.business_id,
-    actorId: interaction.user.id,
-    token: sessionId,
-  });
-  if (!lock.acquired) {
-    return interaction.reply({
-      content: 'Someone is already editing this business. Please wait, or manage a different business.',
-      ephemeral: true,
-    });
-  }
   return interaction.reply({
     ...dashboardPayload(db, business, sessionId),
     ephemeral: true,
@@ -848,11 +848,18 @@ async function handleHubButton(interaction, ctx, action) {
       { id: 'industry', label: 'Industry (optional)', maxLength: 80 },
       { id: 'location', label: 'Greenville location (optional)', maxLength: 100 },
       {
-        id: 'banner',
-        label: 'Required banner image HTTPS URL (logo is optional)',
+        id: 'logo',
+        label: 'Logo image HTTPS URL (required)',
         required: true,
         maxLength: 1024,
-        placeholder: 'Public HTTPS image URL; add or change a logo in Edit Images after creating',
+        placeholder: 'Public HTTPS logo image URL',
+      },
+      {
+        id: 'banner',
+        label: 'Header image HTTPS URL (optional)',
+        required: false,
+        maxLength: 1024,
+        placeholder: 'Recommended public HTTPS header/banner image URL',
       },
     ]));
   }
@@ -901,27 +908,55 @@ async function handlePublicAction(interaction, ctx, businessId, actionType) {
       JOIN business_jobs j ON j.job_id = e.job_id
       WHERE e.business_id = ? AND e.user_id = ? AND e.status = 'active'
     `).get(businessId, interaction.user.id);
-    if (!employee) return interaction.reply({ content: 'Only approved active employees can open this worker panel.', ephemeral: true });
+    const memberRoleIds = interaction.member?.roles?.cache
+      ? [...interaction.member.roles.cache.keys()]
+      : [];
+    const hasBusinessRole = business.employee_role_id
+      ? memberRoleIds.includes(business.employee_role_id)
+      : false;
+    const globalEmployeeRoles = ctx.db.prepare("SELECT value FROM settings WHERE key = 'role_business_employee'")
+      .get();
+    let globalRoleIds = [];
+    try { globalRoleIds = globalEmployeeRoles ? JSON.parse(globalEmployeeRoles.value) : []; } catch {}
+    const hasGlobalRole = globalRoleIds.some((roleId) => memberRoleIds.includes(roleId));
+    if (!employee && !hasBusinessRole && !hasGlobalRole) {
+      return interaction.reply({ content: 'Only approved active employees or members with the configured employee role can open this worker panel.', ephemeral: true });
+    }
+    const position = employee?.title ?? 'Employee';
+    const salary = employee?.salary ?? 0;
+    const joined = employee?.joined_at
+      ? `\n**Joined:** <t:${Math.floor(Date.parse(employee.joined_at) / 1000)}:D>`
+      : '';
     return interaction.reply({
-      embeds: [new EmbedBuilder().setColor(config.EMBED_COLORS.management)
-        .setTitle(`👷 ${business.name} • Worker Panel`)
-        .setDescription(`**Position:** ${employee.title}\n**Salary per payroll:** ${employee.salary.toLocaleString('en-US')}\n**Joined:** <t:${Math.floor(Date.parse(employee.joined_at) / 1000)}:D>\n\nUse the shop and job application buttons on the public listing to view employee opportunities.`)],
+      flags: MessageFlags.IsComponentsV2,
+      components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 👷 ${business.name} • Worker Panel`))
+        .addSeparatorComponents(separator())
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+          `**Position:** ${position}\n**Salary per payroll:** ${salary.toLocaleString('en-US')}${joined}\n\nUse the shop and job application buttons on the public listing to view employee opportunities.`,
+        ))],
       ephemeral: true,
     });
   }
   if (actionType === 'shop') return interaction.reply({ ...shopPayload(ctx.db, business), ephemeral: true });
   if (actionType === 'rate') {
-    return interaction.reply({
-      content: `Rate **${business.name}**. You can update your rating later.`,
-      components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+    const counts = businessCounts(ctx.db, businessId);
+    const filled = '★'.repeat(Math.round(counts.ratingAverage));
+    const empty = '☆'.repeat(5 - Math.round(counts.ratingAverage));
+    const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ⭐ Rate ${business.name}`))
+      .addSeparatorComponents(separator())
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+        `**Current rating:** ${filled}${empty} ${counts.ratingPercent}% (${counts.ratingCount} ratings)\nChoose 1–5 stars. You can update your rating later.`,
+      ))
+      .addActionRowComponents(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
         .setCustomId(customId('rate_select', businessId))
-        .setPlaceholder('Choose a rating')
+        .setPlaceholder('Choose 1–5 stars')
         .addOptions([1, 2, 3, 4, 5].map((rating) => ({
-          label: `${rating} ${rating === 1 ? 'star' : 'stars'}`,
+          label: `${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} — ${rating} ${rating === 1 ? 'star' : 'stars'}`,
           value: String(rating),
-        }))))],
-      ephemeral: true,
-    });
+        })))));
+    return interaction.reply({ flags: MessageFlags.IsComponentsV2, components: [container], ephemeral: true });
   }
   if (actionType === 'link') return interaction.reply({ content: 'This link action is unavailable.', ephemeral: true });
   return interaction.reply({ content: 'This business action is not supported.', ephemeral: true });
@@ -1164,6 +1199,7 @@ async function handleBusinessModal(interaction, ctx) {
       industry: interaction.fields.getTextInputValue('industry'),
       location: interaction.fields.getTextInputValue('location'),
       bannerUrl: interaction.fields.getTextInputValue('banner'),
+      logoUrl: interaction.fields.getTextInputValue('logo'),
     });
     if (!result.ok) return interaction.reply({ content: result.error, ephemeral: true });
     const publish = await tryRefreshBusinessListing(interaction.client, ctx.db, result.business.business_id, interaction.guildId);
@@ -1175,7 +1211,7 @@ async function handleBusinessModal(interaction, ctx) {
       lockType: 'edit', businessId: result.business.business_id,
       actorId: interaction.user.id, token: sessionId,
     });
-    if (!lock.acquired) return interaction.reply({ content: `${notice} Open Manage My Business to continue.`, ephemeral: true });
+    if (!lock.acquired) return interaction.reply({ content: `${notice} Open Manage Business to continue.`, ephemeral: true });
     return interaction.reply({ ...dashboardPayload(ctx.db, result.business, sessionId, notice), ephemeral: true });
   }
   if (action === 'apply') {
@@ -1218,8 +1254,10 @@ async function handleBusinessModal(interaction, ctx) {
     const rawFields = interaction.fields.getTextInputValue('fields');
     const parsed = parseBusinessActions(interaction.fields.getTextInputValue('actions'));
     if (parsed.error) {
-      await interaction.reply({ content: parsed.error, ephemeral: true });
-      return interaction.followUp({ ...dashboardPayload(ctx.db, business, sessionId), ephemeral: true });
+      return interaction.reply({
+        ...dashboardPayload(ctx.db, business, sessionId, parsed.error),
+        ephemeral: true,
+      });
     }
     const fields = rawFields.split(/\r?\n/).map((line) => {
       const separatorIndex = line.indexOf('|');
@@ -1274,8 +1312,10 @@ async function handleBusinessModal(interaction, ctx) {
     const publish = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
     if (!publish.ok) notice += ` Listing update failed: ${publish.error}`;
   }
-  await interaction.reply({ content: notice, ephemeral: true });
-  return interaction.followUp({ ...dashboardPayload(ctx.db, getBusiness(ctx.db, businessId, interaction.guildId), sessionId), ephemeral: true });
+  return interaction.reply({
+    ...dashboardPayload(ctx.db, getBusiness(ctx.db, businessId, interaction.guildId), sessionId, notice),
+    ephemeral: true,
+  });
 }
 
 async function handleBusinessConfirmationButton(interaction, ctx) {
@@ -1347,6 +1387,24 @@ async function handleBusinessButtonOrConfirmation(interaction, ctx) {
   return handleBusinessButton(interaction, ctx);
 }
 
+async function handleBusinessCommand(interaction, ctx) {
+  if (interaction.commandName !== 'business') return null;
+  if (!await ensureManagement(interaction, ctx.db)) return;
+  if (interaction.options.getSubcommand() !== 'panel') return null;
+  const channelId = getConfigValue(ctx.db, 'BUSINESS_HUB_PANEL_CHANNEL_ID');
+  if (!channelId) {
+    await interaction.reply({ content: 'Configure the Business Hub channel in `/panel-editor` first.', ephemeral: true });
+    return;
+  }
+  await interaction.deferReply({ ephemeral: true });
+  const result = await publishBusinessHub(interaction.client, ctx.db, channelId);
+  await interaction.editReply({
+    content: result.ok
+      ? `Business Hub ${result.updated ? 'updated' : 'published'} successfully.`
+      : `Could not publish the Business Hub: ${result.error}`,
+  });
+}
+
 module.exports = {
   businessPublicPayload,
   businessVariables,
@@ -1357,4 +1415,9 @@ module.exports = {
   publishBusinessHub,
   publishBusinessPanel,
   refreshBusinessListings,
+  handleBusinessCommand,
+  businessFieldsText,
+  businessActionsText,
+  parseBusinessActions,
+  saveBusinessActions,
 };

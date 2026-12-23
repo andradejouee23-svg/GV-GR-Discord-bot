@@ -42,11 +42,11 @@ function validateProfile(input, { partial = false } = {}) {
   if (customInfo !== undefined && customInfo.length > 1500) return { error: 'Custom business information must be 1,500 characters or fewer.' };
   const banner = input.bannerUrl === undefined && partial
     ? { value: undefined }
-    : normalizeImageUrl(input.bannerUrl, true);
+    : normalizeImageUrl(input.bannerUrl, false);
   if (banner.error) return banner;
   const logo = input.logoUrl === undefined && partial
     ? { value: undefined }
-    : normalizeImageUrl(input.logoUrl, false);
+    : normalizeImageUrl(input.logoUrl, partial ? false : true);
   if (logo.error) return logo;
   return {
     value: {
@@ -122,7 +122,6 @@ function createBusiness(db, { guildId, ownerId, ...profile }, now = new Date().t
   const defaults = [
     ['Apply for a Job', '📝', 'primary', 'apply', ''],
     ['Worker Panel', '👷', 'secondary', 'worker', ''],
-    ['Business Shop', '🛍️', 'success', 'shop', ''],
   ];
   try {
     const result = db.transaction(() => {
@@ -394,6 +393,20 @@ function acquireBusinessLock(db, { lockType, businessId, actorId, token }, now =
     const isoNow = now.toISOString();
     db.prepare('DELETE FROM business_locks WHERE lock_type = ? AND business_id = ? AND expires_at <= ?')
       .run(lockType, businessId, isoNow);
+    // Edit sessions are private dashboard sessions and may be opened in multiple
+    // channels by the same owner. They must never block another session.
+    if (lockType === 'edit') {
+      db.prepare(`
+        INSERT INTO business_locks (lock_type, business_id, token, actor_id, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(lock_type, business_id) DO UPDATE SET
+          token = excluded.token,
+          actor_id = excluded.actor_id,
+          expires_at = excluded.expires_at,
+          created_at = excluded.created_at
+      `).run(lockType, businessId, token, actorId, expiresAt, isoNow);
+      return { acquired: true, expiresAt };
+    }
     const existing = db.prepare('SELECT token, actor_id, expires_at FROM business_locks WHERE lock_type = ? AND business_id = ?')
       .get(lockType, businessId);
     if (existing && existing.token !== token) return { acquired: false, expiresAt: existing.expires_at };
