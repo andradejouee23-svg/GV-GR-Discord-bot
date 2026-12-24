@@ -1657,7 +1657,12 @@ async function openSupportTicket(interaction, ctx) {
   if (!interaction.guild || !interaction.guildId) {
     return interaction.reply({ content: 'Support tickets can only be opened inside the server.', ephemeral: true });
   }
-  await interaction.deferReply({ ephemeral: true });
+  try {
+    await interaction.deferReply({ ephemeral: true });
+  } catch (error) {
+    console.error('Could not acknowledge support ticket interaction:', error);
+    return null;
+  }
   const now = new Date().toISOString();
   let ticket;
   try {

@@ -32,6 +32,7 @@ const {
   createDemoBusinesses,
   createBusinessJob,
   createBusinessShopItem,
+  createBusinessShopItemByAuthorizedActor,
   claimBusinessShopPurchaseAnnouncement,
   decideBusinessApplication,
   fileBusinessBankruptcy,
@@ -266,6 +267,12 @@ function businessPublicPayload(db, businessId, {
   if (headerGallery) container.addMediaGalleryComponents(headerGallery);
   if (title) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
+  }
+  if (forumLogoCover && business.banner_url && business.banner_url !== business.logo_url) {
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(business.banner_url)
+        .setDescription(settings.headerImageAltText || `${business.name} header image`),
+    ));
   }
   if (headerGallery || title) container.addSeparatorComponents(separator());
   const status = business.status === 'open' ? '🟢 Open' : '🔴 Closed';
@@ -1154,7 +1161,12 @@ async function notifyBusinessShopOrder(client, db, purchaseId) {
   const recipients = [...new Set([purchase.owner_id, ...employees.map(({ user_id: userId }) => userId)])];
   const results = await Promise.allSettled(recipients.map(async (userId) => {
     const user = await client.users.fetch(userId);
-    const message = await user.send(businessOrderPayload(db, purchase));
+    const notice = businessOwnerDmNoticePayload(db, purchase);
+    const sent = await user.send(notice.initial);
+    if (typeof sent.edit === 'function') {
+      await sent.edit(notice.withLink(sent.channelId, sent.id));
+    }
+    const message = sent;
     db.prepare(`
       INSERT INTO business_shop_purchase_notifications
         (purchase_id, user_id, channel_id, message_id, created_at)
@@ -1172,6 +1184,34 @@ async function notifyBusinessShopOrder(client, db, purchaseId) {
   return { sent, total: recipients.length };
 }
 
+function businessOwnerDmNoticePayload(db, purchase) {
+  const business = getBusiness(db, purchase.business_id, purchase.guild_id);
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🛍️ ${safeText(purchase.business_name, 80)} • New Shop Order`))
+    .addSeparatorComponents(separator())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `**Item:** ${safeText(purchase.item_name, 80)} × ${purchase.quantity}\n**Total:** ${purchase.total.toLocaleString('en-US')}\n**Purchase ID:** \`${purchase.purchase_id}\`\n\nOpen Discord to review and fulfill this order.`,
+    ));
+  const initial = { flags: MessageFlags.IsComponentsV2, components: [container] };
+  const withLink = (channelId, messageId) => {
+    const targetUrl = business?.public_channel_id && business.public_message_id
+      ? `https://discord.com/channels/${purchase.guild_id}/${business.public_channel_id}/${business.public_message_id}`
+      : `https://discord.com/channels/@me/${channelId}/${messageId}`;
+    const linked = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🛍️ ${safeText(purchase.business_name, 80)} • New Shop Order`))
+      .addSeparatorComponents(separator())
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+        `**Item:** ${safeText(purchase.item_name, 80)} × ${purchase.quantity}\n**Total:** ${purchase.total.toLocaleString('en-US')}\n**Purchase ID:** \`${purchase.purchase_id}\`\n\nOpen Discord to review and fulfill this order.`,
+      ))
+      .addSeparatorComponents(separator())
+      .addActionRowComponents(new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Open in Discord').setEmoji('🔗').setURL(targetUrl),
+      ));
+    return { flags: MessageFlags.IsComponentsV2, components: [linked] };
+  };
+  return { initial, withLink };
+}
+
 async function refreshBusinessShopOrderNotifications(client, db, purchaseId, excludeMessageId = null) {
   const purchase = getBusinessShopPurchase(db, purchaseId);
   if (!purchase) return;
@@ -1183,7 +1223,8 @@ async function refreshBusinessShopOrderNotifications(client, db, purchaseId, exc
     const channel = await client.channels.fetch(notification.channel_id);
     if (!channel?.messages?.fetch) throw new Error('The saved order notification channel is unavailable.');
     const message = await channel.messages.fetch(notification.message_id);
-    await message.edit(businessOrderPayload(db, purchase));
+    const notice = businessOwnerDmNoticePayload(db, purchase);
+    await message.edit(notice.withLink(notification.channel_id, notification.message_id));
   }));
   for (const result of results) {
     if (result.status === 'rejected') {
@@ -1663,12 +1704,16 @@ function ownerShopItemPayload(business, item, sessionId) {
   );
 }
 
-function employeeShopPayload(db, business) {
+function employeeShopPayload(db, business, notice = '') {
   const items = listBusinessShopItems(db, business.business_id, { activeOnly: false });
   const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🛍️ ${business.name} • Employee Shop Management`))
     .addSeparatorComponents(separator())
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+  if (notice) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(notice, 500)))
+      .addSeparatorComponents(separator());
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
       items.length
         ? items.map((item) => `${item.active ? '🟢' : '⚫'} **${item.name}** • ${item.price.toLocaleString('en-US')} • Stock: ${item.stock === -1 ? 'unlimited' : item.stock}`).join('\n')
         : 'No shop items yet.',
@@ -1685,6 +1730,10 @@ function employeeShopPayload(db, business) {
         }))),
     ));
   }
+  container.addSeparatorComponents(separator())
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      makeButton('Add Item', customId('employee_shop_create', business.business_id), ButtonStyle.Success, '➕'),
+    ));
   return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
 
@@ -1701,7 +1750,7 @@ function employeeShopItemPayload(db, business, item, canDelete = false) {
       makeButton(item.active ? 'Mark Closed' : 'Mark Open', customId('employee_shop_toggle', business.business_id, item.item_id), ButtonStyle.Secondary),
       makeButton('Mark Out of Stock', customId('employee_shop_out', business.business_id, item.item_id), ButtonStyle.Danger, '0'),
       makeButton('Back', customId('employee_shop', business.business_id), ButtonStyle.Secondary),
-      ...(canDelete ? [makeButton('Delete', customId('employee_shop_delete', business.business_id, item.item_id), ButtonStyle.Danger, '🗑️')] : []),
+      makeButton('Delete', customId('employee_shop_delete', business.business_id, item.item_id), ButtonStyle.Danger, '🗑️'),
     ));
   return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
@@ -2168,6 +2217,10 @@ async function handleBusinessButton(interaction, ctx) {
   const employeeShopMatch = interaction.customId.match(/^gv:business:worker_shop:([a-f0-9]{32}):(\d{17,20})$/);
   if (employeeShopMatch) {
     const [, businessId, guildId] = employeeShopMatch;
+    if (!interaction.deferred && !interaction.replied && typeof interaction.deferReply === 'function') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      interaction.deferred = true;
+    }
     const business = getBusiness(ctx.db, businessId, guildId);
     if (!business) return interaction.reply({ content: 'This business is no longer available.', ephemeral: true });
     const access = await businessOrderStaffAccess(interaction, ctx, {
@@ -2177,14 +2230,39 @@ async function handleBusinessButton(interaction, ctx) {
       employee_role_id: business.employee_role_id,
       purchase_id: 'worker-shop',
     });
-    if (!access) return interaction.reply({ content: 'Only authorized employees or management can manage business shop items.', ephemeral: true });
-    return interaction.reply({ ...employeeShopPayload(ctx.db, business), ephemeral: true });
+    if (!access) {
+      return interaction.deferred
+        ? interaction.editReply({ content: 'Only authorized employees or management can manage business shop items.' })
+        : interaction.reply({ content: 'Only authorized employees or management can manage business shop items.', ephemeral: true });
+    }
+    return interaction.deferred
+      ? interaction.editReply(employeeShopPayload(ctx.db, business))
+      : interaction.reply({ ...employeeShopPayload(ctx.db, business), ephemeral: true });
   }
   const employeeShopBackMatch = interaction.customId.match(/^gv:business:employee_shop:([a-f0-9]{32})$/);
   if (employeeShopBackMatch) {
     const business = getBusiness(ctx.db, employeeShopBackMatch[1], interaction.guildId);
     if (!business) return interaction.reply({ content: 'This business is no longer available.', ephemeral: true });
     return interaction.update(employeeShopPayload(ctx.db, business));
+  }
+  const employeeShopCreateMatch = interaction.customId.match(/^gv:business:employee_shop_create:([a-f0-9]{32})$/);
+  if (employeeShopCreateMatch) {
+    const business = getBusiness(ctx.db, employeeShopCreateMatch[1], interaction.guildId);
+    if (!business) return interaction.reply({ content: 'This business is no longer available.', ephemeral: true });
+    const access = await businessOrderStaffAccess(interaction, ctx, {
+      business_id: business.business_id,
+      guild_id: business.guild_id,
+      owner_id: business.owner_id,
+      employee_role_id: business.employee_role_id,
+      purchase_id: 'worker-shop',
+    });
+    if (!access) return interaction.reply({ content: 'Only authorized employees or management can create shop items.', ephemeral: true });
+    return interaction.showModal(formModal(customId('employee_shop_create_modal', business.business_id), 'Add a Shop Item', [
+      { id: 'name', label: 'Item name', required: true, maxLength: 80 },
+      { id: 'description', label: 'Description', paragraph: true, maxLength: 500 },
+      { id: 'price', label: 'Price (whole number)', required: true, maxLength: 18 },
+      { id: 'stock', label: 'Stock (-1 for unlimited)', required: true, maxLength: 8 },
+    ]));
   }
   const employeeShopItemMatch = interaction.customId.match(/^gv:business:employee_shop_(edit|toggle|out|delete):([a-f0-9]{32}):([a-f0-9]{32})$/);
   if (employeeShopItemMatch) {
@@ -2230,9 +2308,6 @@ async function handleBusinessButton(interaction, ctx) {
         business.owner_id === interaction.user.id || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db)));
     }
     if (action === 'delete') {
-      const canDelete = business.owner_id === interaction.user.id
-        || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db);
-      if (!canDelete) return interaction.reply({ content: 'Only the owner or management can delete shop items.', ephemeral: true });
       const result = removeBusinessShopItemByAuthorizedActor(ctx.db, {
         businessId, actorId: interaction.user.id, itemId,
       });
@@ -2476,10 +2551,17 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
 async function handleBusinessSelect(interaction, ctx) {
   const employeeShopMatch = interaction.customId.match(/^gv:business:employee_shop_select:([a-f0-9]{32})$/);
   if (employeeShopMatch) {
+    if (!interaction.deferred && !interaction.replied && typeof interaction.deferUpdate === 'function') {
+      await interaction.deferUpdate();
+      interaction.deferred = true;
+    }
     const business = getBusiness(ctx.db, employeeShopMatch[1], interaction.guildId);
     const item = listBusinessShopItems(ctx.db, employeeShopMatch[1], { activeOnly: false })
       .find((entry) => entry.item_id === interaction.values[0]);
-    if (!business || !item) return interaction.reply({ content: 'That shop item is no longer available.', ephemeral: true });
+    if (!business || !item) {
+      const content = 'That shop item is no longer available.';
+      return interaction.deferred ? interaction.editReply({ content }) : interaction.reply({ content, ephemeral: true });
+    }
     const access = await businessOrderStaffAccess(interaction, ctx, {
       business_id: business.business_id,
       guild_id: business.guild_id,
@@ -2487,10 +2569,15 @@ async function handleBusinessSelect(interaction, ctx) {
       employee_role_id: business.employee_role_id,
       purchase_id: 'worker-shop',
     });
-    if (!access) return interaction.reply({ content: 'Only authorized employees or management can manage business shop items.', ephemeral: true });
+    if (!access) {
+      const content = 'Only authorized employees or management can manage business shop items.';
+      return interaction.deferred ? interaction.editReply({ content }) : interaction.reply({ content, ephemeral: true });
+    }
     const canDelete = business.owner_id === interaction.user.id
       || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db);
-    return interaction.update(employeeShopItemPayload(ctx.db, business, item, canDelete));
+    return interaction.deferred
+      ? interaction.editReply(employeeShopItemPayload(ctx.db, business, item, canDelete))
+      : interaction.update(employeeShopItemPayload(ctx.db, business, item, canDelete));
   }
   const transferMatch = interaction.customId.match(/^gv:business:transfer_owner:([a-f0-9]{32}):([a-f0-9]{12})$/);
   if (transferMatch) {
@@ -2738,6 +2825,35 @@ async function handleBusinessSelect(interaction, ctx) {
 }
 
 async function handleBusinessModal(interaction, ctx) {
+  const employeeCreateMatch = interaction.customId.match(/^gv:business:employee_shop_create_modal:([a-f0-9]{32})$/);
+  if (employeeCreateMatch) {
+    const [, businessId] = employeeCreateMatch;
+    const business = getBusiness(ctx.db, businessId, interaction.guildId);
+    if (!business) return interaction.reply({ content: 'This business is no longer available.', ephemeral: true });
+    const access = await businessOrderStaffAccess(interaction, ctx, {
+      business_id: business.business_id,
+      guild_id: business.guild_id,
+      owner_id: business.owner_id,
+      employee_role_id: business.employee_role_id,
+      purchase_id: 'worker-shop',
+    });
+    if (!access) return interaction.reply({ content: 'Only authorized employees or management can create shop items.', ephemeral: true });
+    const price = parsePositiveInteger(interaction.fields.getTextInputValue('price'));
+    const stockText = interaction.fields.getTextInputValue('stock').trim();
+    const stock = stockText === '-1' ? -1 : parsePositiveInteger(stockText);
+    const result = price === null || stock === null
+      ? { ok: false, error: 'Price and stock must be whole numbers. Use -1 for unlimited stock.' }
+      : createBusinessShopItemByAuthorizedActor(ctx.db, {
+        businessId, actorId: interaction.user.id,
+        name: interaction.fields.getTextInputValue('name'),
+        description: interaction.fields.getTextInputValue('description'), price, stock,
+      });
+    if (result.ok) await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+    return interaction.reply({
+      ...employeeShopPayload(ctx.db, business, result.ok ? 'Shop item created.' : result.error),
+      ephemeral: true,
+    });
+  }
   const employeeShopModalMatch = interaction.customId.match(/^gv:business:employee_shop_modal:([a-f0-9]{32}):([a-f0-9]{32})$/);
   if (employeeShopModalMatch) {
     const [, businessId, itemId] = employeeShopModalMatch;

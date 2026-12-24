@@ -16,6 +16,7 @@ const {
   createDemoBusinesses,
   createBusinessJob,
   createBusinessShopItem,
+  createBusinessShopItemByAuthorizedActor,
   claimBusinessShopPurchaseAnnouncement,
   completeBusinessShopPurchaseAnnouncement,
   decideBusinessApplication,
@@ -31,6 +32,7 @@ const {
   rateBusiness,
   releaseBusinessLock,
   removeBusinessShopItem,
+  removeBusinessShopItemByAuthorizedActor,
   saveBusinessCustomFields,
   setBusinessRatingStyle,
   setBusinessStatus,
@@ -202,6 +204,31 @@ test('ownership can be transferred and management can remove a business', (t) =>
   const removed = removeBusinessByStaff(db, { businessId: business.business_id, guildId });
   assert.equal(removed.ok, true);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM businesses WHERE business_id = ?').get(business.business_id).count, 0);
+});
+
+test('authorized employees can create and delete business shop items', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const employeeId = '223456789012345679';
+  const created = createBusinessShopItemByAuthorizedActor(db, {
+    businessId: business.business_id,
+    actorId: employeeId,
+    name: 'Employee Item',
+    description: 'Created by an employee',
+    price: 25,
+    stock: 3,
+  });
+  assert.equal(created.ok, true, created.error);
+  assert.equal(listBusinessShopItems(db, business.business_id, { activeOnly: false })
+    .some((item) => item.item_id === created.item.item_id), true);
+  const removed = removeBusinessShopItemByAuthorizedActor(db, {
+    businessId: business.business_id,
+    actorId: employeeId,
+    itemId: created.item.item_id,
+  });
+  assert.equal(removed.ok, true);
+  assert.equal(listBusinessShopItems(db, business.business_id, { activeOnly: false })
+    .some((item) => item.item_id === created.item.item_id), false);
 });
 
 test('filing business bankruptcy removes dependent business and purchase records transactionally', (t) => {
@@ -1160,8 +1187,12 @@ test('business purchase confirmation sends a receipt and synchronized owner/work
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM business_shop_purchase_notifications')
     .get().count, 2);
   const purchaseId = db.prepare('SELECT purchase_id FROM business_shop_purchases').get().purchase_id;
-  assert.equal(panelText(sentMessages.get(`dm-${ownerId}:order-${ownerId}`).payload).includes('Awaiting fulfillment'), true);
-  assert.equal(panelText(sentMessages.get(`dm-${workerId}:order-${workerId}`).payload).includes('Awaiting fulfillment'), true);
+  const ownerDm = sentMessages.get(`dm-${ownerId}:order-${ownerId}`).payload;
+  const workerDm = sentMessages.get(`dm-${workerId}:order-${workerId}`).payload;
+  assert.match(panelText(ownerDm), /New Shop Order/);
+  assert.match(panelText(workerDm), /New Shop Order/);
+  assert.deepEqual(panelRows(ownerDm).flatMap((row) => row.components).map((component) => component.label), ['Open in Discord']);
+  assert.deepEqual(panelRows(workerDm).flatMap((row) => row.components).map((component) => component.label), ['Open in Discord']);
   assert.equal(listBusinessShopPurchases(db, business.business_id).length, 1);
 
   const revision = db.prepare('SELECT revision FROM businesses WHERE business_id = ?')
@@ -1205,8 +1236,8 @@ test('business purchase confirmation sends a receipt and synchronized owner/work
     update: async (payload) => { workerPanel = payload; },
   }, { db });
   assert.match(panelText(workerPanel), /Fulfilled by/);
-  assert.match(panelText(sentMessages.get(`dm-${ownerId}:order-${ownerId}`).payload), /Fulfilled by/);
-  assert.match(panelText(sentMessages.get(`dm-${workerId}:order-${workerId}`).payload), /Fulfilled by/);
+  assert.match(panelText(sentMessages.get(`dm-${ownerId}:order-${ownerId}`).payload), /New Shop Order/);
+  assert.match(panelText(sentMessages.get(`dm-${workerId}:order-${workerId}`).payload), /New Shop Order/);
   assert.equal(getBusinessShopPurchase(db, purchaseId).fulfilled_by, workerId);
 });
 

@@ -823,6 +823,41 @@ function createBusinessShopItem(db, { businessId, ownerId, name, description = '
   return { ok: true, item: db.prepare('SELECT * FROM business_shop_items WHERE item_id = ?').get(itemId) };
 }
 
+function createBusinessShopItemByAuthorizedActor(db, { businessId, actorId, name, description = '', price, stock = -1 }, now = new Date().toISOString()) {
+  const cleanName = String(name ?? '').trim();
+  const cleanDescription = String(description ?? '').trim();
+  if (!cleanName || cleanName.length > 80 || cleanDescription.length > 500) {
+    return { ok: false, error: 'Shop item names must be 1–80 characters and descriptions 500 characters or fewer.' };
+  }
+  if (!Number.isSafeInteger(price) || price < 1 || price > ECONOMY_MAX_BALANCE) {
+    return { ok: false, error: `Prices must be between 1 and ${ECONOMY_MAX_BALANCE.toLocaleString('en-US')}.` };
+  }
+  if (!Number.isSafeInteger(stock) || stock < -1 || stock > 1_000_000) {
+    return { ok: false, error: 'Stock must be -1 for unlimited or between 0 and 1,000,000.' };
+  }
+  const itemId = makeId();
+  try {
+    const result = db.transaction(() => {
+      const count = db.prepare('SELECT COUNT(*) AS count FROM business_shop_items WHERE business_id = ? AND deleted = 0')
+        .get(businessId).count;
+      if (count >= 25) return { ok: false, error: 'A business can have up to 25 shop items.' };
+      db.prepare(`
+        INSERT INTO business_shop_items (item_id, business_id, name, description, price, stock, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(itemId, businessId, cleanName, cleanDescription, price, stock, now, now);
+      insertBusinessAudit(db, businessId, actorId, 'shop_item_created', { itemId, name: cleanName, price, authorizedActor: true }, now);
+      return { ok: true };
+    })();
+    if (!result.ok) return result;
+  } catch (error) {
+    if (String(error.message).includes('business_shop_items.business_id, business_shop_items.name')) {
+      return { ok: false, error: 'A shop item with the name already exists.' };
+    }
+    throw error;
+  }
+  return { ok: true, item: db.prepare('SELECT * FROM business_shop_items WHERE item_id = ?').get(itemId) };
+}
+
 function updateBusinessShopItem(db, { businessId, ownerId, itemId, name, description = '', price, stock }, now = new Date().toISOString()) {
   const cleanName = String(name ?? '').trim();
   const cleanDescription = String(description ?? '').trim();
@@ -1170,6 +1205,7 @@ module.exports = {
   createDemoBusinesses,
   createBusinessJob,
   createBusinessShopItem,
+  createBusinessShopItemByAuthorizedActor,
   decideBusinessApplication,
   fundBusiness,
   fileBusinessBankruptcy,
