@@ -249,10 +249,10 @@ function businessPublicPayload(db, businessId, {
   })));
   const renderedVariables = { ...businessData, ...variables };
   const container = new ContainerBuilder().setAccentColor(color);
-  const headerImage = business.banner_url || settings.headerImageUrl;
+  const headerImage = business.logo_url;
   const headerGallery = headerImage
     ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(headerImage)
-      .setDescription(settings.headerImageAltText || `${business.name} header image`))
+      .setDescription(settings.headerImageAltText || `${business.name} logo`))
     : null;
   const title = safeText(interpolate(settings.title === undefined ? '{{business_name}}' : settings.title, renderedVariables), 240);
   if (headerGallery) container.addMediaGalleryComponents(headerGallery);
@@ -733,7 +733,6 @@ function dashboardRows(businessId, sessionId, business) {
       button('Images', 'edit_images', ButtonStyle.Secondary, '🖼️'),
       button(business.status === 'open' ? 'Close' : 'Open & Announce', 'toggle_status',
         business.status === 'open' ? ButtonStyle.Danger : ButtonStyle.Success, '🔄'),
-      button('Custom Actions', 'custom_actions', ButtonStyle.Secondary, '🧩'),
       button('Exit', 'close', ButtonStyle.Secondary, '✖️'),
     ),
     new ActionRowBuilder().addComponents(
@@ -1097,6 +1096,10 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
 
 async function tryRefreshBusinessListing(client, db, businessId, guildId) {
   try {
+    const business = getBusiness(db, businessId, guildId);
+    if (!business?.public_thread_id) {
+      return { ok: true, published: false, updated: false, reason: 'not-published' };
+    }
     return await publishBusinessPanel(client, db, businessId, guildId);
   } catch (error) {
     console.error(`Could not publish business listing ${businessId}:`, error);
@@ -2776,9 +2779,11 @@ async function handleBusinessModal(interaction, ctx) {
       ephemeral: true,
     });
     const publish = await tryRefreshBusinessListing(interaction.client, ctx.db, result.business.business_id, interaction.guildId);
-    const notice = publish.ok
-      ? `Business created and listing ${publish.updated ? 'updated' : 'published'}.`
-      : `Business created. Listing was not published: ${publish.error}`;
+    const notice = publish.published === false
+      ? 'Business created. Use Publish Listing when you are ready to publish it.'
+      : publish.ok
+        ? `Business created and listing ${publish.updated ? 'updated' : 'published'}.`
+        : `Business created. Listing was not published: ${publish.error}`;
     const sessionId = randomUUID().replaceAll('-', '').slice(0, 12);
     return interaction.reply({ ...dashboardPayload(ctx.db, result.business, sessionId, notice), ephemeral: true });
   }
