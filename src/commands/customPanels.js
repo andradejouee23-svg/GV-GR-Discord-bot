@@ -2525,6 +2525,7 @@ module.exports = {
   executeRoleGateAction,
   openSupportTicket,
   openCustomPanels,
+  panelById,
   buttonGuidePayload,
   panelLayoutPayload,
   panelPreviewPayload,

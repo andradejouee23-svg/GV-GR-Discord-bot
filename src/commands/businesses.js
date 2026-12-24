@@ -242,10 +242,10 @@ function businessPublicPayload(db, businessId, {
   })));
   const renderedVariables = { ...businessData, ...variables };
   const container = new ContainerBuilder().setAccentColor(color);
-  const headerImage = business.banner_url || settings.headerImageUrl;
+  const headerImage = business.logo_url || business.banner_url || settings.headerImageUrl;
   const headerGallery = headerImage
     ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(headerImage)
-      .setDescription(settings.headerImageAltText || `${business.name} header image`))
+      .setDescription(settings.headerImageAltText || `${business.name} ${business.logo_url === headerImage ? 'logo' : 'header image'}`))
     : null;
   const title = safeText(interpolate(settings.title === undefined ? '{{business_name}}' : settings.title, renderedVariables), 240);
   if (headerGallery) container.addMediaGalleryComponents(headerGallery);
@@ -710,6 +710,9 @@ function dashboardRows(businessId, sessionId, business) {
       button('Rating Style', 'rating_style', ButtonStyle.Secondary, '⭐'),
       button('Contact Staff', 'contact_staff', ButtonStyle.Secondary, '🎫'),
     ),
+    new ActionRowBuilder().addComponents(
+      button('Custom Actions', 'custom_actions', ButtonStyle.Secondary, '🧩'),
+    ),
   ];
 }
 
@@ -723,6 +726,40 @@ function dashboardPayload(db, business, sessionId, notice = '') {
     managerSummary(db, business, notice),
     dashboardRows(business.business_id, sessionId, business),
     images,
+  );
+}
+
+function customActionsPayload(db, business, sessionId) {
+  const panels = db.prepare(`
+    SELECT panel_id, name FROM custom_panels
+    WHERE guild_id = ? AND archived_at IS NULL
+    ORDER BY name, panel_id
+  `).all(business.guild_id).slice(0, 24);
+  const rows = [];
+  if (panels.length) {
+    for (const [kind, column, label] of [
+      ['worker', 'worker_panel_id', 'Worker panel'],
+      ['shop', 'shop_panel_id', 'Shop panel'],
+    ]) {
+      rows.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(customId(`custom_actions_${kind}`, business.business_id, sessionId))
+        .setPlaceholder(`Choose ${label}`)
+        .addOptions([
+          { label: 'Use default only', value: '__none__', default: !business[column] },
+          ...panels.map((panel) => ({
+            label: panel.name.slice(0, 100),
+            value: panel.panel_id,
+            default: business[column] === panel.panel_id,
+          })),
+        ])));
+    }
+  }
+  return businessManagerPayload(
+    `${business.name} • Custom Actions`,
+    panels.length
+      ? 'Bind existing Custom Panels to this business. Their existing allowlisted actions will be available as a Custom Actions control; core worker and shop controls remain available.'
+      : 'No active Custom Panels are available. Create one in the Custom Panel Builder, then bind it here.',
+    rows,
   );
 }
 
@@ -1510,6 +1547,13 @@ function shopPayload(db, business) {
         value: item.item_id,
       })))));
   }
+  if (business.shop_panel_id) {
+    container.addSeparatorComponents(separator());
+    container.addActionRowComponents(new ActionRowBuilder().addComponents(
+      makeButton('Custom Actions', customId('custom_panel', 'shop', business.business_id),
+        ButtonStyle.Secondary, '🧩'),
+    ));
+  }
   return { flags: MessageFlags.IsComponentsV2, components: [container] };
 }
 
@@ -1656,6 +1700,13 @@ function businessWorkerPanelPayload(business, employee) {
       makeButton('Contact Staff', customId('do', business.business_id, 'contact', String(business.revision)),
         ButtonStyle.Secondary, '🎫'),
     ));
+  if (business.worker_panel_id) {
+    panel.addSeparatorComponents(separator())
+      .addActionRowComponents(new ActionRowBuilder().addComponents(
+        makeButton('Custom Actions', customId('custom_panel', 'worker', business.business_id),
+          ButtonStyle.Secondary, '🧩'),
+      ));
+  }
   return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: { parse: [] } };
 }
 
@@ -1851,6 +1902,38 @@ async function handleBusinessButton(interaction, ctx) {
     || interaction.customId === customId('demo_cancel')) {
     return handleHubButton(interaction, ctx, interaction.customId.slice('gv:business:'.length));
   }
+  const customPanelMatch = interaction.customId.match(/^gv:business:custom_panel:(worker|shop):([a-f0-9]{32})$/);
+  if (customPanelMatch) {
+    const [, kind, businessId] = customPanelMatch;
+    const business = getBusiness(ctx.db, businessId, interaction.guildId);
+    if (!business) return interaction.reply({ content: 'This business is no longer available.', ephemeral: true });
+    if (kind === 'worker') {
+      const access = await businessOrderStaffAccess(interaction, ctx, {
+        business_id: business.business_id,
+        guild_id: business.guild_id,
+        owner_id: business.owner_id,
+        employee_role_id: business.employee_role_id,
+        purchase_id: 'worker-panel',
+      });
+      if (!access) return interaction.reply({ content: 'Only approved active employees, configured employee roles, or active management admins can open this worker panel.', ephemeral: true });
+    }
+    const panelId = kind === 'worker' ? business.worker_panel_id : business.shop_panel_id;
+    const customPanels = require('./customPanels');
+    const panel = panelId ? customPanels.panelById(ctx.db, panelId, interaction.guildId) : null;
+    if (!panel) return interaction.reply({ content: 'This custom actions panel is no longer available.', ephemeral: true });
+    return interaction.reply({
+      ...customPanels.panelPreviewPayload(ctx.db, panel, {
+        variables: {
+          member: `<@${interaction.user.id}>`,
+          member_id: interaction.user.id,
+          member_name: interaction.user.globalName ?? interaction.user.username ?? '',
+          server_name: interaction.guild?.name ?? '',
+          server_id: interaction.guildId,
+        },
+      }),
+      ephemeral: true,
+    });
+  }
   const workerPanelMatch = interaction.customId.match(/^gv:business:worker_panel:([a-f0-9]{32}):(\d{17,20})$/);
   if (workerPanelMatch) return openBusinessWorkerPanel(interaction, ctx, ...workerPanelMatch.slice(1));
   const workerOrdersMatch = interaction.customId.match(/^gv:business:worker_orders:([a-f0-9]{32}):(\d{17,20})$/);
@@ -1960,6 +2043,9 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
   if (action === 'applications') return interaction.reply({ ...applicationListPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'employees') return interaction.reply({ ...employeeListPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'shop') return interaction.reply({ ...ownerShopPayload(ctx.db, business, sessionId), ephemeral: true });
+  if (action === 'custom_actions') {
+    return interaction.reply({ ...customActionsPayload(ctx.db, business, sessionId), ephemeral: true });
+  }
   if (action === 'rating_style') {
     const currentStyle = business.rating_style ?? 'default';
     return interaction.reply({
@@ -2033,6 +2119,25 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
 }
 
 async function handleBusinessSelect(interaction, ctx) {
+  const customActionsMatch = interaction.customId.match(/^gv:business:custom_actions_(worker|shop):([a-f0-9]{32}):([a-f0-9]{12})$/);
+  if (customActionsMatch) {
+    const [, kind, businessId, sessionId] = customActionsMatch;
+    const session = ownedBusinessSession(ctx.db, interaction, businessId, sessionId);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const panelId = interaction.values[0] === '__none__' ? null : interaction.values[0];
+    if (panelId) {
+      const panel = ctx.db.prepare(`
+        SELECT panel_id FROM custom_panels
+        WHERE panel_id = ? AND guild_id = ? AND archived_at IS NULL
+      `).get(panelId, interaction.guildId);
+      if (!panel) return interaction.reply({ content: 'That custom panel is no longer available.', ephemeral: true });
+    }
+    const column = kind === 'worker' ? 'worker_panel_id' : 'shop_panel_id';
+    ctx.db.prepare(`UPDATE businesses SET ${column} = ?, updated_at = ? WHERE business_id = ?`)
+      .run(panelId, new Date().toISOString(), businessId);
+    const refreshed = getBusiness(ctx.db, businessId, interaction.guildId);
+    return interaction.update(customActionsPayload(ctx.db, refreshed, sessionId));
+  }
   const workerOrderMatch = interaction.customId.match(/^gv:business:worker_orders_select:([a-f0-9]{32}):(\d{17,20})$/);
   if (workerOrderMatch) {
     if (!interaction.deferred && !interaction.replied && typeof interaction.deferUpdate === 'function') {

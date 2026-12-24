@@ -1445,7 +1445,8 @@ test('ratings are updatable per user and public panels render business variables
   const buttonIndex = components.findIndex((component) => component.type === 1);
   assert.equal(mediaIndices.length, 1);
   assert.equal(mediaIndices[0], 0);
-  assert.match(JSON.stringify(components[mediaIndices[0]]), /updated-banner\.png/);
+  assert.match(JSON.stringify(components[mediaIndices[0]]), /updated-logo\.png/);
+  assert.doesNotMatch(JSON.stringify(components[mediaIndices[0]]), /updated-banner\.png/);
   assert.equal(titleIndex, 1);
   assert.equal(components[titleIndex + 1].type, 14);
   assert.ok(bodyIndex > titleIndex);

@@ -166,6 +166,15 @@ test('Panel Editor can select every panel from a Components V2 message', async (
     if (privateEditor) {
       assert.equal('embeds' in privateEditor, false);
       assert.ok(privateEditor.flags & MessageFlags.IsComponentsV2);
+      const serialized = JSON.parse(JSON.stringify(privateEditor.components));
+      const inspect = (component) => {
+        if (component?.type === 3) {
+          const defaults = (component.options ?? []).filter((option) => option.default).length;
+          assert.ok(defaults <= 1, `${panelKey} select menus must not exceed one default value`);
+        }
+        (component?.components ?? []).forEach(inspect);
+      };
+      serialized.forEach(inspect);
     }
   }
 });

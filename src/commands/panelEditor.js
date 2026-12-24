@@ -713,24 +713,24 @@ function panelLayoutMenu(draft) {
     { label: 'Hide divider before buttons', value: 'button_divider_off' },
   ];
   if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
-    options.push({ label: 'Business buttons: inside panel', value: 'business_buttons_inside', default: true });
+    options.push({ label: 'Business buttons: inside panel', value: 'business_buttons_inside' });
   }
   if (reviewablePanelKeys.has(draft.panel_key)) {
     options.push(
-      { label: 'Rating design: Classic Stars', value: 'review_style_stars', default: data.reviewStyle !== 'bar' },
-      { label: 'Rating design: Framed Meter', value: 'review_style_bar', default: data.reviewStyle === 'bar' },
+      { label: 'Rating design: Classic Stars', value: 'review_style_stars' },
+      { label: 'Rating design: Framed Meter', value: 'review_style_bar' },
     );
   }
   if (['business_listing', 'business_open'].includes(draft.panel_key)) {
     options.push(
-      { label: 'Business ratings: Five star buttons', value: 'business_rating_buttons', default: data.businessRatingStyle !== 'dropdown' },
-      { label: 'Business ratings: Dropdown', value: 'business_rating_dropdown', default: data.businessRatingStyle === 'dropdown' },
+      { label: 'Business ratings: Five star buttons', value: 'business_rating_buttons' },
+      { label: 'Business ratings: Dropdown', value: 'business_rating_dropdown' },
     );
   }
   if (draft.panel_key === 'social_update') {
     options.push(
-      { label: 'YouTube LIVE rating: Green goal meter', value: 'youtube_live_rating_green', default: data.liveRatingStyle !== 'regular' },
-      { label: 'YouTube LIVE rating: Regular post meter', value: 'youtube_live_rating_regular', default: data.liveRatingStyle === 'regular' },
+      { label: 'YouTube LIVE rating: Green goal meter', value: 'youtube_live_rating_green' },
+      { label: 'YouTube LIVE rating: Regular post meter', value: 'youtube_live_rating_regular' },
     );
   }
   return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
