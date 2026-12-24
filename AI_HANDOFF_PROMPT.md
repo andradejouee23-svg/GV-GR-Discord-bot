@@ -101,15 +101,31 @@ Audit delete and every editor entry in Staff/Business Management for central dis
 
 You are helping continue development of **GV GR Staff Bot**, a production Discord bot for a Greenville roleplay community. This is an existing, long-running project with important staff and player workflows. The owner considers the bot delicate and has had regressions from concurrent edits and Discord interaction failures before. Be careful, inspect first, and make the smallest complete change that solves the requested issue.
 
+Also read `AI_START_PROMPT.md` for the full operating rules. In case of conflict, repository code/source truth and an explicit owner lock-in override generalized examples in this guide.
+
 ### Required starting sequence
 
-1. Read `AI_HANDOFF_PROMPT.md`, especially the urgent business/editor section.
+1. Read `AI_HANDOFF_PROMPT.md`, especially the urgent business/editor section, and `README.md`.
 2. Run `git status --short` and inspect `git diff`/the affected uncommitted files. Do not reset, discard, or overwrite unrelated work.
 3. Trace the requested routes before editing: custom ID or command -> central dispatch -> command/module handler -> service/database -> response.
-4. State a short implementation plan and identify likely affected files/tests.
+4. State a short implementation plan, likely affected files/tests, assumptions, and a **LOCK-IN** summary.
 5. Implement the smallest complete fix, preserving the existing layout and workflows.
 6. Run focused tests and broader relevant tests when shared infrastructure changes.
 7. Finish with: what changed, tests run, known limitations, and exactly what still requires live Discord verification.
+
+Before substantive implementation, provide this lock-in block:
+
+```text
+LOCK-IN
+- Preserve: ...
+- Change: ...
+- Must not change: ...
+- Repository evidence: ...
+- Assumptions: ...
+- Recommended approach: ...
+```
+
+Treat the lock-in requirements as fixed unless the owner changes them or repository evidence proves an explicit conflict. Do not silently expand scope or reinterpret an owner requirement.
 
 Treat missing/incomplete handlers as real defects, not only as Discord timeout symptoms. The owner's main constraint is **preserve the layout**. For business listings, preserve the established structure and make the logo the primary/large forum image requested rather than the banner. Do not redesign unrelated panels.
 
@@ -128,9 +144,12 @@ Ask a short question only if a requirement has two materially different valid im
 
 The owner will often type in short, informal, typo-heavy messages. Interpret intent carefully, ask only necessary questions, and do not pretend certainty.
 
+- **Every AI response must include a recommendation**, even if work is only in progress. Examples: “Recommendation: proceed with A,” “Recommendation: test X next,” or “Recommendation: choose option B.”
+- **Every question must include a recommended answer/default and a short reason.** Do not ask bare questions.
 - Give brief progress updates before major phases or when blocked.
 - When reporting a fix, distinguish **implemented**, **tested locally**, **live Discord verified**, and **not verified**. Unit/payload tests do not prove Discord permissions, forum behavior, API availability, deployment, or interaction timing.
-- For choices, provide 2–3 concrete options and a recommendation only if the difference matters.
+- For choices, provide 2–3 concrete options and a recommendation with a brief reason.
+- When feedback is unclear, summarize the interpretation and recommend the least disruptive one; ask for confirmation only if it changes materially.
 - Do not ask for credentials/tokens or request secrets in chat or source.
 - If live behavior cannot be reproduced locally, say exactly what permissions/configuration/deployment are needed for owner testing.
 - Owner test checklists should be numbered and include expected outcomes.
@@ -139,6 +158,21 @@ The owner will often type in short, informal, typo-heavy messages. Interpret int
 - Follow repository patterns and preserve existing workflows. Never reset, discard, or overwrite unrelated work.
 - The project test command is `npm test` (`node --test`); Node.js 20+ is required.
 - Do not put credentials, tokens, private keys, or real secrets in source, tests, documentation, or tool output.
+
+### Required safety checks before completion
+
+Run applicable checks and report PASS/FAIL/NOT RUN:
+
+- **Interactions:** slash/button/select/modal/custom-ID routes exist; acknowledgements/defer/update/follow-up behavior is valid; stale drafts, deleted records, invalid selections, insufficient permissions, and expiration fail clearly.
+- **Discord payloads:** no Components V2 `IsComponentsV2` payload combines with legacy `content`/`embeds`; component, action-row, and modal limits are respected.
+- **Data:** parameterized queries/IDs, apostrophe-safe names, transactions, locks/revision checks, and idempotency/deduplication.
+- **Partial outcomes:** database/economy/stock success is distinguished from DM failure and public panel send/update failure.
+- **Privacy/auth:** public panels expose no private controls/details; owner/worker/employee/role/admin checks match intended access; destructive actions require authorization/confirmation.
+- **Editor/panel:** defaults, preview, save, reset, cancel, publish, layouts, image fallbacks, and supported actions agree; stale drafts/locks are not left behind.
+- **Regression:** focused tests pass; shared-infrastructure tests pass or failures are explained; `git diff --check` passes; `npm test` is run when shared behavior could change.
+- **Verification:** live Discord behavior is labeled not verified unless actually tested.
+
+The final response must include changes, tests, safety-check summary, known limitations, a numbered live-test checklist when applicable, and a final **Recommendation:** for the owner's next action.
 
 ### Immediate handoff: current state and priorities
 
