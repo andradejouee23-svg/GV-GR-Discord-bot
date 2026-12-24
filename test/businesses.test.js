@@ -28,6 +28,7 @@ const {
   fulfillBusinessShopPurchase,
   hideBusinessShopPurchase,
   payBusinessEmployee,
+  payAllBusinessEmployees,
   purchaseBusinessItem,
   rateBusiness,
   releaseBusinessLock,
@@ -55,6 +56,7 @@ const {
   parseBusinessActions,
   saveBusinessActions,
   publishBusinessPurchaseAnnouncement,
+  employeeShopItemPayload,
 } = require('../src/commands/businesses');
 const panelEditor = require('../src/commands/panelEditor');
 const { ensureEconomyAccount } = require('../src/commands/economy');
@@ -230,6 +232,20 @@ test('authorized employees can create and delete business shop items', (t) => {
   assert.equal(removed.ok, true);
   assert.equal(listBusinessShopItems(db, business.business_id, { activeOnly: false })
     .some((item) => item.item_id === created.item.item_id), false);
+});
+
+test('business buttons reject invalid emoji text such as 0', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const item = createBusinessShopItem(db, {
+    businessId: business.business_id,
+    ownerId,
+    name: 'Test Item',
+    price: 10,
+    stock: 1,
+  });
+  const payload = employeeShopItemPayload(db, business, item.item);
+  assert.doesNotMatch(JSON.stringify(payload), /"name":"0"/);
 });
 
 test('filing business bankruptcy removes dependent business and purchase records transactionally', (t) => {
@@ -1424,6 +1440,48 @@ test('business payroll falls back to owner bank, is idempotent, and rejects insu
   assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get(workerId).wallet_balance, 85);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM business_ledger WHERE type = 'payroll'").get().count, 1);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type IN ('business_salary_paid', 'business_salary')").get().count, 2);
+});
+
+test('pay all employees charges the owner and credits every active employee once', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const secondEmployeeId = '223456789012345679';
+  const firstJob = createBusinessJob(db, {
+    businessId: business.business_id, ownerId, title: 'Cashier', salary: 30, slots: 1,
+  });
+  const secondJob = createBusinessJob(db, {
+    businessId: business.business_id, ownerId, title: 'Stock', salary: 20, slots: 1,
+  });
+  db.prepare(`
+    INSERT INTO business_applications (application_id, business_id, job_id, applicant_id, message, status, created_at, updated_at)
+    VALUES ('pay-all-app-1', ?, ?, ?, '', 'accepted', ?, ?)
+  `).run(business.business_id, firstJob.job.job_id, workerId, '2026-01-01', '2026-01-01');
+  db.prepare(`
+    INSERT INTO business_employees (business_id, user_id, job_id, status, joined_at, updated_at)
+    VALUES (?, ?, ?, 'active', ?, ?)
+  `).run(business.business_id, workerId, firstJob.job.job_id, '2026-01-01', '2026-01-01');
+  db.prepare(`
+    INSERT INTO business_applications (application_id, business_id, job_id, applicant_id, message, status, created_at, updated_at)
+    VALUES ('pay-all-app-2', ?, ?, ?, '', 'accepted', ?, ?)
+  `).run(business.business_id, secondJob.job.job_id, secondEmployeeId, '2026-01-01', '2026-01-01');
+  db.prepare(`
+    INSERT INTO business_employees (business_id, user_id, job_id, status, joined_at, updated_at)
+    VALUES (?, ?, ?, 'active', ?, ?)
+  `).run(business.business_id, secondEmployeeId, secondJob.job.job_id, '2026-01-01', '2026-01-01');
+  ensureEconomyAccount(db, ownerId);
+  ensureEconomyAccount(db, workerId);
+  ensureEconomyAccount(db, secondEmployeeId);
+  db.prepare('UPDATE economy_accounts SET wallet_balance = 50, bank_balance = 0 WHERE user_id = ?').run(ownerId);
+  const paid = payAllBusinessEmployees(db, {
+    businessId: business.business_id,
+    ownerId,
+    idempotencyKey: 'pay-all-test',
+  });
+  assert.equal(paid.ok, true, paid.error);
+  assert.equal(paid.total, 50);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get(workerId).wallet_balance, 30);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get(secondEmployeeId).wallet_balance, 20);
+  assert.equal(db.prepare('SELECT wallet_balance FROM economy_accounts WHERE user_id = ?').get(ownerId).wallet_balance, 0);
 });
 
 test('ratings allow one review per user and public panels render business variables and V2 media', (t) => {

@@ -654,7 +654,7 @@ test('custom-panel support tickets create private channels, prevent duplicates, 
   }, { db });
   assert.match(opened.content, /private support ticket is open/);
   assert.ok(channelOptions.permissionOverwrites[0].deny.includes(PermissionFlagsBits.ViewChannel));
-  assert.equal(channelOptions.permissionOverwrites[1].id, interaction.user.id);
+  assert.equal(channelOptions.permissionOverwrites.find((overwrite) => overwrite.id === interaction.user.id)?.id, interaction.user.id);
   assert.equal(sent[0].flags, MessageFlags.IsComponentsV2);
   assert.match(JSON.stringify(sent[0].components[0].toJSON()), /Close Ticket/);
   const ticket = db.prepare('SELECT * FROM support_tickets WHERE user_id = ?').get(interaction.user.id);

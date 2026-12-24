@@ -48,6 +48,7 @@ const {
   makeId,
   normalizeBusinessName,
   payBusinessEmployee,
+  payAllBusinessEmployees,
   purchaseBusinessItem,
   rateBusiness,
   completeBusinessShopPurchaseAnnouncement,
@@ -69,6 +70,7 @@ const {
 } = require('../services/businesses');
 const { getConfigValue, setConfigValue } = require('../utils/discord');
 const { applyPanelButtonPosition } = require('../utils/panelLayout');
+const { parseDiscordEmoji } = require('../utils/emoji');
 
 const buttonStyles = {
   primary: ButtonStyle.Primary,
@@ -99,7 +101,7 @@ function shopItemCustomId(action, businessId, sessionId, itemId) {
 
 function makeButton(label, id, style = ButtonStyle.Secondary, emoji = null, disabled = false) {
   const button = new ButtonBuilder().setLabel(label.slice(0, 80)).setCustomId(id).setStyle(style).setDisabled(disabled);
-  if (emoji) button.setEmoji(emoji);
+  if (emoji && parseDiscordEmoji(String(emoji))) button.setEmoji(emoji);
   return button;
 }
 
@@ -1636,6 +1638,9 @@ function employeeListPayload(db, business, sessionId) {
           value: employee.user_id,
         })))),
       new ActionRowBuilder().addComponents(makeButton('Back to Dashboard', customId('manage', business.business_id, sessionId, 'back'), ButtonStyle.Secondary)),
+      new ActionRowBuilder().addComponents(
+        makeButton('Pay All Employees', customId('manage', business.business_id, sessionId, 'pay_all'), ButtonStyle.Success, '💵'),
+      ),
     ],
   );
 }
@@ -1743,7 +1748,7 @@ function employeeShopItemPayload(db, business, item, canDelete = false) {
     .addActionRowComponents(new ActionRowBuilder().addComponents(
       makeButton('Edit', customId('employee_shop_edit', business.business_id, item.item_id), ButtonStyle.Primary, '✏️'),
       makeButton(item.active ? 'Mark Closed' : 'Mark Open', customId('employee_shop_toggle', business.business_id, item.item_id), ButtonStyle.Secondary),
-      makeButton('Mark Out of Stock', customId('employee_shop_out', business.business_id, item.item_id), ButtonStyle.Danger, '0'),
+      makeButton('Mark Out of Stock', customId('employee_shop_out', business.business_id, item.item_id), ButtonStyle.Danger, '📦'),
       makeButton('Back', customId('employee_shop', business.business_id), ButtonStyle.Secondary),
       makeButton('Delete', customId('employee_shop_delete', business.business_id, item.item_id), ButtonStyle.Danger, '🗑️'),
     ));
@@ -2453,6 +2458,25 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
   if (action === 'jobs') return interaction.reply({ ...jobsPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'applications') return interaction.reply({ ...applicationListPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'employees') return interaction.reply({ ...employeeListPayload(ctx.db, business, sessionId), ephemeral: true });
+  if (action === 'pay_all') {
+    const employees = ctx.db.prepare(`
+      SELECT e.user_id, j.salary FROM business_employees e JOIN business_jobs j ON j.job_id = e.job_id
+      WHERE e.business_id = ? AND e.status = 'active' AND j.salary > 0
+    `).all(businessId);
+    const total = employees.reduce((sum, employee) => sum + employee.salary, 0);
+    if (!employees.length) return interaction.reply({ content: 'There are no active employees with salaries to pay.', ephemeral: true });
+    return interaction.reply({
+      ...businessManagerPayload(
+        `${business.name} • Pay All Employees`,
+        `Pay ${employees.length} employee${employees.length === 1 ? '' : 's'} a combined **${total.toLocaleString('en-US')}**? Funds come from the owner wallet first, then bank.`,
+        [new ActionRowBuilder().addComponents(
+          makeButton('Confirm Pay All', customId('pay_all_confirm', businessId, sessionId, randomBytes(8).toString('base64url')), ButtonStyle.Success, '💵'),
+          makeButton('Cancel', customId('manage', businessId, sessionId, 'back'), ButtonStyle.Secondary),
+        )],
+      ),
+      ephemeral: true,
+    });
+  }
   if (action === 'shop') return interaction.reply({ ...ownerShopPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'custom_actions') {
     return interaction.reply({ ...customActionsPayload(ctx.db, business, sessionId), ephemeral: true });
@@ -2557,13 +2581,15 @@ async function handleBusinessSelect(interaction, ctx) {
       const content = 'That shop item is no longer available.';
       return interaction.deferred ? interaction.editReply({ content }) : interaction.reply({ content, ephemeral: true });
     }
-    const access = await businessOrderStaffAccess(interaction, ctx, {
-      business_id: business.business_id,
-      guild_id: business.guild_id,
-      owner_id: business.owner_id,
-      employee_role_id: business.employee_role_id,
-      purchase_id: 'worker-shop',
-    });
+    const activeEmployee = ctx.db.prepare(`
+      SELECT 1 FROM business_employees
+      WHERE business_id = ? AND user_id = ? AND status = 'active'
+    `).get(employeeShopMatch[1], interaction.user.id);
+    const roleIds = interaction.member?.roles?.cache ? [...interaction.member.roles.cache.keys()] : [];
+    const access = business.owner_id === interaction.user.id
+      || Boolean(activeEmployee)
+      || (business.employee_role_id && roleIds.includes(business.employee_role_id))
+      || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db);
     if (!access) {
       const content = 'Only authorized employees or management can manage business shop items.';
       return interaction.deferred ? interaction.editReply({ content }) : interaction.reply({ content, ephemeral: true });
@@ -3121,6 +3147,33 @@ async function handleBusinessModal(interaction, ctx) {
 }
 
 async function handleBusinessConfirmationButton(interaction, ctx) {
+  const payAllMatch = interaction.customId.match(/^gv:business:pay_all_confirm:([a-f0-9]{32}):([a-f0-9]{12}):([A-Za-z0-9_-]{11})$/);
+  if (payAllMatch) {
+    const [, businessId, sessionId, confirmationId] = payAllMatch;
+    const session = ownedBusinessSession(ctx.db, interaction, businessId, sessionId);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    let result;
+    try {
+      result = payAllBusinessEmployees(ctx.db, {
+        businessId,
+        ownerId: interaction.user.id,
+        idempotencyKey: `business-payroll-all:${confirmationId}`,
+      });
+    } catch (error) {
+      result = { ok: false, error: error.message };
+    }
+    if (result.ok) {
+      await Promise.allSettled(result.results.map(async (payment) => {
+        const user = await interaction.client.users.fetch(payment.userId);
+        await user.send(`**${session.business.name} payroll:** You received ${payment.amount.toLocaleString('en-US')} for ${payment.title}.`);
+      }));
+      return interaction.update(businessManagerPayload(
+        'All Payroll Paid',
+        `Paid ${result.results.length} employees a combined ${result.total.toLocaleString('en-US')}.`,
+      ));
+    }
+    return interaction.update(businessManagerPayload('Payroll Not Paid', result.error));
+  }
   const appMatch = interaction.customId.match(/^gv:business:dec:([a-f0-9]{32}):([a-f0-9]{12}):([a-f0-9]{32}):(0|1)$/);
   if (appMatch) {
     const session = ownedBusinessSession(ctx.db, interaction, appMatch[1], appMatch[2]);
@@ -3270,4 +3323,5 @@ module.exports = {
   businessActionsText,
   parseBusinessActions,
   saveBusinessActions,
+  employeeShopItemPayload,
 };

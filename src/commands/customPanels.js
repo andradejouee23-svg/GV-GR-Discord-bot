@@ -1702,9 +1702,7 @@ async function openSupportTicket(interaction, ctx) {
   const ticketId = ticket.ticket.ticket_id;
   const reservedTicket = ticket.ticket;
 
-  const staffRoleIds = [...new Set([
-    ...getRoleIds(ctx.db, 'staff'),
-    ...getRoleIds(ctx.db, 'police'),
+  const ticketViewerRoleIds = [...new Set([
     ...getRoleIds(ctx.db, 'management'),
     ...getRoleIds(ctx.db, 'owners'),
   ])].filter((roleId) => validId(roleId) && interaction.guild.roles?.cache?.has(roleId));
@@ -1713,6 +1711,7 @@ async function openSupportTicket(interaction, ctx) {
     const botMember = interaction.guild.members.me ?? await interaction.guild.members.fetchMe();
     const permissionOverwrites = [
       { id: interaction.guildId, deny: [PermissionFlagsBits.ViewChannel] },
+      { id: interaction.guild.ownerId, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels] },
       {
         id: interaction.user.id,
         allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
@@ -1721,7 +1720,7 @@ async function openSupportTicket(interaction, ctx) {
         id: botMember.id,
         allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels],
       },
-      ...staffRoleIds.map((id) => ({
+      ...ticketViewerRoleIds.map((id) => ({
         id,
         allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
       })),
@@ -1737,7 +1736,7 @@ async function openSupportTicket(interaction, ctx) {
     });
     ctx.db.prepare('UPDATE support_tickets SET channel_id = ? WHERE ticket_id = ? AND status = ?')
       .run(channel.id, ticketId, 'open');
-    await channel.send(supportTicketPayload({ ...reservedTicket, channel_id: channel.id }, staffRoleIds));
+    await channel.send(supportTicketPayload({ ...reservedTicket, channel_id: channel.id }, []));
     return interaction.editReply({ content: `Your private support ticket is open: <#${channel.id}>.` });
   } catch (error) {
     console.error(`Could not create support ticket #${ticketId}:`, error);
@@ -1766,15 +1765,14 @@ async function handleSupportTicketClose(interaction, ctx) {
     return interaction.reply({ content: 'This support ticket is already closed.', ephemeral: true });
   }
   const memberRoles = interaction.member?.roles?.cache;
-  const staffRoleIds = [
-    ...getRoleIds(ctx.db, 'staff'),
-    ...getRoleIds(ctx.db, 'police'),
+  const ticketViewerRoleIds = [
     ...getRoleIds(ctx.db, 'management'),
     ...getRoleIds(ctx.db, 'owners'),
   ].filter(validId);
-  const isStaff = staffRoleIds.some((roleId) => memberRoles?.has(roleId));
-  if (interaction.user.id !== ticket.user_id && !isStaff) {
-    return interaction.reply({ content: 'Only the ticket owner or configured staff can close this support ticket.', ephemeral: true });
+  const isViewer = interaction.guild?.ownerId === interaction.user.id
+    || ticketViewerRoleIds.some((roleId) => memberRoles?.has(roleId));
+  if (interaction.user.id !== ticket.user_id && !isViewer) {
+    return interaction.reply({ content: 'Only the ticket owner or configured owners/admins can close this support ticket.', ephemeral: true });
   }
   const now = new Date().toISOString();
   const closed = ctx.db.prepare(`
@@ -1796,7 +1794,7 @@ async function handleSupportTicketClose(interaction, ctx) {
     console.error(`Could not delete closed support ticket channel #${ticketId}:`, error);
     try {
       await interaction.channel.permissionOverwrites.edit(ticket.user_id, { SendMessages: false });
-      for (const roleId of new Set(staffRoleIds)) {
+      for (const roleId of new Set(ticketViewerRoleIds)) {
         await interaction.channel.permissionOverwrites.edit(roleId, { SendMessages: false });
       }
     } catch (lockError) {

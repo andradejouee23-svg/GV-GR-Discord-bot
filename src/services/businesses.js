@@ -787,6 +787,36 @@ function payBusinessEmployee(db, { businessId, ownerId, employeeId, idempotencyK
   })();
 }
 
+function payAllBusinessEmployees(db, { businessId, ownerId, idempotencyKey }, now = new Date().toISOString()) {
+  assertBusinessOwner(db, businessId, ownerId);
+  const employees = db.prepare(`
+    SELECT e.user_id, j.title, j.salary
+    FROM business_employees e JOIN business_jobs j ON j.job_id = e.job_id
+    WHERE e.business_id = ? AND e.status = 'active' AND j.salary > 0
+  `).all(businessId);
+  if (!employees.length) return { ok: false, error: 'There are no active employees with salaries to pay.' };
+  const total = employees.reduce((sum, employee) => sum + employee.salary, 0);
+  const { ensureEconomyAccount } = require('../commands/economy');
+  const owner = ensureEconomyAccount(db, ownerId, now);
+  if (owner.wallet_balance + owner.bank_balance < total) {
+    return { ok: false, error: `Insufficient combined funds. All paychecks require ${total.toLocaleString('en-US')}.` };
+  }
+  return db.transaction(() => {
+    const results = [];
+    for (const employee of employees) {
+      const result = payBusinessEmployee(db, {
+        businessId,
+        ownerId,
+        employeeId: employee.user_id,
+        idempotencyKey: `${idempotencyKey}:${employee.user_id}`,
+      }, now);
+      if (!result.ok) throw new Error(result.error);
+      results.push({ ...result, userId: employee.user_id, title: employee.title });
+    }
+    return { ok: true, total, results };
+  })();
+}
+
 function createBusinessShopItem(db, { businessId, ownerId, name, description = '', price, stock = -1 }, now = new Date().toISOString()) {
   assertBusinessOwner(db, businessId, ownerId);
   const cleanName = String(name ?? '').trim();
@@ -1226,6 +1256,7 @@ module.exports = {
   normalizeImageUrl,
   normalizeBusinessName,
   payBusinessEmployee,
+  payAllBusinessEmployees,
   purchaseBusinessItem,
   rateBusiness,
   releaseBusinessShopPurchaseAnnouncement,
