@@ -763,6 +763,13 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS panel_editor_checkpoints (
+      panel_key TEXT PRIMARY KEY,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      saved_by TEXT NOT NULL,
+      saved_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS panel_editor_drafts_expiry
       ON panel_editor_drafts(expires_at);
 
@@ -889,6 +896,18 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       ON businesses(guild_id, owner_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS businesses_guild_status
       ON businesses(guild_id, status, name_key);
+
+    CREATE TABLE IF NOT EXISTS business_worker_panels (
+      business_id TEXT PRIMARY KEY REFERENCES businesses(business_id) ON DELETE CASCADE,
+      title TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      button_position TEXT NOT NULL DEFAULT 'inside'
+        CHECK(button_position IN ('inside', 'outside')),
+      buttons_json TEXT NOT NULL DEFAULT '[]',
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS business_open_announcements (
       message_id TEXT PRIMARY KEY,

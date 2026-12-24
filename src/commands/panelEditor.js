@@ -1879,6 +1879,178 @@ function persistPanelEditorConfig(db, draft, actorId) {
   return now;
 }
 
+function persistPanelEditorCheckpoint(db, panelKey, actorId) {
+  const row = db.prepare('SELECT * FROM panel_editor_configs WHERE panel_key = ?').get(panelKey);
+  if (!row) return false;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO panel_editor_checkpoints (panel_key, config_json, saved_by, saved_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(panel_key) DO UPDATE SET
+      config_json = excluded.config_json,
+      saved_by = excluded.saved_by,
+      saved_at = excluded.saved_at
+  `).run(panelKey, JSON.stringify(row), actorId, now);
+  return true;
+}
+
+function panelEditorStatus(db, guildId) {
+  const now = new Date().toISOString();
+  const savedRows = db.prepare('SELECT panel_key, updated_at FROM panel_editor_configs').all();
+  const savedByKey = new Map(savedRows.map((row) => [row.panel_key, row]));
+  const checkpoints = db.prepare('SELECT panel_key, saved_at FROM panel_editor_checkpoints').all();
+  const checkpointsByKey = new Map(checkpoints.map((row) => [row.panel_key, row]));
+  const drafts = db.prepare(`
+    SELECT panel_key, COUNT(*) AS count
+    FROM panel_editor_drafts
+    WHERE expires_at > ?
+    GROUP BY panel_key
+  `).all(now);
+  const draftsByKey = new Map(drafts.map((row) => [row.panel_key, row.count]));
+  const locks = db.prepare(`
+    SELECT target_id, COUNT(*) AS count
+    FROM panel_edit_locks
+    WHERE scope = 'panel_editor' AND expires_at > ?
+    GROUP BY target_id
+  `).all(now);
+  const locksByKey = new Map(locks.map((row) => [row.target_id, row.count]));
+
+  const builtIn = Object.entries(panelDefinitions).map(([key, definition]) => {
+    const saved = savedByKey.get(key);
+    const checkpoint = checkpointsByKey.get(key);
+    const config = db.prepare('SELECT header_channel_id, header_message_id FROM panel_editor_configs WHERE panel_key = ?').get(key);
+    return {
+      key,
+      label: definition.label,
+      kind: 'Built-in',
+      saved: Boolean(saved),
+      savedAt: saved?.updated_at ?? null,
+      checkpoint: Boolean(checkpoint),
+      checkpointAt: checkpoint?.saved_at ?? null,
+      drafts: draftsByKey.get(key) ?? 0,
+      locks: locksByKey.get(key) ?? 0,
+      published: Boolean(config?.header_channel_id && config?.header_message_id),
+    };
+  });
+
+  const customPanels = guildId
+    ? db.prepare(`
+        SELECT panel_id, name, channel_id, message_id, archived_at, updated_at
+        FROM custom_panels
+        WHERE guild_id = ? AND archived_at IS NULL
+        ORDER BY name
+      `).all(guildId)
+    : db.prepare(`
+        SELECT panel_id, name, channel_id, message_id, archived_at, updated_at
+        FROM custom_panels
+        WHERE archived_at IS NULL
+        ORDER BY name
+      `).all();
+  const custom = customPanels.map((panel) => ({
+    key: panel.panel_id,
+    label: panel.name,
+    kind: 'Custom',
+    saved: true,
+    savedAt: panel.updated_at,
+    checkpoint: false,
+    checkpointAt: null,
+    drafts: 0,
+    locks: 0,
+    published: Boolean(panel.channel_id && panel.message_id),
+  }));
+  return {
+    generatedAt: now,
+    builtIn,
+    custom,
+    totals: {
+      builtIn: builtIn.length,
+      custom: custom.length,
+      saved: [...builtIn, ...custom].filter((panel) => panel.saved).length,
+      checkpoints: builtIn.filter((panel) => panel.checkpoint).length,
+      activeDrafts: [...builtIn, ...custom].reduce((sum, panel) => sum + panel.drafts, 0),
+      activeLocks: [...builtIn, ...custom].reduce((sum, panel) => sum + panel.locks, 0),
+      published: [...builtIn, ...custom].filter((panel) => panel.published).length,
+    },
+  };
+}
+
+function panelEditorStatusEmbeds(db, guildId) {
+  const status = panelEditorStatus(db, guildId);
+  const panels = [...status.builtIn, ...status.custom];
+  const chunks = [];
+  for (let index = 0; index < panels.length; index += 25) chunks.push(panels.slice(index, index + 25));
+  const embeds = chunks.slice(0, 8).map((chunk, index) => {
+    const lines = chunk.map((panel) => {
+      const saved = panel.saved ? `Saved${panel.savedAt ? ` <t:${Math.floor(Date.parse(panel.savedAt) / 1000)}:R>` : ''}` : 'Not saved';
+      const checkpoint = panel.checkpoint ? 'Checkpoint yes' : 'Checkpoint no';
+      const drafts = panel.drafts ? `Draft ${panel.drafts}` : 'No draft';
+      const locks = panel.locks ? `Lock ${panel.locks}` : 'No lock';
+      const published = panel.published ? 'Published detected' : 'Published not detected';
+      return `**${panel.label}** \`${panel.key}\`\n${saved} • ${checkpoint} • ${drafts} • ${locks} • ${published}`;
+    }).join('\n\n');
+    return makeEmbed(
+      config.EMBED_COLORS.info,
+      `${index === 0 ? '📊 GV GR • PANEL EDITOR STATUS' : `📊 PANEL EDITOR STATUS • ${index + 1}`}`,
+      lines || 'No panels found.',
+    );
+  });
+  if (chunks.length > 8) {
+    embeds.push(makeEmbed(config.EMBED_COLORS.warning,
+      '📊 STATUS LIST TRUNCATED',
+      `${panels.length - chunks.slice(0, 8).reduce((sum, chunk) => sum + chunk.length, 0)} additional panels could not be shown in Discord's embed limit.`));
+  }
+  const first = embeds[0];
+  if (first) first.setDescription(`Generated <t:${Math.floor(Date.parse(status.generatedAt) / 1000)}:R>\nBuilt-in **${status.totals.builtIn}** • Custom **${status.totals.custom}** • Saved **${status.totals.saved}** • Checkpoints **${status.totals.checkpoints}** • Drafts **${status.totals.activeDrafts}** • Locks **${status.totals.activeLocks}** • Published detected **${status.totals.published}**\n\n${first.data.description}`);
+  return embeds;
+}
+
+function listPanelEditorCheckpoints(db) {
+  return db.prepare(`
+    SELECT panel_key, saved_by, saved_at
+    FROM panel_editor_checkpoints
+    ORDER BY saved_at DESC
+  `).all();
+}
+
+function restorePanelEditorCheckpoint(db, panelKey, actorId) {
+  const checkpoint = db.prepare('SELECT * FROM panel_editor_checkpoints WHERE panel_key = ?').get(panelKey);
+  if (!checkpoint) return { ok: false, error: 'No last-good Panel Editor checkpoint is available.' };
+  let config;
+  try { config = JSON.parse(checkpoint.config_json); } catch { return { ok: false, error: 'The saved Panel Editor checkpoint is corrupted.' }; }
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO panel_editor_configs (
+      panel_key, title, description, footer_text, author_text, color_hex,
+      header_image_url, header_image_alt_text, header_image_position,
+      image_divider_enabled, title_divider_enabled, button_divider_enabled, button_position,
+      fields_json, fields_replace, button_labels_json, business_info_template,
+      header_channel_id, header_message_id, updated_by, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(panel_key) DO UPDATE SET
+      title = excluded.title, description = excluded.description, footer_text = excluded.footer_text,
+      author_text = excluded.author_text, color_hex = excluded.color_hex,
+      header_image_url = excluded.header_image_url, header_image_alt_text = excluded.header_image_alt_text,
+      header_image_position = excluded.header_image_position,
+      image_divider_enabled = excluded.image_divider_enabled,
+      title_divider_enabled = excluded.title_divider_enabled,
+      button_divider_enabled = excluded.button_divider_enabled,
+      button_position = excluded.button_position, fields_json = excluded.fields_json,
+      fields_replace = excluded.fields_replace, button_labels_json = excluded.button_labels_json,
+      business_info_template = excluded.business_info_template,
+      header_channel_id = excluded.header_channel_id, header_message_id = excluded.header_message_id,
+      updated_by = excluded.updated_by, updated_at = excluded.updated_at
+  `).run(
+    panelKey, config.title ?? '', config.description ?? '', config.footer_text ?? '', config.author_text ?? '',
+    config.color_hex ?? '#4388D1', config.header_image_url ?? '', config.header_image_alt_text ?? '',
+    config.header_image_position ?? 'top', Number(Boolean(config.image_divider_enabled)),
+    Number(Boolean(config.title_divider_enabled)), Number(Boolean(config.button_divider_enabled)),
+    config.button_position ?? 'auto', config.fields_json ?? '[]', Number(Boolean(config.fields_replace)),
+    config.button_labels_json ?? '[]', config.business_info_template ?? '',
+    config.header_channel_id ?? null, config.header_message_id ?? null, actorId, now,
+  );
+  return { ok: true };
+}
+
 async function saveConfiguration(interaction, ctx, draft) {
   const data = draft.data;
   if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
@@ -1926,6 +2098,9 @@ async function saveConfiguration(interaction, ctx, draft) {
   catch (error) {
     console.error(`Could not refresh edited ${draft.panel_key} panel:`, error.message);
     refreshed = { refreshed: false, reason: 'publish', error: error.message };
+  }
+  if (refreshed.refreshed || refreshed.reason === 'no-existing-panel') {
+    persistPanelEditorCheckpoint(ctx.db, draft.panel_key, interaction.user.id);
   }
   const note = refreshed.refreshed
     ? ` Existing panel message${refreshed.count === 1 ? '' : 's'} refreshed${Number.isInteger(refreshed.count) ? ` (${refreshed.count})` : ''}.${refreshed.failed ? ` ${refreshed.failed} message(s) could not be refreshed.` : ''}${refreshed.headerRemoved === false ? ' An older standalone image message could not be removed.' : ''}`
@@ -3140,6 +3315,11 @@ module.exports = {
   removeStoredPanelHeader,
   refreshExistingPanel,
   openPanelEditor,
+  persistPanelEditorCheckpoint,
+  panelEditorStatus,
+  panelEditorStatusEmbeds,
+  listPanelEditorCheckpoints,
+  restorePanelEditorCheckpoint,
   handlePanelEditorButton,
   handlePanelEditorChannelSelect,
   handlePermanentRoleGateButton,

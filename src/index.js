@@ -445,6 +445,9 @@ if (requireSetup()) {
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('owner:action:')) {
         return handleOwnerActionSelect(interaction, context);
       }
+      if (interaction.isStringSelectMenu() && interaction.customId === 'owner:emergency_restore_select') {
+        return handleOwnerButton(interaction, context);
+      }
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:shift_action:')) {
         return handleManagementShiftActionSelect(interaction, context);
       }

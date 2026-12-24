@@ -38,6 +38,7 @@ const {
   unixTime,
 } = require('../utils/discord');
 const { isManagement, isOwner } = require('./staffCenter');
+const { refreshExistingPanel, openPanelEditor, listPanelEditorCheckpoints, restorePanelEditorCheckpoint, panelEditorStatusEmbeds } = require('./panelEditor');
 
 const pendingDuration = 5 * 60 * 1000;
 const actionLabels = {
@@ -89,6 +90,7 @@ function managementComponents() {
       new ButtonBuilder().setCustomId('mgmt:police_dashboard').setLabel('Police Dashboard').setEmoji('🚓').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('mgmt:social').setLabel('Social Updates').setEmoji('📡').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('mgmt:businesses').setLabel('Businesses').setEmoji('🏢').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('mgmt:emergency_status').setLabel('Editor Status').setEmoji('📊').setStyle(ButtonStyle.Success),
     ),
   ];
 }
@@ -113,6 +115,11 @@ function ownerComponents(db) {
         .setLabel('Reset Economy Balances')
         .setEmoji('💸')
         .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId('owner:emergency')
+        .setLabel('Emergency Recovery')
+        .setEmoji('🛡️')
+        .setStyle(ButtonStyle.Primary),
     ),
   ];
 }
@@ -260,6 +267,13 @@ async function handleManagementButton(interaction, ctx) {
       ...require('./universalForms').formDashboardPayload(ctx.db, interaction.guildId),
     });
     case 'mgmt:panel_editor': return require('./panelEditor').openPanelEditor(interaction, ctx);
+    case 'mgmt:emergency_status':
+      return interaction.update({
+        embeds: panelEditorStatusEmbeds(ctx.db, interaction.guildId),
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('mgmt:overview').setLabel('Back to Management').setEmoji('🛡️').setStyle(ButtonStyle.Primary),
+        )],
+      });
     case 'mgmt:applications': return require('./applications').openApplicationsManagementDashboard(interaction, ctx);
     case 'mgmt:police_dashboard': return require('./tickets').openPoliceDashboard(interaction, ctx);
     case 'mgmt:social': return require('./socialUpdates').openSocialDashboard(interaction, ctx);
@@ -658,6 +672,116 @@ async function handleOwnerConfirm(interaction, ctx) {
 async function handleOwnerButton(interaction, ctx) {
   if (!interaction.customId.startsWith('owner:')) return null;
   if (!await requireManagerInteraction(interaction, ctx, true)) return;
+  if (interaction.customId === 'owner:emergency_restore_select') {
+    const panelKey = interaction.values?.[0];
+    if (!panelKey) return interaction.reply({ content: 'Choose a panel checkpoint to restore.', ephemeral: true });
+    return interaction.update({
+      embeds: [makeEmbed(config.EMBED_COLORS.error, '🛡️ Confirm Panel Editor Recovery',
+        `Restore the last known-good saved Editor checkpoint for **${panelKey}**?\n\nThis changes only that Panel Editor configuration. It does not factory-reset settings or other panels.`)],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`owner:emergency_restore_confirm:${panelKey}`).setLabel('Restore Last Good Checkpoint').setEmoji('✅').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('owner:emergency').setLabel('Cancel').setEmoji('↩️').setStyle(ButtonStyle.Secondary),
+      )],
+    });
+  }
+  if (interaction.customId.startsWith('owner:emergency_restore_confirm:')) {
+    const panelKey = interaction.customId.slice('owner:emergency_restore_confirm:'.length);
+    const restored = restorePanelEditorCheckpoint(ctx.db, panelKey, interaction.user.id);
+    if (!restored.ok) return interaction.reply({ content: restored.error, ephemeral: true });
+    let refresh;
+    try { refresh = await refreshExistingPanel(ctx.client, ctx.db, panelKey); }
+    catch (error) { refresh = { refreshed: false, reason: 'publish', error: error.message }; }
+    const refreshText = refresh?.refreshed
+      ? ` Published panel refresh completed (${refresh.count ?? 0}).`
+      : refresh?.reason === 'no-existing-panel'
+        ? ' No existing published panel was found; it will use this checkpoint the next time it is generated.'
+        : ` Checkpoint restored, but published-panel refresh failed: ${refresh?.error ?? 'unknown error'}`;
+    return interaction.update({
+      embeds: [makeEmbed(config.EMBED_COLORS.active, '✅ Panel Editor Checkpoint Restored',
+        `Restored the last known-good saved checkpoint for **${panelKey}**.${refreshText}`)],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('owner:emergency').setLabel('Emergency Recovery').setEmoji('🛡️').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('owner:overview').setLabel('Owner Dashboard').setEmoji('👑').setStyle(ButtonStyle.Secondary),
+      )],
+    });
+  }
+  if (interaction.customId === 'owner:emergency') {
+    const checkpoints = listPanelEditorCheckpoints(ctx.db);
+    const checkpointText = checkpoints.length
+      ? checkpoints.slice(0, 12).map((checkpoint) => `• **${checkpoint.panel_key}** — <t:${Math.floor(Date.parse(checkpoint.saved_at) / 1000)}:R>`).join('\n')
+      : 'No successful saved checkpoints are available yet.';
+    const panel = makeEmbed(config.EMBED_COLORS.management, '🛡️ GV GR • PREMIUM EMERGENCY RECOVERY',
+      `Owner/co-owner recovery controls.\n\n**Last-good Editor checkpoints**\n${checkpointText}\n\nRestore changes only Panel Editor configuration; it never performs a settings or economy reset.`);
+    const rows = [
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('owner:emergency_editor').setLabel('Reload Panel Editor').setEmoji('🎨').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('owner:emergency_refresh').setLabel('Refresh Published Panels').setEmoji('🔄').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('owner:emergency_status').setLabel('Recovery Status').setEmoji('📊').setStyle(ButtonStyle.Success),
+      ),
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('owner:emergency_restore').setLabel('Restore Last Good Editor').setEmoji('✅').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('owner:overview').setLabel('Owner Dashboard').setEmoji('👑').setStyle(ButtonStyle.Secondary),
+      ),
+    ];
+    return interaction.update({ embeds: [panel], components: rows });
+  }
+  if (interaction.customId === 'owner:emergency_restore') {
+    const checkpoints = listPanelEditorCheckpoints(ctx.db);
+    if (!checkpoints.length) {
+      return interaction.reply({ content: 'No successful saved Panel Editor checkpoints are available yet.', ephemeral: true });
+    }
+    return interaction.update({
+      embeds: [makeEmbed(config.EMBED_COLORS.management, '🛡️ Choose Panel Editor Checkpoint',
+        'Select a panel to restore. This restores its saved Editor configuration only; settings and other panels are preserved.')],
+      components: [new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId('owner:emergency_restore_select')
+          .setPlaceholder('Choose a panel checkpoint')
+          .addOptions(checkpoints.slice(0, 25).map((checkpoint) => ({
+            label: checkpoint.panel_key.slice(0, 100),
+            value: checkpoint.panel_key,
+            description: `Saved ${new Date(checkpoint.saved_at).toLocaleString('en-US')}`.slice(0, 100),
+          }))),
+      )],
+    });
+  }
+  if (interaction.customId === 'owner:emergency_editor') {
+    return openPanelEditor(interaction, ctx);
+  }
+  if (interaction.customId === 'owner:emergency_status') {
+    const quickCheck = ctx.db.pragma('quick_check')[0]?.quick_check ?? 'unknown';
+    const checkpointCount = ctx.db.prepare('SELECT COUNT(*) AS count FROM panel_editor_checkpoints').get().count;
+    return interaction.update({
+      embeds: [
+        makeEmbed(config.EMBED_COLORS.info, '📊 Emergency Recovery Status',
+          `Database: **${quickCheck}**\nPanel Editor checkpoints: **${checkpointCount}**\nBot: **${ctx.client.user?.tag ?? 'connected'}**\nNo recovery or restart action is available from this read-only status view.`),
+        ...panelEditorStatusEmbeds(ctx.db, interaction.guildId),
+      ],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('owner:emergency').setLabel('Back to Emergency Recovery').setEmoji('🛡️').setStyle(ButtonStyle.Primary),
+      )],
+    });
+  }
+  if (interaction.customId === 'owner:emergency_refresh') {
+    const keys = ['staff', 'economy', 'economy_daily', 'economy_games', 'economy_game_result',
+      'ticket_citation', 'police_dashboard', 'shop', 'townjobs', 'vehicle', 'welcome', 'forms'];
+    let refreshed = 0;
+    let failed = 0;
+    for (const key of keys) {
+      try {
+        const result = await refreshExistingPanel(ctx.client, ctx.db, key);
+        if (result?.refreshed) refreshed += result.count ?? 1;
+        else if (!['no-existing-panel'].includes(result?.reason)) failed += 1;
+      } catch { failed += 1; }
+    }
+    return interaction.update({
+      embeds: [makeEmbed(config.EMBED_COLORS.info, '🔄 Published Panel Refresh',
+        `Existing published messages refreshed: **${refreshed}**\nFailed: **${failed}**`)],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('owner:emergency').setLabel('Back to Emergency Recovery').setEmoji('🛡️').setStyle(ButtonStyle.Primary),
+      )],
+    });
+  }
   if (interaction.customId === 'owner:reset_economy') {
     const actionId = randomUUID();
     const now = new Date().toISOString();

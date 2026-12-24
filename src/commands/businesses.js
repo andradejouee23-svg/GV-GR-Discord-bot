@@ -774,6 +774,7 @@ function dashboardRows(businessId, sessionId, business) {
     ),
     new ActionRowBuilder().addComponents(
       button('Transfer Ownership', 'transfer_owner', ButtonStyle.Primary, '👤'),
+      button('Employee Panel', 'employee_panel', ButtonStyle.Secondary, '👷'),
     ),
   ];
 }
@@ -889,6 +890,28 @@ function ownerModal(action, business, sessionId, db) {
     return formModal(prefix, 'Edit Business Images', [
       { id: 'banner', label: 'Header image HTTPS URL (optional)', value: business.banner_url, required: false, maxLength: 1024 },
       { id: 'logo', label: 'Logo HTTPS URL (required)', value: business.logo_url, required: true, maxLength: 1024 },
+    ]);
+  }
+  if (action === 'employee_panel') {
+    const row = db.prepare('SELECT * FROM business_worker_panels WHERE business_id = ?').get(business.business_id);
+    let buttons = defaultBusinessWorkerButtons;
+    try {
+      if (row?.buttons_json) {
+        const saved = JSON.parse(row.buttons_json);
+        if (Array.isArray(saved) && saved.length) buttons = saved;
+      }
+    } catch {
+      buttons = defaultBusinessWorkerButtons;
+    }
+    const buttonText = buttons.map((button) =>
+      `${button.label}|${button.emoji || ''}|${button.style || 'secondary'}|${button.action}`,
+    ).join('\n');
+    return formModal(prefix, 'Edit Employee Panel', [
+      { id: 'title', label: 'Panel title', value: row?.title || '', required: false, maxLength: 256 },
+      { id: 'description', label: 'Default explanatory text', value: row?.description || '', paragraph: true, required: false, maxLength: 1500 },
+      { id: 'image', label: 'HTTPS image URL (optional)', value: row?.image_url || '', required: false, maxLength: 1024 },
+      { id: 'position', label: 'Button position: inside or outside', value: row?.button_position || 'inside', required: true, maxLength: 7 },
+      { id: 'buttons', label: 'Actions: label|emoji|style|action', value: buttonText, paragraph: true, required: true, maxLength: 1000 },
     ]);
   }
   if (action === 'fund') {
@@ -1300,7 +1323,7 @@ async function openBusinessWorkerPanel(interaction, ctx, businessId, guildId) {
     JOIN business_jobs j ON j.job_id = e.job_id
     WHERE e.business_id = ? AND e.user_id = ? AND e.status = 'active'
   `).get(businessId, interaction.user.id);
-  const payload = businessPrivatePayload(businessWorkerPanelPayload(business, employee));
+  const payload = businessPrivatePayload(businessWorkerPanelPayload(ctx.db, business, employee));
   return interaction.deferred && interaction.editReply
     ? interaction.editReply(payload)
     : interaction.reply({ ...payload, ephemeral: true });
@@ -1916,28 +1939,86 @@ async function handleHubButton(interaction, ctx, action) {
   return interaction.reply({ content: 'This business action is not available.', ephemeral: true });
 }
 
-function businessWorkerPanelPayload(business, employee) {
+const defaultBusinessWorkerButtons = [
+  { action: 'worker_orders', label: 'Pending Orders', emoji: '📦', style: 'primary' },
+  { action: 'worker_shop', label: 'Manage Shop', emoji: '🛍️', style: 'secondary' },
+  { action: 'worker_open_request', label: 'Request Open', emoji: '🔓', style: 'success' },
+  { action: 'contact', label: 'Contact Staff', emoji: '🎫', style: 'secondary' },
+];
+
+function businessWorkerPanelConfig(db, businessId) {
+  const row = db.prepare('SELECT * FROM business_worker_panels WHERE business_id = ?').get(businessId);
+  if (!row) {
+    return { title: '', description: '', imageUrl: '', buttonPosition: 'inside', buttons: defaultBusinessWorkerButtons };
+  }
+  let buttons = defaultBusinessWorkerButtons;
+  try {
+    const saved = JSON.parse(row.buttons_json);
+    if (Array.isArray(saved) && saved.length) buttons = saved;
+  } catch {
+    buttons = defaultBusinessWorkerButtons;
+  }
+  return {
+    title: row.title || '',
+    description: row.description || '',
+    imageUrl: row.image_url || '',
+    buttonPosition: row.button_position === 'outside' ? 'outside' : 'inside',
+    buttons,
+  };
+}
+
+function validHttpsUrl(value) {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    return parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function workerButtonStyle(style) {
+  if (style === 'primary') return ButtonStyle.Primary;
+  if (style === 'success') return ButtonStyle.Success;
+  if (style === 'danger') return ButtonStyle.Danger;
+  return ButtonStyle.Secondary;
+}
+
+function businessWorkerPanelPayload(db, business, employee) {
   const joined = employee?.joined_at
     ? `\n**Joined:** <t:${Math.floor(Date.parse(employee.joined_at) / 1000)}:D>`
     : '';
+  const configRow = businessWorkerPanelConfig(db, business.business_id);
+  const title = configRow.title || `👷 ${business.name} • Worker Panel`;
+  const defaultDescription = 'Review and fulfill shop orders, or contact staff for help.';
+  const details = `**Position:** ${employee?.title ?? 'Employee'}\n**Salary per payroll:** ${(employee?.salary ?? 0).toLocaleString('en-US')}${joined}`;
+  const description = `${configRow.description || defaultDescription}\n\n${details}`;
   const panel = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 👷 ${business.name} • Worker Panel`))
-    .addSeparatorComponents(separator())
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-      `**Position:** ${employee?.title ?? 'Employee'}\n**Salary per payroll:** ${(employee?.salary ?? 0).toLocaleString('en-US')}${joined}\n\nReview and fulfill shop orders, or contact staff for help.`,
-    ))
-    .addSeparatorComponents(separator())
-    .addActionRowComponents(new ActionRowBuilder().addComponents(
-      makeButton('Pending Orders', customId('worker_orders', business.business_id, business.guild_id),
-        ButtonStyle.Primary, '📦'),
-      makeButton('Manage Shop', customId('worker_shop', business.business_id, business.guild_id),
-        ButtonStyle.Secondary, '🛍️'),
-      makeButton('Request Open', customId('worker_open_request', business.business_id, business.guild_id),
-        ButtonStyle.Success, '🔓'),
-      makeButton('Contact Staff', customId('do', business.business_id, 'contact', String(business.revision)),
-        ButtonStyle.Secondary, '🎫'),
-    ));
-  return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: { parse: [] } };
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`))
+    .addSeparatorComponents(separator());
+  const imageUrl = validHttpsUrl(configRow.imageUrl);
+  if (imageUrl) {
+    panel.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(description))
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(imageUrl).setDescription(`${business.name} employee panel image`)));
+  } else {
+    panel.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
+  }
+  const actionButtons = configRow.buttons.slice(0, 4).map((button) => {
+    const actionIds = {
+      worker_orders: customId('worker_orders', business.business_id, business.guild_id),
+      worker_shop: customId('worker_shop', business.business_id, business.guild_id),
+      worker_open_request: customId('worker_open_request', business.business_id, business.guild_id),
+      contact: customId('do', business.business_id, 'contact', String(business.revision)),
+    };
+    if (!actionIds[button.action]) return null;
+    return makeButton(String(button.label || '').slice(0, 80), actionIds[button.action],
+      workerButtonStyle(button.style), button.emoji ? String(button.emoji).slice(0, 32) : null);
+  }).filter(Boolean);
+  const row = actionButtons.length ? new ActionRowBuilder().addComponents(actionButtons) : null;
+  const components = [panel];
+  if (row && configRow.buttonPosition === 'outside') components.push(row);
+  if (row && configRow.buttonPosition === 'inside') panel.addActionRowComponents(row);
+  return { flags: MessageFlags.IsComponentsV2, components, allowedMentions: { parse: [] } };
 }
 
 async function deferBusinessResponse(interaction) {
@@ -2000,7 +2081,7 @@ async function handlePublicAction(interaction, ctx, businessId, actionType, expe
         ? interaction.editReply({ content: 'Only approved active employees, configured employee roles, or active management admins can open this worker panel.' })
         : interaction.reply({ content: 'Only approved active employees, configured employee roles, or active management admins can open this worker panel.', ephemeral: true });
     }
-    const payload = businessPrivatePayload(businessWorkerPanelPayload(business, employee));
+    const payload = businessPrivatePayload(businessWorkerPanelPayload(ctx.db, business, employee));
     return interaction.deferred && interaction.editReply
       ? interaction.editReply(payload)
       : interaction.reply({ ...payload, ephemeral: true });
@@ -2451,7 +2532,7 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
       : result.error;
     return interaction.editReply(ownerShopPayload(ctx.db, business, sessionId, notice));
   }
-  if (['edit_profile', 'edit_images', 'fund', 'create_job', 'create_item', 'application_questions'].includes(action)) {
+  if (['edit_profile', 'edit_images', 'employee_panel', 'fund', 'create_job', 'create_item', 'application_questions'].includes(action)) {
     return interaction.showModal(ownerModal(action, business, sessionId, ctx.db));
   }
   if (action === 'bankruptcy') return interaction.showModal(ownerModal(action, business, sessionId, ctx.db));
@@ -2966,6 +3047,56 @@ async function handleBusinessModal(interaction, ctx) {
     const sessionId = randomUUID().replaceAll('-', '').slice(0, 12);
     return interaction.reply({ ...dashboardPayload(ctx.db, result.business, sessionId, notice), ephemeral: true });
   }
+  if (action === 'employee_panel') {
+    const businessId = parts[4];
+    const sessionId = parts[5];
+    const session = ownedBusinessSession(ctx.db, interaction, businessId, sessionId);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const title = interaction.fields.getTextInputValue('title').trim();
+    const description = interaction.fields.getTextInputValue('description').trim();
+    const imageText = interaction.fields.getTextInputValue('image').trim();
+    const position = interaction.fields.getTextInputValue('position').trim().toLowerCase();
+    const imageUrl = imageText ? validHttpsUrl(imageText) : '';
+    if (imageText && !imageUrl) {
+      return interaction.reply({ content: 'Employee Panel image must be a valid public HTTPS URL.', ephemeral: true });
+    }
+    if (!['inside', 'outside'].includes(position)) {
+      return interaction.reply({ content: 'Employee Panel button position must be inside or outside.', ephemeral: true });
+    }
+    const allowedActions = new Set(['worker_orders', 'worker_shop', 'worker_open_request', 'contact']);
+    const allowedStyles = new Set(['primary', 'secondary', 'success', 'danger']);
+    const buttons = [];
+    for (const line of interaction.fields.getTextInputValue('buttons').split('\n').map((value) => value.trim()).filter(Boolean)) {
+      const [label, emoji = '', style = 'secondary', actionName = '', ...extra] = line.split('|').map((value) => value.trim());
+      if (extra.length || !label || !allowedActions.has(actionName) || !allowedStyles.has(style)) {
+        return interaction.reply({
+          content: 'Employee Panel actions must use label|emoji|style|action, with a supported action and primary/secondary/success/danger style.',
+          ephemeral: true,
+        });
+      }
+      buttons.push({ label: label.slice(0, 80), emoji: emoji.slice(0, 32), style, action: actionName });
+    }
+    if (!buttons.length || buttons.length > 4) {
+      return interaction.reply({ content: 'Configure between one and four Employee Panel actions.', ephemeral: true });
+    }
+    ctx.db.prepare(`
+      INSERT INTO business_worker_panels
+        (business_id, title, description, image_url, button_position, buttons_json, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(business_id) DO UPDATE SET
+        title = excluded.title,
+        description = excluded.description,
+        image_url = excluded.image_url,
+        button_position = excluded.button_position,
+        buttons_json = excluded.buttons_json,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at
+    `).run(businessId, title, description, imageUrl, position, JSON.stringify(buttons), interaction.user.id, new Date().toISOString());
+    return interaction.reply({
+      ...dashboardPayload(ctx.db, session.business, sessionId, 'Employee/worker panel settings saved.'),
+      ephemeral: true,
+    });
+  }
   if (action === 'bankruptcy') {
     const businessId = parts[4];
     const sessionId = parts[5];
@@ -3324,4 +3455,6 @@ module.exports = {
   parseBusinessActions,
   saveBusinessActions,
   employeeShopItemPayload,
+  businessWorkerPanelPayload,
+  businessWorkerPanelConfig,
 };

@@ -57,6 +57,7 @@ const {
   saveBusinessActions,
   publishBusinessPurchaseAnnouncement,
   employeeShopItemPayload,
+  businessWorkerPanelPayload,
 } = require('../src/commands/businesses');
 const panelEditor = require('../src/commands/panelEditor');
 const { ensureEconomyAccount } = require('../src/commands/economy');
@@ -113,9 +114,46 @@ function createSampleBusiness(db, overrides = {}) {
     logoUrl: 'https://example.com/logo.png',
     ...overrides,
   });
+
   assert.equal(result.ok, true, result.error);
   return result.business;
 }
+
+test('per-business employee panel configuration renders and preserves core worker actions', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  db.prepare(`
+    INSERT INTO business_worker_panels
+      (business_id, title, description, image_url, button_position, buttons_json, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    business.business_id,
+    'Team Desk',
+    'Review assigned business work.',
+    'https://example.com/team.png',
+    'outside',
+    JSON.stringify([
+      { label: 'Orders', emoji: '📦', style: 'primary', action: 'worker_orders' },
+      { label: 'Shop', emoji: '🛍️', style: 'secondary', action: 'worker_shop' },
+      { label: 'Open', emoji: '🔓', style: 'success', action: 'worker_open_request' },
+      { label: 'Staff', emoji: '🎫', style: 'secondary', action: 'contact' },
+    ]),
+    ownerId,
+    new Date().toISOString(),
+  );
+
+  const payload = businessWorkerPanelPayload(db, business, { title: 'Mechanic', salary: 25, joined_at: new Date().toISOString() });
+  assert.ok(payload.flags & MessageFlags.IsComponentsV2);
+  assert.equal(payload.components.length, 2, 'outside buttons are top-level components');
+  const serialized = serializedComponents(payload);
+  assert.equal(serialized[0].type, 17);
+  const text = nestedComponents(payload).filter((component) => component.type === 10).map((component) => component.content).join('\n');
+  assert.match(text, /Team Desk/);
+  assert.match(text, /Review assigned business work\./);
+  const buttons = panelRows(payload).flatMap((row) => row.components);
+  assert.deepEqual(buttons.map((button) => button.label), ['Orders', 'Shop', 'Open', 'Staff']);
+  assert.ok(buttons.every((button) => button.custom_id));
+});
 
 test('business purchase lifecycle fields migrate existing order records', (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-business-migration-'));

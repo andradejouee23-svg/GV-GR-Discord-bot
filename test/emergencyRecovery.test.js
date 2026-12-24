@@ -32,8 +32,9 @@ test('emergency status is management-only and reports database health', async (t
     options: { getSubcommand: () => 'status' },
     reply: async (payload) => payload,
   }, { db, client: { user: { tag: 'GV GR#2367' } } });
-  assert.match(status.content, /Recovery Status/);
-  assert.match(status.content, /SQLite check: \*\*ok\*\*/);
+  assert.ok(status.embeds?.length >= 2);
+  assert.match(status.embeds[0].data.description, /Database:/);
+  assert.match(status.embeds[0].data.description, /SQLite check: \*\*ok\*\*/);
 });
 
 test('emergency reset, panel reload, and settings reload subcommands are reachable', async (t) => {
@@ -48,7 +49,7 @@ test('emergency reset, panel reload, and settings reload subcommands are reachab
   const guildId = '1551269087492047058';
   setConfigValue(db, 'role_management', [roleId]);
   const member = { id: managerId, roles: { cache: new Map([[roleId, {}]]) } };
-  const guild = { ownerId: 'owner', members: { fetch: async () => member } };
+  const guild = { ownerId: managerId, members: { fetch: async () => member } };
   const interaction = (action) => ({
     commandName: 'emergency',
     guild,

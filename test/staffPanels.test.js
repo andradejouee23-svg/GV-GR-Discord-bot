@@ -301,6 +301,7 @@ test('management and Owner dashboard buttons work; Owner toggles user-only delet
   function createInteraction(customId, interactingMember) {
     return {
       customId,
+      guildId: config.SERVER_ID,
       guild: server,
       member: interactingMember,
       user: { id: interactingMember.id },
@@ -313,6 +314,11 @@ test('management and Owner dashboard buttons work; Owner toggles user-only delet
     const result = await handleManagementButton(createInteraction(customId, manager), { db });
     assert.ok(result.embeds[0], `Management button ${customId} should update the dashboard.`);
   }
+  const managementStatus = await handleManagementButton(createInteraction('mgmt:emergency_status', manager), { db });
+  assert.ok(managementStatus.embeds[0]);
+  assert.match(managementStatus.embeds[0].data.description, /PANEL EDITOR STATUS|Saved|Not saved/);
+  assert.ok(managementStatus.components.flatMap((row) => row.components).every((button) =>
+    ['mgmt:overview'].includes(button.data.custom_id)));
   const managementPanel = await handleStaffCenterCommand({
     commandName: 'management-dashboard',
     guild: server,
@@ -334,6 +340,21 @@ test('management and Owner dashboard buttons work; Owner toggles user-only delet
     const result = await handleOwnerButton(createInteraction(customId, owner), { db });
     assert.ok(result.embeds[0], `Owner button ${customId} should update the dashboard.`);
   }
+  const ownerPanel = await handleStaffCenterCommand({
+    commandName: 'owner-dashboard',
+    guild: server,
+    member: owner,
+    user: { id: owner.id },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.ok(ownerPanel.components.flatMap((row) => row.components).some((button) => button.data.custom_id === 'owner:emergency'));
+  const emergency = await handleOwnerButton(createInteraction('owner:emergency', owner), { db, client: { user: { tag: 'test#0001' } } });
+  assert.match(emergency.embeds[0].data.description, /Owner\/co-owner recovery controls/);
+  assert.ok(emergency.components.flatMap((row) => row.components).some((button) => button.data.custom_id === 'owner:emergency_editor'));
+  assert.ok(emergency.components.flatMap((row) => row.components).some((button) => button.data.custom_id === 'owner:emergency_restore'));
+  const ownerStatus = await handleOwnerButton(createInteraction('owner:emergency_status', owner), { db, client: { user: { tag: 'test#0001' } } });
+  assert.ok(ownerStatus.embeds.length > 1);
+  assert.match(ownerStatus.embeds[0].data.description, /No recovery or restart action/);
 
   const toggleOffResult = await handleOwnerButton(createInteraction('owner:toggle_message_delete_logging', owner), { db });
   assert.equal(JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'MESSAGE_DELETE_LOGGING_ENABLED'").get().value), false);

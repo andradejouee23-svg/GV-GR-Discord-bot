@@ -2,17 +2,20 @@ const { REST, Routes } = require('discord.js');
 const config = require('../../config');
 const { commands } = require('./definitions');
 const { ensureManagement } = require('./staff');
-const { refreshExistingPanel } = require('./panelEditor');
+const { refreshExistingPanel, panelEditorStatusEmbeds } = require('./panelEditor');
+const { makeEmbed } = require('../utils/discord');
 
 async function handleEmergencyCommand(interaction, ctx) {
   if (interaction.commandName !== 'emergency') return null;
-  if (!await ensureManagement(interaction, ctx.db)) return;
   const action = interaction.options.getSubcommand();
+  if (!await ensureManagement(interaction, ctx.db, action !== 'status')) return;
   if (action === 'status') {
     const quickCheck = ctx.db.pragma('quick_check')[0]?.quick_check ?? 'unknown';
     const tableCount = ctx.db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table'").get().count;
+    const statusEmbed = makeEmbed(config.EMBED_COLORS.info, '📊 Emergency Recovery Status',
+      `Database: \`${config.DATABASE_PATH}\`\nSQLite check: **${quickCheck}**\nTables: **${tableCount}**\nBot: **${ctx.client.user?.tag ?? 'connected'}**\nNo recovery or restart action is started by this status command.`);
     return interaction.reply({
-      content: `**Recovery Status**\nDatabase: \`${config.DATABASE_PATH}\`\nSQLite check: **${quickCheck}**\nTables: **${tableCount}**\nBot: ${ctx.client.user?.tag ?? 'connected'}`,
+      embeds: [statusEmbed, ...panelEditorStatusEmbeds(ctx.db, interaction.guildId)],
       ephemeral: true,
     });
   }
