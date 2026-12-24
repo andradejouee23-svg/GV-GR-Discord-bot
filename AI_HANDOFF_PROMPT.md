@@ -4,18 +4,140 @@ Copy the prompt below into the next AI session when continuing work on this bot.
 
 ---
 
+## URGENT OWNER HANDOFF — BUSINESS UI, REGISTRATIONS, AND PANEL EDITORS
+
+Use this section as the current priority. The owner reports that several features which previously worked are incomplete or broken. Investigate and complete them; do not merely improve labels or add explanations.
+
+### 1. Layout is the primary requirement
+
+- Preserve the established business-listing structure: heading/title, description/details, dividers, grouped public actions, and existing panel/container layout. Do not redesign or replace the layout.
+- The owner's requested forum-cover source is the **business logo**, not the banner/header. If both exist, keep the layout and change only which image occupies the primary/cover media slot, with a logo-safe crop/fallback.
+- If no usable logo exists, report/configure the fallback clearly; do not silently substitute the banner as though it were the requested logo behavior. Keep banner/header support available if it is an existing/configured field.
+- Do not combine Components V2 `IsComponentsV2` payloads with legacy `content`/`embeds`. Preserve Discord component limits and existing permissions.
+
+### 2. Apply for Job / public listing applications
+
+- Audit every Apply for Job route. The Open panel is reported to work, while the public forum listing Apply route is not registering applications.
+- Find the shared or parallel job-select implementation and make public-listing Apply use the complete working implementation. It should open the usable dropdown/modal, validate the business/job, and persist the application.
+- Acceptance/decline must retain applicant, business, and job state. Acceptance must create/update the active employee relationship and job assignment according to existing rules.
+- Owners must be able to review applications and see active employees. Public listings must not expose private worker/owner controls.
+- Test open/closed business, open/closed job, duplicate application, available/full position, invalid selection, apostrophes in names, and accepted applicant registration.
+
+### 3. Bankruptcy/delete and apostrophe names
+
+- All businesses are reported to time out when filing bankruptcy or using the management staff-dashboard delete symbol. The control must acknowledge promptly and finish or return an actionable, explicit error.
+- Exercise `Epstein's`; the apostrophe must be ordinary display text, not SQL/shell syntax or a parser delimiter.
+- Prefer business IDs for mutations and parameterized SQL. If name fallback is needed, match exact display names safely and never use ad-hoc quote stripping/replacement.
+- Verify permission/ownership, confirmation, locks, persistence transaction, Discord cleanup, and final success/failure feedback. Return "name did not match" only when the exact name actually differs.
+
+### 4. Shop purchases and public purchase panels
+
+- Purchases must remain transactional and must not duplicate stock/account/ledger writes or orders.
+- Confirm private owner/worker order notifications, public purchase panel/channel output, and persisted order state are triggered.
+- Complete or add configuration so the owner can choose: public purchase-notification channel/panel, public purchase template/panel, and relevant private notification destinations.
+- If required configuration is absent, show clear setup guidance. Do not silently success/complete.
+- Public panels contain public purchase information only; private buyer/staff controls remain private.
+- Report outcomes separately: economy/stock/ledger success, persisted order success, private DM success/failure, and public panel send/update success/failure. A failed public panel must not be reported as complete success.
+
+### 5. Panel Editor routes: expected behavior
+
+The Panel Editor is shared infrastructure for built-in/custom templates. Relevant code:
+- `src/commands/panelEditor.js`: business Hub/listing/open drafts and editor controls;
+- `src/commands/businesses.js`: business hub, listing/open, worker, owner, and staff flows;
+- `src/index.js`: central Discord dispatch;
+- `src/commands/customPanels.js`: reusable custom-panel action allowlist/patterns;
+- `test/panelEditor.test.js` and `test/businesses.test.js`: focused coverage.
+
+Required behavior:
+- Every editor control acknowledges within Discord's interaction window (the project-standard defer/update/modal pattern is acceptable), then finishes or displays a clear recoverable error.
+- "GV GR Business Hub" -> "Edit Hub Buttons & Presets" must open and remain usable.
+- Business Listing, Open Announcement, and adjacent business editor routes must be checked for missing/disconnected custom IDs, modal handlers, and select handlers.
+- Defaults must be visible: title, description/body, image settings, layout options, and button labels/emojis/styles/presets.
+- Editor preview and published output must use the same saved/default values. Blank means removal only where the existing template contract says so.
+- Save/reset/cancel must not leave stale drafts or locks that block subsequent edits.
+
+### 6. Employee Panel Editor
+
+The current repository does not clearly contain a dedicated business Employee Panel Editor. Add a supported **Employee Panel Editor** entry to the relevant Business/Panel Editor management UI, not only a visible button with no handler.
+
+It should edit:
+- worker/employee panel title and default explanatory text;
+- layout, dividers, image/header options, and button position/style supported by the existing system;
+- private action buttons, labels, emojis, styles, and presets;
+- action targets such as worker/shop/jobs/applications/pending orders/dashboard/panel/form/link if supported.
+
+Inventory the existing worker payload and custom action grammar first. Reuse shared panel/action helpers instead of creating an incompatible format. Every listed action must execute or be explicitly marked unsupported/hidden; do not leave display-only buttons.
+
+### 7. Actions, buttons, and presets
+
+For Hub, Listing, Open Announcement, Employee/Worker, and relevant shop panels:
+- show default labels and presets, including values used before customization;
+- allow changing label, emoji, style, position/preset, and action;
+- make supported actions open the intended existing feature: worker, shop, apply/jobs, open announcement/listing, custom panel, form, panel key, and HTTPS link;
+- retain role/permission/configuration checks in the executing handler;
+- validate unknown actions and show a clear editor error rather than silently doing nothing.
+
+### 8. Employee count semantics
+
+The current business count variable appears to represent active hired `business_employees`, while a configured **Business Employee role** is a Discord role population and is not necessarily the same set.
+- If a listing/dashboard should show both, display separate values such as **Employee role holders: 20** and **Active hired employees: X**.
+- Inventory every use before changing or aliasing `{{business_employee_count}}`.
+- Test role-holder count and hired-active count independently, including overlapping/multi-role members.
+
+### 9. Staff management delete and editor routes
+
+Audit delete and every editor entry in Staff/Business Management for central dispatch and feature handlers. Complete handlers acknowledge, show confirmation/result, and use stable IDs. Test normal names, apostrophes, missing/deleted businesses, stale drafts, insufficient permission, and edit locks.
+
+### 10. Required start/end process
+
+- Preserve uncommitted work. Inspect `git status --short` and the current diff before editing.
+- Trace each route: button/select/modal custom ID -> `src/index.js` or module dispatch -> handler -> service/database -> response.
+- Read relevant tests and add focused tests for fixed behavior.
+- Make the smallest complete change; do not rewrite unrelated panel systems.
+- Run focused tests, then broader tests if shared infrastructure changes.
+- Report exactly what was verified: unit/payload tests, local code behavior, live Discord behavior if performed, and environment/deployment limitations.
+
 ## Copy/paste prompt
 
 You are helping continue development of **GV GR Staff Bot**, a production Discord bot for a Greenville roleplay community. This is an existing, long-running project with important staff and player workflows. The owner considers the bot delicate and has had regressions from concurrent edits and Discord interaction failures before. Be careful, inspect first, and make the smallest complete change that solves the requested issue.
 
+### Required starting sequence
+
+1. Read `AI_HANDOFF_PROMPT.md`, especially the urgent business/editor section.
+2. Run `git status --short` and inspect `git diff`/the affected uncommitted files. Do not reset, discard, or overwrite unrelated work.
+3. Trace the requested routes before editing: custom ID or command -> central dispatch -> command/module handler -> service/database -> response.
+4. State a short implementation plan and identify likely affected files/tests.
+5. Implement the smallest complete fix, preserving the existing layout and workflows.
+6. Run focused tests and broader relevant tests when shared infrastructure changes.
+7. Finish with: what changed, tests run, known limitations, and exactly what still requires live Discord verification.
+
+Treat missing/incomplete handlers as real defects, not only as Discord timeout symptoms. The owner's main constraint is **preserve the layout**. For business listings, preserve the established structure and make the logo the primary/large forum image requested rather than the banner. Do not redesign unrelated panels.
+
+Prioritize:
+1. editor interaction acknowledgements and complete editor routes;
+2. public forum Apply for Job and acceptance -> active employee;
+3. bankruptcy/delete including apostrophe names;
+4. shop purchase orders/public panel and channel/panel selection;
+5. dedicated Employee Panel Editor and editable defaults/buttons/actions;
+6. separate role-holder and hired-active employee counts;
+7. focused and broader regression validation.
+
+Ask a short question only if a requirement has two materially different valid implementations and repository evidence cannot decide. Otherwise proceed with the least disruptive existing pattern and clearly call out assumptions.
+
 ### How to work with the owner
 
-- The owner may describe requirements with typos or unclear wording. If a design or behavior decision is genuinely ambiguous, ask a short clarifying question before committing to an assumption. They explicitly welcome questions while coding.
-- They value preservation of existing features more than a quick rewrite. Do not remove or redesign unrelated workflows.
-- Do not claim that something was live-tested, deployed, or verified in Discord unless it actually was. Unit tests and payload tests do not prove live Discord permissions, forum behavior, API availability, or interaction timing.
-- Before editing, inspect `git status --short`, read the affected files and nearby tests, and preserve the user's existing or uncommitted changes. Never reset, discard, or overwrite unrelated work.
-- Follow the repository's existing patterns. Prefer small changes, focused regression tests, clear user-facing failures, and explicit logging over broad catches or silent fallbacks.
-- Run the smallest relevant test first, then the full suite when the change could affect shared infrastructure. The project test command is `npm test` (`node --test`); Node.js 20+ is required.
+The owner will often type in short, informal, typo-heavy messages. Interpret intent carefully, ask only necessary questions, and do not pretend certainty.
+
+- Give brief progress updates before major phases or when blocked.
+- When reporting a fix, distinguish **implemented**, **tested locally**, **live Discord verified**, and **not verified**. Unit/payload tests do not prove Discord permissions, forum behavior, API availability, deployment, or interaction timing.
+- For choices, provide 2–3 concrete options and a recommendation only if the difference matters.
+- Do not ask for credentials/tokens or request secrets in chat or source.
+- If live behavior cannot be reproduced locally, say exactly what permissions/configuration/deployment are needed for owner testing.
+- Owner test checklists should be numbered and include expected outcomes.
+- Keep replies concise; include evidence/paths/tests when work is complete.
+- If a plan must change because of code or test findings, explain the changed plan briefly instead of silently continuing.
+- Follow repository patterns and preserve existing workflows. Never reset, discard, or overwrite unrelated work.
+- The project test command is `npm test` (`node --test`); Node.js 20+ is required.
 - Do not put credentials, tokens, private keys, or real secrets in source, tests, documentation, or tool output.
 
 ### Immediate handoff: current state and priorities
