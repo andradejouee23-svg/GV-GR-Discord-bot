@@ -1088,7 +1088,7 @@ function businessEditorPreview(db, draft) {
     new ButtonBuilder().setCustomId(`gv:panel_editor:reset:${draft.draft_id}`)
       .setLabel('Reset Draft').setEmoji('↩️').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`gv:panel_editor:business_support:${draft.draft_id}`)
-      .setLabel('Contact Staff').setEmoji('🎫').setStyle(ButtonStyle.Secondary),
+      .setLabel('Contact Admin').setEmoji('🎫').setStyle(ButtonStyle.Secondary),
   );
   editButtons.push(
     new ButtonBuilder().setCustomId(`gv:panel_editor:save:${draft.draft_id}`)
@@ -1988,31 +1988,31 @@ function panelEditorStatus(db, guildId) {
 function panelEditorStatusEmbeds(db, guildId) {
   const status = panelEditorStatus(db, guildId);
   const panels = [...status.builtIn, ...status.custom];
-  const chunks = [];
-  for (let index = 0; index < panels.length; index += 25) chunks.push(panels.slice(index, index + 25));
-  const embeds = chunks.slice(0, 8).map((chunk, index) => {
-    const lines = chunk.map((panel) => {
-      const saved = panel.saved ? `Saved${panel.savedAt ? ` <t:${Math.floor(Date.parse(panel.savedAt) / 1000)}:R>` : ''}` : 'Not saved';
-      const checkpoint = panel.checkpoint ? 'Checkpoint yes' : 'Checkpoint no';
-      const drafts = panel.drafts ? `Draft ${panel.drafts}` : 'No draft';
-      const locks = panel.locks ? `Lock ${panel.locks}` : 'No lock';
-      const published = panel.published ? 'Published detected' : 'Published not detected';
-      return `**${panel.label}** \`${panel.key}\`\n${saved} • ${checkpoint} • ${drafts} • ${locks} • ${published}`;
-    }).join('\n\n');
-    return makeEmbed(
-      config.EMBED_COLORS.info,
-      `${index === 0 ? '📊 GV GR • PANEL EDITOR STATUS' : `📊 PANEL EDITOR STATUS • ${index + 1}`}`,
-      lines || 'No panels found.',
-    );
-  });
-  if (chunks.length > 8) {
-    embeds.push(makeEmbed(config.EMBED_COLORS.warning,
-      '📊 STATUS LIST TRUNCATED',
-      `${panels.length - chunks.slice(0, 8).reduce((sum, chunk) => sum + chunk.length, 0)} additional panels could not be shown in Discord's embed limit.`));
-  }
-  const first = embeds[0];
-  if (first) first.setDescription(`Generated <t:${Math.floor(Date.parse(status.generatedAt) / 1000)}:R>\nBuilt-in **${status.totals.builtIn}** • Custom **${status.totals.custom}** • Saved **${status.totals.saved}** • Checkpoints **${status.totals.checkpoints}** • Drafts **${status.totals.activeDrafts}** • Locks **${status.totals.activeLocks}** • Published detected **${status.totals.published}**\n\n${first.data.description}`);
-  return embeds;
+  const red = panels.filter((panel) => panel.drafts > 0 || panel.locks > 0);
+  const yellow = panels.filter((panel) => !red.includes(panel) && (
+    panel.kind === 'Custom'
+      ? (!panel.saved || !panel.published)
+      : (!panel.saved || !panel.checkpoint || !panel.published)
+  ));
+  const green = panels.filter((panel) => !red.includes(panel) && !yellow.includes(panel));
+  const shortName = (panel) => panel.label.length > 24 ? `${panel.label.slice(0, 21)}…` : panel.label;
+  const attention = red.slice(0, 3).map((panel) => `🔴 ${shortName(panel)}${panel.locks ? ' · lock' : ' · draft'}`);
+  const warnings = yellow.slice(0, 3).map((panel) => `🟡 ${shortName(panel)} · ${[
+    !panel.saved ? 'unsaved' : '',
+    panel.kind !== 'Custom' && !panel.checkpoint ? 'no checkpoint' : '',
+    !panel.published ? 'publish not detected' : '',
+  ].filter(Boolean).join(', ')}`);
+  const summary = makeEmbed(
+    config.EMBED_COLORS.info,
+    '📊 GV GR • Editor Health',
+    `🟢 **Healthy:** ${green.length}\n🟡 **Needs review:** ${yellow.length}\n🔴 **Active draft/lock:** ${red.length}\n\n**Editors:** ${panels.length} • **Checkpoints:** ${status.totals.checkpoints}`,
+  );
+  const attentionEmbed = makeEmbed(
+    red.length || yellow.length ? config.EMBED_COLORS.warning : config.EMBED_COLORS.active,
+    '⚡ Attention',
+    [...attention, ...warnings].slice(0, 6).join('\n') || '🟢 No editor issues detected.',
+  );
+  return [summary, attentionEmbed];
 }
 
 function listPanelEditorCheckpoints(db) {

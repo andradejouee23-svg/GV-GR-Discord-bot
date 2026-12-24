@@ -2454,6 +2454,26 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     tableCount,
     persistentVolume: Boolean(process.env.RAILWAY_VOLUME_MOUNT_PATH),
   };
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'business_worker_panels'").get()) {
+    const updateWorkerPanel = db.prepare('UPDATE business_worker_panels SET buttons_json = ? WHERE business_id = ?');
+    for (const row of db.prepare('SELECT business_id, buttons_json FROM business_worker_panels').all()) {
+      try {
+        const buttons = JSON.parse(row.buttons_json);
+        if (!Array.isArray(buttons)) continue;
+        let changed = false;
+        const renamed = buttons.map((button) => {
+          if (button.action === 'contact' && button.label === 'Contact Staff') {
+            changed = true;
+            return { ...button, label: 'Contact Admin' };
+          }
+          return button;
+        });
+        if (changed) updateWorkerPanel.run(JSON.stringify(renamed), row.business_id);
+      } catch {
+        // Leave malformed saved worker-panel JSON untouched.
+      }
+    }
+  }
   const backupDirectory = path.join(path.dirname(resolvedPath), 'backups');
   fs.mkdirSync(backupDirectory, { recursive: true });
   const backupPath = path.join(backupDirectory, `database-${new Date().toISOString().replace(/[:.]/g, '')}.sqlite`);

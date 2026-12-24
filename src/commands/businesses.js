@@ -258,7 +258,7 @@ function businessPublicPayload(db, businessId, {
   })));
   const renderedVariables = { ...businessData, ...variables };
   const container = new ContainerBuilder().setAccentColor(color);
-  const headerImage = forumLogoCover ? '' : (business.banner_url || '');
+  const headerImage = business.banner_url || '';
   const headerGallery = headerImage
     ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(headerImage)
       .setDescription(settings.headerImageAltText || `${business.name} header image`))
@@ -300,13 +300,6 @@ function businessPublicPayload(db, businessId, {
     ? safeText([interpolate(settings.businessInfoTemplate, renderedVariables), customFieldLines].filter(Boolean).join('\n'), 2500)
     : safeText(businessDetailsText(business, businessData, customFields), 2500);
   addBusinessInfoSection(container, businessInformation, business.logo_url, business.name);
-  if (forumLogoCover && business.banner_url) {
-    container.addSeparatorComponents(separator());
-    container.addMediaGalleryComponents(new MediaGalleryBuilder()
-      .addItems(new MediaGalleryItemBuilder()
-        .setURL(business.banner_url)
-        .setDescription(settings.headerImageAltText || `${business.name} header image`)));
-  }
   if (includeVariableGuide) {
     container.addSeparatorComponents(separator());
     const builtIns = [
@@ -777,7 +770,7 @@ function dashboardRows(businessId, sessionId, business) {
       button('Publish Listing', 'publish', ButtonStyle.Primary, '🔄'),
       button('File Bankruptcy', 'bankruptcy', ButtonStyle.Danger, '⚠️'),
       button('Rating Style', 'rating_style', ButtonStyle.Secondary, '⭐'),
-      button('Contact Staff', 'contact_staff', ButtonStyle.Secondary, '🎫'),
+      button('Contact Admin', 'contact_staff', ButtonStyle.Secondary, '🎫'),
     ),
     new ActionRowBuilder().addComponents(
       button('Transfer Ownership', 'transfer_owner', ButtonStyle.Primary, '👤'),
@@ -905,7 +898,11 @@ function ownerModal(action, business, sessionId, db) {
     try {
       if (row?.buttons_json) {
         const saved = JSON.parse(row.buttons_json);
-        if (Array.isArray(saved) && saved.length) buttons = saved;
+        if (Array.isArray(saved) && saved.length) {
+          buttons = saved.map((button) => button.action === 'contact' && button.label === 'Contact Staff'
+            ? { ...button, label: 'Contact Admin' }
+            : button);
+        }
       }
     } catch {
       buttons = defaultBusinessWorkerButtons;
@@ -1951,7 +1948,7 @@ const defaultBusinessWorkerButtons = [
   { action: 'worker_orders', label: 'Pending Orders', emoji: '📦', style: 'primary' },
   { action: 'worker_shop', label: 'Manage Shop', emoji: '🛍️', style: 'secondary' },
   { action: 'worker_open_request', label: 'Request Open', emoji: '🔓', style: 'success' },
-  { action: 'contact', label: 'Contact Staff', emoji: '🎫', style: 'secondary' },
+  { action: 'contact', label: 'Contact Admin', emoji: '🎫', style: 'secondary' },
 ];
 
 function businessWorkerPanelConfig(db, businessId) {
@@ -1962,7 +1959,11 @@ function businessWorkerPanelConfig(db, businessId) {
   let buttons = defaultBusinessWorkerButtons;
   try {
     const saved = JSON.parse(row.buttons_json);
-    if (Array.isArray(saved) && saved.length) buttons = saved;
+    if (Array.isArray(saved) && saved.length) {
+      buttons = saved.map((button) => button.action === 'contact' && button.label === 'Contact Staff'
+        ? { ...button, label: 'Contact Admin' }
+        : button);
+    }
   } catch {
     buttons = defaultBusinessWorkerButtons;
   }
@@ -1997,7 +1998,7 @@ function businessWorkerPanelPayload(db, business, employee) {
     : '';
   const configRow = businessWorkerPanelConfig(db, business.business_id);
   const title = configRow.title || `👷 ${business.name} • Worker Panel`;
-  const defaultDescription = 'Review and fulfill shop orders, or contact staff for help.';
+  const defaultDescription = 'Review and fulfill shop orders, or contact admin for help.';
   const details = `**Position:** ${employee?.title ?? 'Employee'}\n**Salary per payroll:** ${(employee?.salary ?? 0).toLocaleString('en-US')}${joined}`;
   const description = `${configRow.description || defaultDescription}\n\n${details}`;
   const panel = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)

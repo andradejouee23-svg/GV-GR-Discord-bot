@@ -316,7 +316,7 @@ test('management and Owner dashboard buttons work; Owner toggles user-only delet
   }
   const managementStatus = await handleManagementButton(createInteraction('mgmt:emergency_status', manager), { db });
   assert.ok(managementStatus.embeds[0]);
-  assert.match(managementStatus.embeds[0].data.description, /PANEL EDITOR STATUS|Saved|Not saved/);
+  assert.match(managementStatus.embeds[0].data.description, /Healthy|Needs review|Active draft\/lock/);
   assert.ok(managementStatus.components.flatMap((row) => row.components).every((button) =>
     ['mgmt:overview'].includes(button.data.custom_id)));
   const managementPanel = await handleStaffCenterCommand({

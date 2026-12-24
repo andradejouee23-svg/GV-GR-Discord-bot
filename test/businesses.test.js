@@ -155,6 +155,35 @@ test('per-business employee panel configuration renders and preserves core worke
   assert.ok(buttons.every((button) => button.custom_id));
 });
 
+test('existing saved employee panels migrate Contact Staff to Contact Admin', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-worker-panel-migration-'));
+  const databasePath = path.join(directory, 'businesses.sqlite');
+  let db = createDatabase(databasePath);
+  const business = createSampleBusiness(db);
+  db.prepare(`
+    INSERT INTO business_worker_panels
+      (business_id, title, description, image_url, button_position, buttons_json, updated_by, updated_at)
+    VALUES (?, '', '', '', 'inside', ?, ?, ?)
+  `).run(
+    business.business_id,
+    JSON.stringify([
+      { label: 'Pending Orders', emoji: '📦', style: 'primary', action: 'worker_orders' },
+      { label: 'Contact Staff', emoji: '🎫', style: 'secondary', action: 'contact' },
+    ]),
+    ownerId,
+    new Date().toISOString(),
+  );
+  db.close();
+
+  db = createDatabase(databasePath);
+  t.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const saved = JSON.parse(db.prepare('SELECT buttons_json FROM business_worker_panels WHERE business_id = ?').get(business.business_id).buttons_json);
+  assert.equal(saved[1].label, 'Contact Admin');
+});
+
 test('business purchase lifecycle fields migrate existing order records', (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-business-migration-'));
   const databasePath = path.join(directory, 'businesses.sqlite');
@@ -444,10 +473,10 @@ test('business support is in the owner dashboard, not the public listing', async
   ]);
   assert.equal(defaultActions[2].style, 'success');
 
-  assert.match(parseBusinessActions('Contact Staff | 🎫 | secondary | contact').error, /apply, worker, shop/);
+  assert.match(parseBusinessActions('Contact Admin | 🎫 | secondary | contact').error, /apply, worker, shop/);
   const listing = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
   assert.ok(!panelRows(listing).flatMap((row) => row.components)
-    .some((button) => button.label === 'Contact Staff'));
+    .some((button) => button.label === 'Contact Admin'));
 
   const customPanels = require('../src/commands/customPanels');
   const originalOpenSupportTicket = customPanels.openSupportTicket;
@@ -468,8 +497,8 @@ test('business support is in the owner dashboard, not the public listing', async
     };
     await handleBusinessButton(interaction, { db });
     const supportButton = panelRows(result).flatMap((row) => row.components)
-      .find((button) => button.label === 'Contact Staff');
-    assert.ok(supportButton, 'the owner dashboard contains Contact Staff');
+      .find((button) => button.label === 'Contact Admin');
+    assert.ok(supportButton, 'the owner dashboard contains Contact Admin');
     const ctx = { db };
     const ownerSupportInteraction = {
       customId: supportButton.custom_id,
@@ -527,8 +556,8 @@ test('business panel actions are rendered in V2 containers with internal control
   }, { db });
   assertV2Panel(dashboard);
   const dashboardSupport = panelRows(dashboard).flatMap((row) => row.components)
-    .find((button) => button.label === 'Contact Staff');
-  assert.ok(dashboardSupport, 'the owner dashboard contains private staff support');
+    .find((button) => button.label === 'Contact Admin');
+  assert.ok(dashboardSupport, 'the owner dashboard contains private admin support');
 
   let workerPanel;
   await handleBusinessButton({
@@ -538,7 +567,7 @@ test('business panel actions are rendered in V2 containers with internal control
   }, { db });
   assertV2Panel(workerPanel);
   assert.ok(panelRows(workerPanel).flatMap((row) => row.components)
-    .some((button) => button.label === 'Contact Staff'));
+    .some((button) => button.label === 'Contact Admin'));
   assert.ok(panelRows(workerPanel).flatMap((row) => row.components)
     .some((button) => button.label === 'Pending Orders'));
 
@@ -554,7 +583,7 @@ test('business panel actions are rendered in V2 containers with internal control
   const publicListing = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
   const publicButtons = panelRows(publicListing).flatMap((row) => row.components);
   assert.ok(publicButtons.some((button) => button.label === 'Shop' && button.style === 3));
-  assert.ok(!publicButtons.some((button) => button.label === 'Contact Staff'));
+  assert.ok(!publicButtons.some((button) => button.label === 'Contact Admin'));
   let applyPanel;
   await handleBusinessButton({
     customId: `gv:business:do:${business.business_id}:apply:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}`,
@@ -603,7 +632,7 @@ test('business panel actions are rendered in V2 containers with internal control
   assert.deepEqual(customHubButtons.map((button) => button.label), ['Create Business', 'Wallet']);
 });
 
-test('business action migration preserves existing actions and enables Contact Staff', (t) => {
+test('business action migration preserves existing actions and enables Contact Admin', (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'gv-gr-business-action-migration-'));
   const databasePath = path.join(directory, 'businesses.sqlite');
   let db = createDatabase(databasePath);
@@ -1683,9 +1712,20 @@ test('ratings allow one review per user and public panels render business variab
     settingsOverride: settings,
     forumLogoCover: true,
   });
-  assert.match(JSON.stringify(forumListing.components[0].toJSON()), /updated-logo\.png/);
-  assert.match(serializedComponents, /North Greenville/);
-  assert.match(serializedComponents, /Parking is available/);
+  const forumSerialized = forumListing.components[0].toJSON();
+  const forumComponents = forumSerialized.components;
+  const forumMediaIndices = forumComponents.reduce((indices, component, index) => {
+    if (component.type === 12) indices.push(index);
+    return indices;
+  }, []);
+  const forumInfoIndex = forumComponents.findIndex((component) => component.type === 9);
+  assert.deepEqual(forumMediaIndices, [0]);
+  assert.match(JSON.stringify(forumComponents[forumMediaIndices[0]]), /updated-banner\.png/);
+  assert.doesNotMatch(JSON.stringify(forumComponents[forumMediaIndices[0]]), /updated-logo\.png/);
+  assert.equal(forumComponents.filter((component) => component.type === 12).length, 1);
+  assert.match(JSON.stringify(forumComponents[forumInfoIndex]), /updated-logo\.png/);
+  assert.match(JSON.stringify(forumComponents[forumInfoIndex]), /North Greenville/);
+  assert.match(JSON.stringify(forumListing.components[0].toJSON()), /Parking is available/);
   assert.match(serializedComponents, /Listing for Greenville Market Updated/);
   assert.doesNotMatch(JSON.stringify(components[businessInfoIndex]), /\{\{business_/);
   const hub = hubPayload(db);
