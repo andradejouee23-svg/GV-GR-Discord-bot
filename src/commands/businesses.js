@@ -9,7 +9,6 @@ const {
   MediaGalleryItemBuilder,
   MessageFlags,
   ModalBuilder,
-  RoleSelectMenuBuilder,
   SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
@@ -259,16 +258,17 @@ function businessPublicPayload(db, businessId, {
   const renderedVariables = { ...businessData, ...variables };
   const container = new ContainerBuilder().setAccentColor(color);
   const headerImage = business.banner_url || '';
+  const bannerPosition = business.banner_position === 'bottom' ? 'bottom' : 'top';
   const headerGallery = headerImage
     ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(headerImage)
       .setDescription(settings.headerImageAltText || `${business.name} header image`))
     : null;
   const title = safeText(interpolate(settings.title === undefined ? '{{business_name}}' : settings.title, renderedVariables), 240);
-  if (headerGallery) container.addMediaGalleryComponents(headerGallery);
+  if (headerGallery && bannerPosition === 'top') container.addMediaGalleryComponents(headerGallery);
   if (title) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
   }
-  if (headerGallery || title) container.addSeparatorComponents(separator());
+  if ((headerGallery && bannerPosition === 'top') || title) container.addSeparatorComponents(separator());
   const status = business.status === 'open' ? '🟢 Open' : '🔴 Closed';
   const descriptionTemplate = settings.description || '';
   const customDescription = safeText(interpolate(descriptionTemplate, renderedVariables));
@@ -318,6 +318,10 @@ function businessPublicPayload(db, businessId, {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
       safeText(`**Business template variables**\n${builtIns.join('\n')}${fieldVariables.length ? `\n${fieldVariables.join(' · ')}` : ''}`, 3500),
     ));
+  }
+  if (headerGallery && bannerPosition === 'bottom') {
+    container.addSeparatorComponents(separator());
+    container.addMediaGalleryComponents(headerGallery);
   }
   const rows = includeActions ? publicActionRows(db, business.business_id, business.revision, preview) : [];
   if (rows.length) container.addSeparatorComponents(separator());
@@ -881,9 +885,6 @@ function ownerModal(action, business, sessionId, db) {
       new LabelBuilder().setLabel('Number of positions').setTextInputComponent(
         textInput('slots', TextInputStyle.Short, true, 3),
       ),
-      new LabelBuilder().setLabel('Required role').setRoleSelectMenuComponent(
-        new RoleSelectMenuBuilder().setCustomId('role').setMinValues(1).setMaxValues(1),
-      ),
     );
   }
   if (action === 'edit_profile') {
@@ -899,6 +900,7 @@ function ownerModal(action, business, sessionId, db) {
     return formModal(prefix, 'Edit Business Images', [
       { id: 'banner', label: 'Header image HTTPS URL (optional)', value: business.banner_url, required: false, maxLength: 1024 },
       { id: 'logo', label: 'Logo HTTPS URL (required)', value: business.logo_url, required: true, maxLength: 1024 },
+      { id: 'banner_position', label: 'Banner position: top or bottom', value: business.banner_position === 'bottom' ? 'bottom' : 'top', required: true, maxLength: 6 },
     ]);
   }
   if (action === 'employee_panel') {
@@ -957,11 +959,14 @@ function ownerModal(action, business, sessionId, db) {
     ]);
   }
   if (action === 'application_questions') {
+    const existing = [...new Set(db.prepare('SELECT application_questions FROM business_jobs WHERE business_id = ?').all(business.business_id)
+      .map((row) => { try { return JSON.parse(row.application_questions || '[]'); } catch { return []; } }).flat())]
+      .filter((question) => typeof question === 'string' && question.trim()).slice(0, 4);
     return formModal(prefix, 'Configure Job Application Questions', [
-      { id: 'question_1', label: 'Question 1', required: false, maxLength: 200 },
-      { id: 'question_2', label: 'Question 2', required: false, maxLength: 200 },
-      { id: 'question_3', label: 'Question 3', required: false, maxLength: 200 },
-      { id: 'question_4', label: 'Question 4', required: false, maxLength: 200 },
+      { id: 'question_1', label: 'Question 1', required: false, maxLength: 200, value: existing[0] || '' },
+      { id: 'question_2', label: 'Question 2', required: false, maxLength: 200, value: existing[1] || '' },
+      { id: 'question_3', label: 'Question 3', required: false, maxLength: 200, value: existing[2] || '' },
+      { id: 'question_4', label: 'Question 4', required: false, maxLength: 200, value: existing[3] || '' },
     ]);
   }
   return null;
@@ -1703,8 +1708,10 @@ function employeeListPayload(db, business, sessionId) {
 function jobsPayload(db, business, sessionId) {
   const jobs = listBusinessJobs(db, business.business_id);
   const content = jobs.length
-    ? jobs.map((job) => `${job.active ? '🟢' : '⚫'} **${job.title}** • Salary ${job.salary.toLocaleString('en-US')} • ${job.slots} positions\n${safeText(job.description || 'No description', 250)}`).join('\n\n').slice(0, 3500)
-    : 'No job openings have been created yet.';
+    ? `${jobs.map((job) => `${job.active ? '🟢' : '⚫'} **${job.title}** • Salary ${job.salary.toLocaleString('en-US')} • ${job.slots} positions\n${safeText(job.description || 'No description', 250)}`).join('\n\n').slice(0, 3000)}${jobs.some((job) => {
+      try { return !(JSON.parse(job.application_questions || '[]').some((question) => String(question).trim())); } catch { return true; }
+    }) ? '\n\n⚠️ Add at least one application question so applicants get a proper application form. Use **Application Questions**.' : ''}`
+    : 'No job openings have been created yet. Create a job, then use **Application Questions** to add at least one question.';
   const components = [new ActionRowBuilder().addComponents(
     makeButton('Create Job', customId('manage', business.business_id, sessionId, 'create_job'), ButtonStyle.Success, '➕'),
     makeButton('Application Questions', customId('manage', business.business_id, sessionId, 'application_questions'), ButtonStyle.Secondary, '❓'),
@@ -2090,8 +2097,15 @@ async function handlePublicAction(interaction, ctx, businessId, actionType, expe
     return interaction.reply({ ...payload, ephemeral: true });
   }
   if (actionType === 'apply') {
-    const jobs = listBusinessJobs(ctx.db, businessId, { activeOnly: true });
-    if (business.status !== 'open' || !jobs.length) return interaction.reply({ content: 'This business is not currently accepting job applications.', ephemeral: true });
+    const jobs = listBusinessJobs(ctx.db, businessId, { activeOnly: true }).filter((job) => {
+      const hired = ctx.db.prepare(`
+        SELECT COUNT(*) AS count FROM business_employees
+        WHERE business_id = ? AND job_id = ? AND status = 'active'
+      `).get(businessId, job.job_id).count;
+      return hired < job.slots;
+    });
+    if (business.status !== 'open') return interaction.reply({ content: 'This business is currently closed and not accepting job applications. Check back when the owner reopens it.', ephemeral: true });
+    if (!jobs.length) return interaction.reply({ content: 'There are no open positions currently accepting applications (open jobs may be full). Ask the owner to open/add a position.', ephemeral: true });
     return interaction.reply({
       ...businessManagerPayload(
         `📝 ${business.name} • Apply for a Job`,
@@ -2847,6 +2861,14 @@ async function handleBusinessSelect(interaction, ctx) {
     const business = getBusiness(ctx.db, applyMatch[1], interaction.guildId);
     const job = listBusinessJobs(ctx.db, applyMatch[1], { activeOnly: true }).find((item) => item.job_id === jobId);
     if (!business || !job) return interaction.reply({ content: 'That job is no longer accepting applications.', ephemeral: true });
+    if (job.role_id) {
+      const roleIds = interaction.member?.roles?.cache
+        ? [...interaction.member.roles.cache.keys()]
+        : Array.isArray(interaction.member?.roles) ? interaction.member.roles : [];
+      if (!roleIds.includes(job.role_id)) {
+        return interaction.reply({ content: `This position requires <@&${job.role_id}>. Ask the server staff/admin team if you believe this role is missing.`, ephemeral: true });
+      }
+    }
     let questions = [];
     try { questions = JSON.parse(job.application_questions || '[]'); } catch { questions = []; }
     questions = questions.filter((question) => typeof question === 'string' && question.trim()).slice(0, 4);
@@ -3213,7 +3235,15 @@ async function handleBusinessModal(interaction, ctx) {
   if (action === 'apply') {
     const businessId = parts[4];
     const jobId = parts[5];
-    const job = ctx.db.prepare('SELECT application_questions FROM business_jobs WHERE job_id = ?').get(jobId);
+    const job = ctx.db.prepare('SELECT application_questions, role_id FROM business_jobs WHERE job_id = ?').get(jobId);
+    if (job?.role_id) {
+      const roleIds = interaction.member?.roles?.cache
+        ? [...interaction.member.roles.cache.keys()]
+        : Array.isArray(interaction.member?.roles) ? interaction.member.roles : [];
+      if (!roleIds.includes(job.role_id)) {
+        return interaction.reply({ content: `This position requires <@&${job.role_id}>. You cannot submit this application without that role.`, ephemeral: true });
+      }
+    }
     let questions = [];
     try { questions = JSON.parse(job?.application_questions || '[]'); } catch { questions = []; }
     questions = questions.filter((question) => typeof question === 'string' && question.trim()).slice(0, 4);
@@ -3247,10 +3277,15 @@ async function handleBusinessModal(interaction, ctx) {
     });
     notice = result.ok ? 'Business profile updated.' : result.error;
   } else if (action === 'edit_images') {
+    const bannerPosition = interaction.fields.getTextInputValue('banner_position').trim().toLowerCase();
+    if (!['top', 'bottom'].includes(bannerPosition)) {
+      return interaction.reply({ content: 'Banner position must be top or bottom.', ephemeral: true });
+    }
     const result = updateBusinessProfile(ctx.db, {
       businessId, guildId: interaction.guildId, ownerId: interaction.user.id, expectedRevision: business.revision,
       bannerUrl: interaction.fields.getTextInputValue('banner'),
       logoUrl: interaction.fields.getTextInputValue('logo'),
+      bannerPosition,
     });
     notice = result.ok ? 'Business banner and logo updated.' : result.error;
   } else if (action === 'fund') {
@@ -3262,22 +3297,11 @@ async function handleBusinessModal(interaction, ctx) {
   } else if (action === 'create_job') {
     const salary = parsePositiveInteger(interaction.fields.getTextInputValue('salary'));
     const slots = parsePositiveInteger(interaction.fields.getTextInputValue('slots'));
-    let selectedRoles = null;
-    if (typeof interaction.fields.getSelectedRoles === 'function') {
-      try {
-        selectedRoles = interaction.fields.getSelectedRoles('role', true);
-      } catch {
-        selectedRoles = null;
-      }
-    }
-    const roleId = selectedRoles?.first?.()?.id
-      ?? (typeof selectedRoles?.values === 'function' ? [...selectedRoles.values()][0]?.id : '')
-      ?? '';
-    const result = salary === null || slots === null || !roleId
-      ? { ok: false, error: !roleId ? 'Select one required role for this job.' : 'Salary and positions must be whole numbers.' }
+    const result = salary === null || slots === null
+      ? { ok: false, error: 'Salary and positions must be whole numbers.' }
       : createBusinessJob(ctx.db, {
         businessId, ownerId: interaction.user.id, title: interaction.fields.getTextInputValue('title'),
-        description: interaction.fields.getTextInputValue('description'), salary, slots, roleId,
+        description: interaction.fields.getTextInputValue('description'), salary, slots, roleId: '',
       });
     notice = result.ok ? 'Job opening created.' : result.error;
     if (result.ok) {

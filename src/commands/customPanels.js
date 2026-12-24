@@ -1705,6 +1705,7 @@ async function openSupportTicket(interaction, ctx) {
   const ticketViewerRoleIds = [...new Set([
     ...getRoleIds(ctx.db, 'management'),
     ...getRoleIds(ctx.db, 'owners'),
+    ...getRoleIds(ctx.db, 'support_admin'),
   ])].filter((roleId) => validId(roleId) && interaction.guild.roles?.cache?.has(roleId));
   let channel;
   try {
@@ -1736,7 +1737,9 @@ async function openSupportTicket(interaction, ctx) {
     });
     ctx.db.prepare('UPDATE support_tickets SET channel_id = ? WHERE ticket_id = ? AND status = ?')
       .run(channel.id, ticketId, 'open');
-    await channel.send(supportTicketPayload({ ...reservedTicket, channel_id: channel.id }, []));
+    const supportAdminRoleIds = getRoleIds(ctx.db, 'support_admin')
+      .filter((roleId) => validId(roleId) && interaction.guild.roles?.cache?.has(roleId));
+    await channel.send(supportTicketPayload({ ...reservedTicket, channel_id: channel.id }, supportAdminRoleIds));
     return interaction.editReply({ content: `Your private support ticket is open: <#${channel.id}>.` });
   } catch (error) {
     console.error(`Could not create support ticket #${ticketId}:`, error);
@@ -1768,6 +1771,7 @@ async function handleSupportTicketClose(interaction, ctx) {
   const ticketViewerRoleIds = [
     ...getRoleIds(ctx.db, 'management'),
     ...getRoleIds(ctx.db, 'owners'),
+    ...getRoleIds(ctx.db, 'support_admin'),
   ].filter(validId);
   const isViewer = interaction.guild?.ownerId === interaction.user.id
     || ticketViewerRoleIds.some((roleId) => memberRoles?.has(roleId));

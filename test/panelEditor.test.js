@@ -296,6 +296,90 @@ test('Business Listing editor asks for the selected business header and logo ima
   assert.equal(business.logo_url, 'https://example.com/new-logo.png');
 });
 
+test('Business Listing editor banner position control updates the selected business', async (t) => {
+  const env = setup(t);
+  const created = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Position Test Market',
+    bannerUrl: 'https://example.com/banner.png',
+    logoUrl: 'https://example.com/logo.png',
+  });
+  assert.equal(created.ok, true, created.error);
+
+  let preview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['business_listing'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+  const draftRow = env.db.prepare("SELECT * FROM panel_editor_drafts WHERE panel_key = 'business_listing'").get();
+  const draftData = JSON.parse(draftRow.data_json);
+  draftData.currentBusinessId = created.business.business_id;
+  env.db.prepare('UPDATE panel_editor_drafts SET data_json = ? WHERE draft_id = ?')
+    .run(JSON.stringify(draftData), draftRow.draft_id);
+
+  const positionButton = flattenComponents(preview).find((component) =>
+    component.data?.custom_id?.startsWith('gv:panel_editor:position:'));
+  assert.ok(positionButton);
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: positionButton.data.custom_id,
+    update: async (payload) => payload,
+    editReply: async (payload) => payload,
+  }), { db: env.db });
+  assert.equal(env.db.prepare('SELECT banner_position FROM businesses WHERE business_id = ?')
+    .get(created.business.business_id).banner_position, 'bottom');
+});
+
+test('Business Listing editor exposes job required roles for the selected business', async (t) => {
+  const env = setup(t);
+  const created = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Job Roles Market',
+    logoUrl: 'https://example.com/logo.png',
+  });
+  assert.equal(created.ok, true, created.error);
+  const job = require('../src/services/businesses').createBusinessJob(env.db, {
+    businessId: created.business.business_id,
+    ownerId: managerId,
+    title: 'Mechanic',
+    salary: 100,
+    slots: 2,
+  });
+  assert.equal(job.ok, true, job.error);
+
+  let preview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['business_listing'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+  const draftRow = env.db.prepare("SELECT * FROM panel_editor_drafts WHERE panel_key = 'business_listing'").get();
+  const draftData = JSON.parse(draftRow.data_json);
+  draftData.currentBusinessId = created.business.business_id;
+  env.db.prepare('UPDATE panel_editor_drafts SET data_json = ? WHERE draft_id = ?')
+    .run(JSON.stringify(draftData), draftRow.draft_id);
+
+  preview = null;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['business_listing'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+  const roleButton = flattenComponents(preview).find((component) => component.data?.label === 'Job Required Roles');
+  assert.ok(roleButton);
+  let modal;
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: roleButton.data.custom_id,
+    showModal: async (value) => { modal = value; return value; },
+  }), { db: env.db });
+  assert.match(modal.toJSON().components[0].components[0].value, /Mechanic/);
+});
+
 test('business editor dropdowns acknowledge and render their selected business', async (t) => {
   const env = setup(t);
   const business = createBusiness(env.db, {

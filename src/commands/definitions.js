@@ -175,6 +175,7 @@ const commandBuilders = [
           { name: 'Owners', value: 'owners' },
           { name: 'Driver License', value: 'driver_license' },
           { name: 'Business Employee', value: 'business_employee' },
+          { name: 'Support Admin', value: 'support_admin' },
         ))
       .addStringOption((option) => option.setName('action').setDescription('Add or remove this role').setRequired(true)
         .addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' }))

@@ -284,17 +284,18 @@ function updateBusinessProfile(db, { businessId, guildId, ownerId, expectedRevis
     customInfo: validated.value.customInfo ?? current.custom_info,
     bannerUrl: validated.value.bannerUrl ?? current.banner_url,
     logoUrl: validated.value.logoUrl ?? current.logo_url,
+    bannerPosition: changes.bannerPosition === 'bottom' ? 'bottom' : (changes.bannerPosition === 'top' ? 'top' : (current.banner_position === 'bottom' ? 'bottom' : 'top')),
   };
   try {
     const result = db.transaction(() => {
       const changed = db.prepare(`
         UPDATE businesses
         SET name = ?, name_key = ?, description = ?, industry = ?, location = ?,
-            custom_info = ?, banner_url = ?, logo_url = ?, revision = revision + 1, updated_at = ?
+            custom_info = ?, banner_url = ?, logo_url = ?, banner_position = ?, revision = revision + 1, updated_at = ?
         WHERE business_id = ? AND guild_id = ? AND owner_id = ? AND revision = ?
       `).run(
         next.name, next.nameKey, next.description, next.industry, next.location,
-        next.customInfo, next.bannerUrl, next.logoUrl, now,
+        next.customInfo, next.bannerUrl, next.logoUrl, next.bannerPosition, now,
         businessId, guildId, ownerId, current.revision,
       );
       if (!changed.changes) return {

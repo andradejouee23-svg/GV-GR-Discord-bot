@@ -878,6 +878,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       location TEXT NOT NULL DEFAULT '',
       banner_url TEXT NOT NULL,
       logo_url TEXT NOT NULL DEFAULT '',
+      banner_position TEXT NOT NULL DEFAULT 'top' CHECK(banner_position IN ('top', 'bottom')),
       employee_role_id TEXT NOT NULL DEFAULT '',
       custom_info TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'closed' CHECK(status IN ('open', 'closed')),
@@ -1827,6 +1828,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   }
   if (!businessColumns.has('shop_panel_id')) {
     db.exec('ALTER TABLE businesses ADD COLUMN shop_panel_id TEXT');
+  }
+  if (!businessColumns.has('banner_position')) {
+    db.exec("ALTER TABLE businesses ADD COLUMN banner_position TEXT NOT NULL DEFAULT 'top' CHECK(banner_position IN ('top', 'bottom'))");
   }
   const businessJobColumns = new Set(db.pragma('table_info(business_jobs)').map((column) => column.name));
   if (!businessJobColumns.has('role_id')) {

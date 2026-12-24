@@ -1072,6 +1072,11 @@ function businessEditorPreview(db, draft) {
     editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`)
       .setLabel(businessListing ? 'Edit Business Images' : (data.headerImageUrl ? 'Replace / Remove Header Image' : 'Add Header Image'))
       .setStyle(ButtonStyle.Secondary));
+    if (businessListing) {
+      editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`)
+        .setLabel(`Banner: ${draft.data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`)
+        .setStyle(ButtonStyle.Secondary));
+    }
   }
   if (businessListing) {
     if (selectedBusiness) {
@@ -1080,6 +1085,8 @@ function businessEditorPreview(db, draft) {
           .setLabel('Fields & Buttons').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`gv:panel_editor:br:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
           .setLabel('Employee Role ID').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:j:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
+          .setLabel('Job Required Roles').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`gv:panel_editor:ep:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
           .setLabel('Employee Panel').setEmoji('👷').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`gv:panel_editor:pl:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
@@ -2339,7 +2346,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     return interaction.reply(require('./customPanels').buttonGuidePayload());
   }
-  const businessConfigMatch = interaction.customId.match(/^gv:panel_editor:(bf|br|ep):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
+  const businessConfigMatch = interaction.customId.match(/^gv:panel_editor:(bf|br|ep|j):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
   if (businessConfigMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const [, action, draftId, businessId, expectedRevision] = businessConfigMatch;
@@ -2359,6 +2366,23 @@ async function handlePanelEditorButton(interaction, ctx) {
           .setCustomId('role_id').setLabel('Employee role ID').setStyle(TextInputStyle.Short)
           .setRequired(false).setMaxLength(20).setValue(business.employee_role_id || '')
           .setPlaceholder('Paste the numeric Discord role ID')));
+      return interaction.showModal(modal);
+    }
+    if (action === 'j') {
+      const jobs = ctx.db.prepare(`
+        SELECT job_id, title, role_id FROM business_jobs
+        WHERE business_id = ? ORDER BY active DESC, created_at DESC LIMIT 25
+      `).all(business.business_id);
+      if (!jobs.length) {
+        return interaction.reply({ content: 'Create at least one business job before configuring required roles.', ephemeral: true });
+      }
+      const value = jobs.map((job) => `${job.title}|${job.role_id || ''}`).join('\n');
+      const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:j:${draft.draft_id}:${business.business_id}:${business.revision}`)
+        .setTitle('Job Required Roles')
+        .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+          .setCustomId('roles').setLabel('Job title | required role ID (blank allowed)').setStyle(TextInputStyle.Paragraph)
+          .setRequired(false).setMaxLength(1500).setValue(value.slice(0, 1500))
+          .setPlaceholder('Example: Mechanic | 123456789012345678')));
       return interaction.showModal(modal);
     }
     if (action === 'ep') {
@@ -2508,6 +2532,13 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (match[1] === 'image') return interaction.showModal(imageModal(draft, ctx.db));
   if (match[1] === 'position') {
     draft.data.headerImagePosition = draft.data.headerImagePosition === 'bottom' ? 'top' : 'bottom';
+    if (draft.panel_key === 'business_listing' && draft.data.currentBusinessId) {
+      ctx.db.prepare(`
+        UPDATE businesses
+        SET banner_position = ?, revision = revision + 1, updated_at = ?
+        WHERE business_id = ? AND guild_id = ?
+      `).run(draft.data.headerImagePosition, new Date().toISOString(), draft.data.currentBusinessId, config.SERVER_ID);
+    }
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
     return updateEditorMessage(interaction, draft, editorPreview(draft, ctx.db));
   }
@@ -2779,7 +2810,7 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
-  const businessModalMatch = interaction.customId.match(/^gv:panel_editor:modal:(bf|br|ep):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
+  const businessModalMatch = interaction.customId.match(/^gv:panel_editor:modal:(bf|br|ep|j):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
   if (businessModalMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const [, action, draftId, businessId, expectedRevision] = businessModalMatch;
@@ -2813,6 +2844,35 @@ async function handlePanelEditorModal(interaction, ctx) {
         listingNote = ` Listing refresh failed: ${error.message}`;
       }
       return interaction.reply({ content: `${roleId ? `Employee role set to <@&${roleId}>.` : 'Employee role cleared.'}${listingNote}`, ephemeral: true });
+    }
+    if (action === 'j') {
+      const raw = interaction.fields.getTextInputValue('roles').trim();
+      const lines = raw ? raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
+      const jobs = ctx.db.prepare('SELECT job_id, title FROM business_jobs WHERE business_id = ?').all(businessId);
+      const byTitle = new Map(jobs.map((job) => [job.title.toLocaleLowerCase('en-US'), job]));
+      for (const line of lines) {
+        const separator = line.indexOf('|');
+        if (separator === -1) return interaction.reply({ content: 'Use Job title | role ID for each line. Leave the role ID blank to clear it.', ephemeral: true });
+        const title = line.slice(0, separator).trim();
+        const roleId = line.slice(separator + 1).trim();
+        const job = byTitle.get(title.toLocaleLowerCase('en-US'));
+        if (!job) return interaction.reply({ content: `No job named "${title}" was found.`, ephemeral: true });
+        if (roleId && !/^\d{17,20}$/.test(roleId)) return interaction.reply({ content: `Required role for ${title} must be a numeric Discord role ID or blank.`, ephemeral: true });
+      }
+      const seen = new Set();
+      ctx.db.transaction(() => {
+        for (const line of lines) {
+          const separator = line.indexOf('|');
+          const title = line.slice(0, separator).trim();
+          const roleId = line.slice(separator + 1).trim();
+          const job = byTitle.get(title.toLocaleLowerCase('en-US'));
+          if (!job || seen.has(job.job_id)) continue;
+          seen.add(job.job_id);
+          ctx.db.prepare('UPDATE business_jobs SET role_id = ?, updated_at = ? WHERE job_id = ? AND business_id = ?')
+            .run(roleId, new Date().toISOString(), job.job_id, businessId);
+        }
+      })();
+      return interaction.reply({ content: 'Job required roles saved. Owners can manage these from Panel Editor.', ephemeral: true });
     }
     if (action === 'ep') {
       const title = interaction.fields.getTextInputValue('title').trim();
@@ -3375,9 +3435,9 @@ async function handlePanelEditorModal(interaction, ctx) {
       }
       ctx.db.prepare(`
         UPDATE businesses
-        SET banner_url = ?, logo_url = ?, revision = revision + 1, updated_at = ?
+        SET banner_url = ?, logo_url = ?, banner_position = ?, revision = revision + 1, updated_at = ?
         WHERE business_id = ? AND guild_id = ?
-      `).run(bannerUrl, logoUrl, new Date().toISOString(), businessId, config.SERVER_ID);
+      `).run(bannerUrl, logoUrl, draft.data.headerImagePosition === 'bottom' ? 'bottom' : 'top', new Date().toISOString(), businessId, config.SERVER_ID);
       data.headerImageUrl = bannerUrl;
       data.headerImageAltText = bannerUrl ? (data.headerImageAltText || `${business.name} header image`) : '';
       saveDraft(ctx.db, draft.draft_id, interaction.user.id, data);

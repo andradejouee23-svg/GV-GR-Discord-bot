@@ -611,6 +611,7 @@ test('custom panel button and dropdown parsers accept emoji sequences and reject
 test('custom-panel support tickets create private channels, prevent duplicates, and can be closed', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_staff', [managerRoleId]);
+  setConfigValue(db, 'role_support_admin', [managerRoleId]);
   const parsed = parsePanelButtons(db, guildId, 'Get Help|🎫|primary|support_ticket');
   assert.equal(parsed.error, undefined);
   assert.deepEqual(
@@ -657,6 +658,8 @@ test('custom-panel support tickets create private channels, prevent duplicates, 
   assert.equal(channelOptions.permissionOverwrites.find((overwrite) => overwrite.id === interaction.user.id)?.id, interaction.user.id);
   assert.equal(sent[0].flags, MessageFlags.IsComponentsV2);
   assert.match(JSON.stringify(sent[0].components[0].toJSON()), /Close Ticket/);
+  assert.match(JSON.stringify(sent[0].components[0].toJSON()), new RegExp(`<@&${managerRoleId}>`));
+  assert.deepEqual(sent[0].allowedMentions.roles, [managerRoleId]);
   const ticket = db.prepare('SELECT * FROM support_tickets WHERE user_id = ?').get(interaction.user.id);
   assert.equal(ticket.status, 'open');
   assert.equal(ticket.channel_id, channel.id);

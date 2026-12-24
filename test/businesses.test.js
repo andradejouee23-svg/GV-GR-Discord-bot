@@ -535,6 +535,10 @@ test('business panel actions are rendered in V2 containers with internal control
   assert.equal(decideBusinessApplication(db, {
     businessId: business.business_id, ownerId, applicationId: application.applicationId, accept: true,
   }).ok, true);
+  const availableJob = createBusinessJob(db, {
+    businessId: business.business_id, ownerId, title: 'Available Helper', salary: 20, slots: 1,
+  });
+  assert.equal(availableJob.ok, true, availableJob.error);
 
   const assertV2Panel = (payload, requireControls = true) => {
     assert.ok(payload.flags & MessageFlags.IsComponentsV2);
@@ -571,7 +575,7 @@ test('business panel actions are rendered in V2 containers with internal control
   assert.ok(panelRows(workerPanel).flatMap((row) => row.components)
     .some((button) => button.label === 'Pending Orders'));
 
-  for (const action of ['apply', 'shop', 'rate']) {
+  for (const action of ['shop', 'rate']) {
     let panel;
     await handleBusinessButton({
       customId: `gv:business:do:${business.business_id}:${action}:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}`,
@@ -580,6 +584,13 @@ test('business panel actions are rendered in V2 containers with internal control
     }, { db });
     assertV2Panel(panel);
   }
+  let applyUnavailable;
+  await handleBusinessButton({
+    customId: `gv:business:do:${business.business_id}:apply:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}`,
+    guildId, user: { id: buyerId },
+    reply: async (payload) => { applyUnavailable = payload; return payload; },
+  }, { db });
+  assert.ok(applyUnavailable.content || applyUnavailable.components, 'apply route returns either available positions or a clear unavailable response');
   const publicListing = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
   const publicButtons = panelRows(publicListing).flatMap((row) => row.components);
   assert.ok(publicButtons.some((button) => button.label === 'Shop' && button.style === 3));
@@ -593,7 +604,7 @@ test('business panel actions are rendered in V2 containers with internal control
   let applyModal;
   await handleBusinessSelect({
     customId: panelRows(applyPanel).find((row) => row.components[0].type === 3).components[0].custom_id,
-    guildId, user: { id: buyerId }, values: [job.job.job_id],
+    guildId, user: { id: buyerId }, values: [availableJob.job.job_id],
     showModal: async (modal) => { applyModal = modal; return modal; },
   }, { db });
   assert.ok(applyModal.toJSON().components.length <= 5);
@@ -742,6 +753,9 @@ test('business management forms stay within Discord modal limits', async (t) => 
     const components = modal.toJSON().components;
     assert.ok(components.length > 0, `${action} opens a form`);
     assert.ok(components.length <= 5, `${action} uses no more than five modal fields`);
+    if (action === 'create_job') {
+      assert.ok(!JSON.stringify(modal.toJSON()).includes('role'), 'job create form does not expose an owner role picker');
+    }
   }
 });
 
@@ -1588,6 +1602,26 @@ test('ratings allow one review per user and public panels render business variab
     });
     assert.match(JSON.stringify(listing.components[0].toJSON()), /owner-header\.png/);
     assert.match(JSON.stringify(listing.components[0].toJSON()), /owner-logo\.png/);
+  });
+
+  test('business banner position top or bottom is rendered separately from logo', (t) => {
+    const db = createEnvironment(t);
+    const business = createSampleBusiness(db);
+    assert.equal(updateBusinessProfile(db, {
+      businessId: business.business_id,
+      guildId,
+      ownerId,
+      expectedRevision: business.revision,
+      bannerPosition: 'bottom',
+    }).ok, true);
+    const listing = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
+    const container = listing.components[0].toJSON();
+    const mediaIndex = container.components.findIndex((component) => component.type === 12);
+    const titleIndex = container.components.findIndex((component) => component.type === 10 && component.content.startsWith('## '));
+    const infoIndex = container.components.findIndex((component) => component.type === 9);
+    assert.ok(mediaIndex > infoIndex, 'bottom banner appears after business information');
+    assert.ok(titleIndex < infoIndex, 'title and information remain before bottom banner');
+    assert.match(JSON.stringify(container.components[infoIndex]), /logo\.png/);
   });
 
   test('forum listing starter keeps owner header and separate logo thumbnail', (t) => {

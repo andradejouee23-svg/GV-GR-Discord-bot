@@ -257,12 +257,14 @@ async function staffConfig(interaction, ctx) {
   const action = interaction.options.getString('action', true);
   const role = interaction.options.getRole('role', true);
   const settingKey = `role_${group}`;
-  const configKey = { staff: 'STAFF_ROLE_IDS', police: 'POLICE_ROLE_IDS', management: 'MANAGEMENT_ROLE_IDS', owners: 'OWNER_ROLE_IDS', driver_license: 'DRIVER_LICENSE_ROLE_IDS', business_employee: 'BUSINESS_EMPLOYEE_ROLE_IDS' }[group];
+  const configKey = { staff: 'STAFF_ROLE_IDS', police: 'POLICE_ROLE_IDS', management: 'MANAGEMENT_ROLE_IDS', owners: 'OWNER_ROLE_IDS', driver_license: 'DRIVER_LICENSE_ROLE_IDS', business_employee: 'BUSINESS_EMPLOYEE_ROLE_IDS', support_admin: 'SUPPORT_ADMIN_ROLE_IDS' }[group];
   const current = ctx.db.prepare('SELECT value FROM settings WHERE key = ?').get(settingKey);
   const roleIds = current ? JSON.parse(current.value) : [...(ctx.config[configKey] ?? [])];
-  const updated = action === 'add'
-    ? [...new Set([...roleIds, role.id])]
-    : roleIds.filter((roleId) => roleId !== role.id);
+  const updated = group === 'support_admin'
+    ? (action === 'add' ? [role.id] : [])
+    : (action === 'add'
+      ? [...new Set([...roleIds, role.id])]
+      : roleIds.filter((roleId) => roleId !== role.id));
   if (group === 'owners' && action === 'remove'
     && !updated.some((roleId) => /^\d{17,20}$/.test(roleId))) {
     return interaction.reply({ content: 'At least one configured Owner or Co-Owner role must remain.', ephemeral: true });
