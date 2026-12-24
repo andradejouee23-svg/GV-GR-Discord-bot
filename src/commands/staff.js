@@ -1,5 +1,5 @@
 const config = require('../../config');
-const { ButtonBuilder, MessageFlags } = require('discord.js');
+const { ButtonBuilder, ChannelType, MessageFlags } = require('discord.js');
 const { getShiftSummary } = require('../services/activity');
 const { logAudit } = require('../services/staffRewards');
 const { formatDuration } = require('../utils/format');
@@ -160,6 +160,16 @@ async function staffConfig(interaction, ctx) {
   if (subcommand === 'channel') {
     const setting = interaction.options.getString('setting', true);
     const channel = interaction.options.getChannel('channel', true);
+    const isListingForum = setting === 'BUSINESS_LISTING_FORUM_ID';
+    if (isListingForum && channel.type !== ChannelType.GuildForum) {
+      return interaction.reply({ content: 'Business Listing must be configured with a forum channel.', ephemeral: true });
+    }
+    if (!isListingForum && channel.type === ChannelType.GuildForum) {
+      return interaction.reply({ content: 'Choose a text or announcement channel for this setting; only Business Listing uses a forum.', ephemeral: true });
+    }
+    if (channel.guildId && channel.guildId !== interaction.guildId) {
+      return interaction.reply({ content: 'Choose a channel from this server.', ephemeral: true });
+    }
     const previous = getConfigValue(ctx.db, setting);
     const welcomeButtonKeys = {
       HOW_TO_JOIN_CHANNEL_ID: {
@@ -226,7 +236,10 @@ async function staffConfig(interaction, ctx) {
         ephemeral: true,
       });
     }
-    return interaction.reply({ content: `Updated **${setting}** to <#${channel.id}>. The change is saved in SQLite.`, ephemeral: true });
+    return interaction.reply({
+      content: `Updated **${isListingForum ? 'Business Listing Forum' : setting}** to <#${channel.id}>. The change is saved in SQLite.`,
+      ephemeral: true,
+    });
   }
   if (subcommand === 'toggle') {
     const setting = interaction.options.getString('setting', true);

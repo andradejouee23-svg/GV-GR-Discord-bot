@@ -886,6 +886,15 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE INDEX IF NOT EXISTS businesses_guild_status
       ON businesses(guild_id, status, name_key);
 
+    CREATE TABLE IF NOT EXISTS business_open_announcements (
+      message_id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      channel_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS business_open_announcements_business
+      ON business_open_announcements(business_id, created_at);
+
     CREATE TABLE IF NOT EXISTS business_jobs (
       job_id TEXT PRIMARY KEY,
       business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
@@ -987,10 +996,27 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       buyer_id TEXT NOT NULL,
       quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 100),
       total INTEGER NOT NULL CHECK(total > 0),
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      fulfilled_at TEXT,
+      fulfilled_by TEXT,
+      deleted_at TEXT,
+      deleted_by TEXT,
+      announcement_status TEXT NOT NULL DEFAULT 'none'
+        CHECK(announcement_status IN ('none', 'publishing', 'published')),
+      announcement_started_at TEXT,
+      announcement_channel_id TEXT,
+      announcement_message_id TEXT
     );
     CREATE INDEX IF NOT EXISTS business_shop_purchases_history
       ON business_shop_purchases(business_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS business_shop_purchase_notifications (
+      purchase_id TEXT NOT NULL REFERENCES business_shop_purchases(purchase_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(purchase_id, user_id)
+    );
 
     CREATE TABLE IF NOT EXISTS business_custom_fields (
       business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
@@ -1024,6 +1050,16 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     );
     CREATE INDEX IF NOT EXISTS business_locks_expiry
       ON business_locks(expires_at);
+
+    CREATE TABLE IF NOT EXISTS business_bankruptcy_locks (
+      business_id TEXT PRIMARY KEY REFERENCES businesses(business_id) ON DELETE CASCADE,
+      token TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS business_bankruptcy_locks_expiry
+      ON business_bankruptcy_locks(expires_at);
 
     CREATE TABLE IF NOT EXISTS business_audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1631,6 +1667,25 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!businessShopColumns.has('deleted')) {
     db.exec('ALTER TABLE business_shop_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1))');
   }
+  const businessShopPurchaseColumns = new Set(db.pragma('table_info(business_shop_purchases)').map((column) => column.name));
+  for (const [column, definition] of [
+    ['fulfilled_at', 'TEXT'],
+    ['fulfilled_by', 'TEXT'],
+    ['deleted_at', 'TEXT'],
+    ['deleted_by', 'TEXT'],
+    ["announcement_status", "TEXT NOT NULL DEFAULT 'none' CHECK(announcement_status IN ('none', 'publishing', 'published'))"],
+    ['announcement_started_at', 'TEXT'],
+    ['announcement_channel_id', 'TEXT'],
+    ['announcement_message_id', 'TEXT'],
+  ]) {
+    if (!businessShopPurchaseColumns.has(column)) {
+      db.exec(`ALTER TABLE business_shop_purchases ADD COLUMN ${column} ${definition}`);
+    }
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS business_shop_purchases_open
+      ON business_shop_purchases(business_id, fulfilled_at, deleted_at, created_at DESC);
+  `);
   const businessPanelActionsSchema = db.prepare(`
     SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'business_panel_actions'
   `).get()?.sql ?? '';

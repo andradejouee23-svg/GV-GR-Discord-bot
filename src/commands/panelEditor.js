@@ -2023,7 +2023,9 @@ async function handlePanelEditorButton(interaction, ctx) {
     if (!business || business.revision !== Number(expectedRevision)) {
       return interaction.editReply({ content: 'This business changed after the editor opened. Reopen Panel Editor and select the latest version before publishing.' });
     }
-    const forumId = draft.data.publishChannelId;
+    const forumId = validId(draft.data.publishChannelId)
+      ? draft.data.publishChannelId
+      : getConfigValue(ctx.db, 'BUSINESS_LISTING_FORUM_ID');
     if (!validId(forumId)) {
       return interaction.editReply({ content: 'Choose a Business Listing Forum in this editor before publishing.' });
     }

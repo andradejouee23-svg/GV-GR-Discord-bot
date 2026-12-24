@@ -21,6 +21,7 @@ const { randomBytes, randomUUID } = require('node:crypto');
 const config = require('../../config');
 const { ensureManagement } = require('./staff');
 const {
+  acquireBusinessBankruptcyLock,
   acquireBusinessLock,
   applyForBusinessJob,
   businessCounts,
@@ -28,9 +29,14 @@ const {
   createDemoBusinesses,
   createBusinessJob,
   createBusinessShopItem,
+  claimBusinessShopPurchaseAnnouncement,
   decideBusinessApplication,
+  fileBusinessBankruptcy,
   fundBusiness,
   getBusiness,
+  getBusinessShopPurchase,
+  fulfillBusinessShopPurchase,
+  hideBusinessShopPurchase,
   listBusinessesForOwner,
   listBusinessJobs,
   listBusinessShopItems,
@@ -39,7 +45,10 @@ const {
   payBusinessEmployee,
   purchaseBusinessItem,
   rateBusiness,
+  completeBusinessShopPurchaseAnnouncement,
+  releaseBusinessShopPurchaseAnnouncement,
   releaseBusinessLock,
+  releaseBusinessBankruptcyLock,
   removeBusinessShopItem,
   saveBusinessCustomFields,
   setBusinessJobActive,
@@ -135,7 +144,7 @@ function businessVariables(db, business, customFieldsOverride = null) {
     business_employee_count: String(counts.employees),
     business_open_job_count: String(business.status === 'open' ? counts.openJobs : 0),
     business_rating_percent: String(counts.ratingPercent),
-    business_rating_stars: counts.ratingAverage ? `${counts.ratingAverage.toFixed(1)}/5` : 'Not rated yet',
+    business_rating_stars: businessRatingStars(counts.ratingAverage),
     business_rating_count: String(counts.ratingCount),
     business_status: business.status === 'open' ? 'Open' : 'Closed',
     business_banner_url: business.banner_url || '',
@@ -308,18 +317,129 @@ function businessDetailsText(business, businessData, customFields = []) {
   ].filter(Boolean).join('\n');
 }
 
-function businessForumThumbnailPayload(business) {
-  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management);
-  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${safeText(business.name, 240)}`));
-  if (business.logo_url) {
-    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(business.logo_url).setDescription(`${business.name} logo`),
-    ));
+function businessRatingStars(average) {
+  if (!average) return '☆☆☆☆☆ No ratings yet';
+  const filled = Math.round(average);
+  return `${'⭐'.repeat(filled)}${'☆'.repeat(5 - filled)} (${average.toFixed(1)}/5)`;
+}
+
+function businessPurchaseDetails(purchase, counts) {
+  return [
+    `**Business:** ${safeText(purchase.business_name, 80)}`,
+    `**Industry:** ${safeText(purchase.industry || 'Not specified', 80)}`,
+    `**Greenville location:** ${safeText(purchase.location || 'Not specified', 100)}`,
+    `**Rating:** ${businessRatingStars(counts.ratingAverage)} • ${counts.ratingPercent}% (${counts.ratingCount} ratings)`,
+  ].join('\n');
+}
+
+function businessPurchaseReceiptPayload(db, purchase, notice = '') {
+  const counts = businessCounts(db, purchase.business_id);
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('## ✅ Business Shop Purchase'));
+  if (notice) {
+    container.addSeparatorComponents(separator());
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(notice, 500)));
   }
+  container.addSeparatorComponents(separator());
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `**Item:** ${safeText(purchase.item_name, 80)} × ${purchase.quantity}\n**Total paid:** ${purchase.total.toLocaleString('en-US')}\n**Purchase ID:** \`${purchase.purchase_id}\``,
+  ));
+  container.addSeparatorComponents(separator());
+  const businessInfo = new SectionBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessPurchaseDetails(purchase, counts)));
+  if (purchase.logo_url) {
+    businessInfo.setThumbnailAccessory(new ThumbnailBuilder().setURL(purchase.logo_url)
+      .setDescription(`${purchase.business_name} logo`));
+  }
+  container.addSectionComponents(businessInfo);
+  container.addSeparatorComponents(separator());
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(
+    makeButton('Buy Again', customId('purchase', 'buy', purchase.purchase_id), ButtonStyle.Success, '🛍️'),
+    makeButton('Rate Business', customId('purchase', 'rate', purchase.purchase_id), ButtonStyle.Primary, '⭐'),
+  ));
   return {
     flags: MessageFlags.IsComponentsV2,
     components: [container],
     allowedMentions: { parse: [] },
+  };
+}
+
+function businessOrderPayload(db, purchase, notice = '') {
+  const counts = businessCounts(db, purchase.business_id);
+  const deleted = Boolean(purchase.deleted_at);
+  const fulfilled = Boolean(purchase.fulfilled_at);
+  const announced = purchase.announcement_status === 'published';
+  const state = deleted
+    ? 'Hidden from the active order panel; purchase and audit history are preserved.'
+    : fulfilled
+      ? `Fulfilled by <@${purchase.fulfilled_by}>`
+      : 'Awaiting fulfillment';
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🛍️ ${safeText(purchase.business_name, 80)} • Shop Order`))
+    .addSeparatorComponents(separator());
+  if (notice) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(notice, 500)))
+      .addSeparatorComponents(separator());
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `**Buyer:** <@${purchase.buyer_id}>\n**Item:** ${safeText(purchase.item_name, 80)} × ${purchase.quantity}\n**Total:** ${purchase.total.toLocaleString('en-US')}\n**Purchased:** <t:${Math.floor(Date.parse(purchase.created_at) / 1000)}:F>\n**Order status:** ${state}`,
+  ))
+    .addSeparatorComponents(separator());
+  const businessInfo = new SectionBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessPurchaseDetails(purchase, counts)));
+  if (purchase.logo_url) {
+    businessInfo.setThumbnailAccessory(new ThumbnailBuilder().setURL(purchase.logo_url)
+      .setDescription(`${purchase.business_name} logo`));
+  }
+  container.addSectionComponents(businessInfo)
+    .addSeparatorComponents(separator())
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      makeButton(fulfilled ? 'Fulfilled' : 'Fulfill Order',
+        customId('purchase', 'order', 'fulfill', purchase.purchase_id),
+        fulfilled ? ButtonStyle.Secondary : ButtonStyle.Success, '✅', fulfilled || deleted),
+      makeButton('Delete Record',
+        customId('purchase', 'order', 'hide', purchase.purchase_id),
+        ButtonStyle.Danger, '🗑️', deleted),
+      makeButton(announced ? 'Purchase Published' : 'Publish Purchase',
+        customId('purchase', 'order', 'publish', purchase.purchase_id),
+        ButtonStyle.Primary, '📣', !fulfilled || announced || deleted),
+    ));
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
+function businessPurchaseAnnouncementPayload(db, purchaseId, { allowBuyerMention = false } = {}) {
+  const purchase = getBusinessShopPurchase(db, purchaseId);
+  if (!purchase) return null;
+  const counts = businessCounts(db, purchase.business_id);
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🛍️ ${safeText(purchase.business_name, 80)} • Purchase`))
+    .addSeparatorComponents(separator())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `<@${purchase.buyer_id}> purchased **${safeText(purchase.item_name, 80)} × ${purchase.quantity}** for **${purchase.total.toLocaleString('en-US')}**.`,
+    ))
+    .addSeparatorComponents(separator());
+  const businessInfo = new SectionBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessPurchaseDetails(purchase, counts)));
+  if (purchase.logo_url) {
+    businessInfo.setThumbnailAccessory(new ThumbnailBuilder().setURL(purchase.logo_url)
+      .setDescription(`${purchase.business_name} logo`));
+  }
+  container.addSectionComponents(businessInfo)
+    .addSeparatorComponents(separator())
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      makeButton('Buy Again', customId('purchase', 'buy', purchase.purchase_id), ButtonStyle.Success, '🛍️'),
+      makeButton('Rate Business', customId('purchase', 'rate', purchase.purchase_id), ButtonStyle.Primary, '⭐'),
+    ));
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: allowBuyerMention
+      ? { users: [purchase.buyer_id], parse: [] }
+      : { parse: [] },
   };
 }
 
@@ -496,6 +616,7 @@ function dashboardRows(businessId, sessionId, business) {
     new ActionRowBuilder().addComponents(
       button('Notify Team', 'notify_soon', ButtonStyle.Primary, '🔔'),
       button('Publish Listing', 'publish', ButtonStyle.Primary, '🔄'),
+      button('File Bankruptcy', 'bankruptcy', ButtonStyle.Danger, '⚠️'),
     ),
   ];
 }
@@ -567,6 +688,17 @@ function ownerModal(action, business, sessionId, db) {
       { id: 'description', label: 'Description', paragraph: true, maxLength: 500 },
       { id: 'price', label: 'Price (whole number)', required: true, maxLength: 18 },
       { id: 'stock', label: 'Stock (-1 for unlimited)', required: true, maxLength: 8 },
+    ]);
+  }
+  if (action === 'bankruptcy') {
+    return formModal(`${prefix}:${business.revision}`, 'File Business Bankruptcy', [
+      {
+        id: 'business_name',
+        label: 'Type the exact business name to confirm',
+        placeholder: business.name,
+        required: true,
+        maxLength: 80,
+      },
     ]);
   }
   if (action === 'apply') {
@@ -656,6 +788,11 @@ function ownedBusinessSession(db, interaction, businessId, sessionId) {
   if (!business || business.owner_id !== interaction.user.id) {
     return { error: 'You are not the owner of this business.' };
   }
+  const bankruptcyLock = db.prepare(`
+    SELECT 1 FROM business_bankruptcy_locks
+    WHERE business_id = ? AND expires_at > ?
+  `).get(businessId, new Date().toISOString());
+  if (bankruptcyLock) return { error: 'This business is being closed. Try again in a moment.' };
   return { business };
 }
 
@@ -688,11 +825,19 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
   const lock = acquireBusinessLock(db, { lockType: 'publish', businessId, actorId: business.owner_id, token });
   if (!lock.acquired) return { ok: false, error: 'A business update is already publishing. Please wait a moment.' };
   try {
+    const bankruptcyLock = db.prepare(`
+      SELECT 1 FROM business_bankruptcy_locks
+      WHERE business_id = ? AND expires_at > ?
+    `).get(businessId, new Date().toISOString());
+    if (bankruptcyLock) return { ok: false, error: 'This business is being closed. Try publishing again in a moment.' };
     const forum = await getSettingChannel(client, db, 'BUSINESS_LISTING_FORUM_ID');
     if (!forum || forum.type !== ChannelType.GuildForum || forum.guildId !== guildId) {
-      return { ok: false, error: 'Set a Business Listing Forum in Panel Editor before publishing business listings.' };
+      return { ok: false, error: 'Set a Business Listing Forum with `/staffconfig channel` before publishing business listings.' };
     }
-    const payload = businessPublicPayload(db, businessId, { variables: { guild_id: guildId } });
+    const payload = {
+      ...businessPublicPayload(db, businessId, { variables: { guild_id: guildId } }),
+      allowedMentions: { parse: [] },
+    };
     const oldThreadId = business.public_thread_id;
     if (oldThreadId) {
       let thread;
@@ -709,41 +854,46 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
           if (![10003, 10008].includes(error.code)) throw error;
         }
         if (starter?.author?.id === client.user.id) {
-          await starter.edit(businessForumThumbnailPayload(business));
-          let listingMessage = null;
-          if (business.public_message_id) {
+          let legacyListingMessage = null;
+          if (business.public_message_id && business.public_message_id !== starter.id) {
             try {
-              listingMessage = await thread.messages.fetch(business.public_message_id);
+              legacyListingMessage = await thread.messages.fetch(business.public_message_id);
             } catch (error) {
               if (![10003, 10008].includes(error.code)) throw error;
             }
           }
-          if (listingMessage?.author?.id === client.user.id) {
-            await listingMessage.edit(payload);
-          } else {
-            listingMessage = await thread.send({ ...payload, allowedMentions: { parse: [] } });
+          await starter.edit(payload);
+          if (legacyListingMessage?.author?.id === client.user.id) {
+            try {
+              await legacyListingMessage.delete();
+            } catch (error) {
+              console.error(`Could not remove the previous reply for business listing ${businessId}:`, error);
+            }
           }
           db.prepare(`
             UPDATE businesses
             SET public_channel_id = ?, public_message_id = ?, updated_at = ?
             WHERE business_id = ?
-          `).run(forum.id, listingMessage.id, new Date().toISOString(), businessId);
+          `).run(forum.id, starter.id, new Date().toISOString(), businessId);
           return { ok: true, threadId: thread.id, updated: true };
         }
       }
     }
     const thread = await forum.threads.create({
       name: business.name.slice(0, 100),
-      message: businessForumThumbnailPayload(business),
+      message: payload,
       reason: `Publish business listing ${business.business_id}`,
     });
     db.prepare(`
       UPDATE businesses SET public_channel_id = ?, public_thread_id = ?, public_message_id = NULL, updated_at = ?
       WHERE business_id = ?
     `).run(forum.id, thread.id, new Date().toISOString(), businessId);
-    const listingMessage = await thread.send({ ...payload, allowedMentions: { parse: [] } });
+    const starter = await thread.fetchStarterMessage();
+    if (!starter?.id) {
+      return { ok: false, error: 'The forum post was created, but I could not retrieve its starter message. Try publishing again to finish the update.' };
+    }
     db.prepare('UPDATE businesses SET public_message_id = ?, updated_at = ? WHERE business_id = ?')
-      .run(listingMessage.id, new Date().toISOString(), businessId);
+      .run(starter.id, new Date().toISOString(), businessId);
     return { ok: true, threadId: thread.id, updated: false };
   } finally {
     releaseBusinessLock(db, { lockType: 'publish', businessId, token });
@@ -756,6 +906,153 @@ async function tryRefreshBusinessListing(client, db, businessId, guildId) {
   } catch (error) {
     console.error(`Could not publish business listing ${businessId}:`, error);
     return { ok: false, error: error.message };
+  }
+}
+
+async function notifyBusinessShopOrder(client, db, purchaseId) {
+  const purchase = getBusinessShopPurchase(db, purchaseId);
+  if (!purchase) throw new Error(`Business shop purchase ${purchaseId} could not be found for notification.`);
+  const employees = db.prepare(`
+    SELECT user_id FROM business_employees
+    WHERE business_id = ? AND status = 'active'
+  `).all(purchase.business_id);
+  const recipients = [...new Set([purchase.owner_id, ...employees.map(({ user_id: userId }) => userId)])];
+  const results = await Promise.allSettled(recipients.map(async (userId) => {
+    const user = await client.users.fetch(userId);
+    const message = await user.send(businessOrderPayload(db, purchase));
+    db.prepare(`
+      INSERT INTO business_shop_purchase_notifications
+        (purchase_id, user_id, channel_id, message_id, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(purchase_id, user_id) DO UPDATE SET
+        channel_id = excluded.channel_id, message_id = excluded.message_id
+    `).run(purchaseId, userId, message.channelId, message.id, new Date().toISOString());
+    return userId;
+  }));
+  let sent = 0;
+  for (const result of results) {
+    if (result.status === 'fulfilled') sent += 1;
+    else console.error(`Could not notify a business owner or worker about shop purchase ${purchaseId}:`, result.reason);
+  }
+  return { sent, total: recipients.length };
+}
+
+async function refreshBusinessShopOrderNotifications(client, db, purchaseId, excludeUserId = null) {
+  const purchase = getBusinessShopPurchase(db, purchaseId);
+  if (!purchase) return;
+  const notifications = db.prepare(`
+    SELECT user_id, channel_id, message_id FROM business_shop_purchase_notifications
+    WHERE purchase_id = ? AND user_id != ?
+  `).all(purchaseId, excludeUserId ?? '');
+  const results = await Promise.allSettled(notifications.map(async (notification) => {
+    const channel = await client.channels.fetch(notification.channel_id);
+    if (!channel?.messages?.fetch) throw new Error('The saved order notification channel is unavailable.');
+    const message = await channel.messages.fetch(notification.message_id);
+    await message.edit(businessOrderPayload(db, purchase));
+  }));
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      console.error(`Could not refresh a business order panel for purchase ${purchaseId}:`, result.reason);
+    }
+  }
+}
+
+async function businessOrderStaffAccess(interaction, ctx, purchase) {
+  if (purchase.owner_id === interaction.user.id) return true;
+  const employee = ctx.db.prepare(`
+    SELECT 1 FROM business_employees
+    WHERE business_id = ? AND user_id = ? AND status = 'active'
+  `).get(purchase.business_id, interaction.user.id);
+  if (employee) return true;
+
+  let guild = interaction.guildId === purchase.guild_id ? interaction.guild : null;
+  let member = interaction.guildId === purchase.guild_id ? interaction.member : null;
+  if (!guild) {
+    try {
+      guild = await interaction.client.guilds.fetch(purchase.guild_id);
+    } catch (error) {
+      console.error(`Could not fetch the business server to verify purchase ${purchase.purchase_id} permissions:`, error);
+      return false;
+    }
+  }
+  if (!member) {
+    try {
+      member = await guild.members.fetch(interaction.user.id);
+    } catch (error) {
+      if (error.code !== 10007) {
+        console.error(`Could not fetch a member to verify business purchase ${purchase.purchase_id} permissions:`, error);
+      }
+      return false;
+    }
+  }
+
+  if (require('./staffCenter').isManagement(member, guild, ctx.db)) return true;
+  const roleIds = member.roles?.cache ? [...member.roles.cache.keys()] : [];
+  if (purchase.employee_role_id && roleIds.includes(purchase.employee_role_id)) return true;
+  const configured = ctx.db.prepare("SELECT value FROM settings WHERE key = 'role_business_employee'").get();
+  if (!configured) return false;
+  let globalRoleIds;
+  try {
+    globalRoleIds = JSON.parse(configured.value);
+  } catch (error) {
+    console.error('Could not parse configured business employee roles:', error);
+    return false;
+  }
+  return Array.isArray(globalRoleIds) && globalRoleIds.some((roleId) => roleIds.includes(roleId));
+}
+
+async function publishBusinessPurchaseAnnouncement(client, db, purchaseId, actorId) {
+  const claim = claimBusinessShopPurchaseAnnouncement(db, { purchaseId });
+  if (!claim.ok) {
+    const errors = {
+      missing: 'That purchase record is no longer available.',
+      deleted: 'That order was removed from the active order panel.',
+      'not-fulfilled': 'Fulfill the order before publishing its purchase announcement.',
+      'already-published': 'This purchase has already been published.',
+      publishing: 'This purchase announcement is already being published.',
+    };
+    return { ok: false, error: errors[claim.reason] ?? 'Could not claim this purchase announcement.' };
+  }
+  const { purchase } = claim;
+  try {
+    if (!purchase.public_thread_id || !purchase.public_channel_id) {
+      throw new Error('Publish the business listing in the configured forum before announcing a purchase.');
+    }
+    const thread = await client.channels.fetch(purchase.public_thread_id);
+    if (!thread || thread.parentId !== purchase.public_channel_id
+      || thread.guildId !== purchase.guild_id || typeof thread.send !== 'function') {
+      throw new Error('The saved business listing forum post is unavailable. Republish the listing, then try again.');
+    }
+    const message = await thread.send(businessPurchaseAnnouncementPayload(db, purchaseId, { allowBuyerMention: true }));
+    const completed = completeBusinessShopPurchaseAnnouncement(db, {
+      purchaseId,
+      actorId,
+      channelId: thread.id,
+      messageId: message.id,
+    });
+    if (!completed.ok) {
+      throw new Error('The purchase post was sent, but its record could not be updated. Contact staff before retrying.');
+    }
+    return { ok: true, messageId: message.id };
+  } catch (error) {
+    releaseBusinessShopPurchaseAnnouncement(db, purchaseId);
+    console.error(`Could not publish business shop purchase ${purchaseId}:`, error);
+    return { ok: false, error: error.message };
+  }
+}
+
+async function refreshBusinessPurchaseAnnouncement(client, db, purchaseId) {
+  const purchase = getBusinessShopPurchase(db, purchaseId);
+  if (!purchase?.announcement_channel_id || !purchase.announcement_message_id) return { ok: false, reason: 'not-published' };
+  try {
+    const channel = await client.channels.fetch(purchase.announcement_channel_id);
+    if (!channel?.messages?.fetch) throw new Error('The purchase announcement channel is unavailable.');
+    const message = await channel.messages.fetch(purchase.announcement_message_id);
+    await message.edit(businessPurchaseAnnouncementPayload(db, purchaseId));
+    return { ok: true };
+  } catch (error) {
+    console.error(`Could not refresh the public purchase post ${purchaseId}:`, error);
+    return { ok: false, reason: 'update-failed', error: error.message };
   }
 }
 
@@ -832,22 +1129,94 @@ async function tryPublishOpenAlert(client, db, business, guildId) {
 
 async function publishOpenAlert(client, db, business, guildId) {
   const session = findActiveRpSession(db);
-  if (!session) return { ok: false, error: 'There is no active RP session to announce this business in.' };
-  const channel = await getSettingChannel(client, db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID')
-    ?? await getSettingChannel(client, db, 'BUSINESS_HUB_PANEL_CHANNEL_ID');
-  if (!channel?.isTextBased() || channel.type === ChannelType.GuildForum) {
-    return { ok: false, error: 'Set a Business Hub text channel in Panel Editor before announcing.' };
+  const channelId = getConfigValue(db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID');
+  if (!channelId) {
+    return { ok: false, error: 'Set the Business open announcements channel with `/staffconfig channel` before announcing.' };
+  }
+  const channel = await client.channels.fetch(channelId);
+  if (!channel?.isTextBased() || channel.type === ChannelType.GuildForum || channel.guildId !== guildId) {
+    return { ok: false, error: 'The configured Business open announcements channel is not an accessible text channel in this server.' };
   }
   const alert = businessOpenPayload(
     db,
     business,
-    session.name ?? session.session_name ?? 'the current RP session',
+    session?.name ?? session?.session_name ?? 'the current RP session',
   );
   const message = await channel.send({
     ...alert,
     allowedMentions: { users: [business.owner_id] },
   });
+  db.prepare(`
+    INSERT OR IGNORE INTO business_open_announcements (message_id, business_id, channel_id, created_at)
+    VALUES (?, ?, ?, ?)
+  `).run(message.id, business.business_id, channel.id, new Date().toISOString());
   return { ok: true, message };
+}
+
+async function removeBusinessPublishedMessages(client, db, business) {
+  const announcements = db.prepare(`
+    SELECT message_id, channel_id FROM business_open_announcements
+    WHERE business_id = ? ORDER BY created_at
+  `).all(business.business_id);
+  for (const announcement of announcements) {
+    let channel;
+    try {
+      channel = await client.channels.fetch(announcement.channel_id);
+    } catch (error) {
+      if (![10003, 10008].includes(error.code)) throw error;
+    }
+    if (!channel) continue;
+    let message;
+    try {
+      message = await channel.messages.fetch(announcement.message_id);
+    } catch (error) {
+      if (![10003, 10008].includes(error.code)) throw error;
+    }
+    if (!message) continue;
+    if (message.author?.id !== client.user?.id) {
+      throw new Error(`Recorded announcement ${announcement.message_id} is not authored by this bot.`);
+    }
+    await message.delete();
+  }
+
+  if (business.public_thread_id) {
+    let thread;
+    try {
+      thread = await client.channels.fetch(business.public_thread_id);
+    } catch (error) {
+      if (![10003, 10008].includes(error.code)) throw error;
+    }
+    if (thread) {
+      if (business.public_channel_id && thread.parentId !== business.public_channel_id) {
+        throw new Error('The saved Business Listing thread no longer belongs to its configured forum.');
+      }
+      if (typeof thread.delete !== 'function') {
+        throw new Error('The bot cannot delete the saved Business Listing forum post.');
+      }
+      await thread.delete('Business filed for bankruptcy');
+    }
+  } else if (business.public_channel_id && business.public_message_id) {
+    let channel;
+    try {
+      channel = await client.channels.fetch(business.public_channel_id);
+    } catch (error) {
+      if (![10003, 10008].includes(error.code)) throw error;
+    }
+    if (channel) {
+      let message;
+      try {
+        message = await channel.messages.fetch(business.public_message_id);
+      } catch (error) {
+        if (![10003, 10008].includes(error.code)) throw error;
+      }
+      if (message) {
+        if (message.author?.id !== client.user?.id) {
+          throw new Error(`Saved listing ${business.public_message_id} is not authored by this bot.`);
+        }
+        await message.delete();
+      }
+    }
+  }
 }
 
 function applicationListPayload(db, business, sessionId) {
@@ -1122,8 +1491,10 @@ async function handlePublicAction(interaction, ctx, businessId, actionType, expe
     let globalRoleIds = [];
     try { globalRoleIds = globalEmployeeRoles ? JSON.parse(globalEmployeeRoles.value) : []; } catch {}
     const hasGlobalRole = globalRoleIds.some((roleId) => memberRoleIds.includes(roleId));
-    if (!employee && !hasBusinessRole && !hasGlobalRole) {
-      return interaction.reply({ content: 'Only approved active employees or members with the configured employee role can open this worker panel.', ephemeral: true });
+    const hasManagementAccess = Boolean(interaction.member && interaction.guild
+      && require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db));
+    if (!employee && !hasBusinessRole && !hasGlobalRole && !hasManagementAccess) {
+      return interaction.reply({ content: 'Only approved active employees, configured employee roles, or active management admins can open this worker panel.', ephemeral: true });
     }
     const position = employee?.title ?? 'Employee';
     const salary = employee?.salary ?? 0;
@@ -1171,7 +1542,109 @@ async function handlePublicAction(interaction, ctx, businessId, actionType, expe
   return interaction.reply({ content: 'This business action is not supported.', ephemeral: true });
 }
 
+async function handleBusinessPurchaseButton(interaction, ctx) {
+  const purchaseAction = interaction.customId.match(/^gv:business:purchase:(buy|rate):([a-f0-9]{32})$/);
+  if (purchaseAction) {
+    const purchase = getBusinessShopPurchase(ctx.db, purchaseAction[2]);
+    if (!purchase) return interaction.reply({ content: 'That purchase is no longer available.', ephemeral: true });
+    if (purchaseAction[1] === 'buy') {
+      if (interaction.guildId !== purchase.guild_id) {
+        return interaction.reply({ content: 'Open this purchase in its business server to buy again.', ephemeral: true });
+      }
+      const business = getBusiness(ctx.db, purchase.business_id, purchase.guild_id);
+      if (!business || business.status !== 'open') {
+        return interaction.reply({ content: 'This business is not currently accepting purchases.', ephemeral: true });
+      }
+      return interaction.reply({ ...shopPayload(ctx.db, business), ephemeral: true });
+    }
+    const ratingPanel = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ⭐ Rate ${safeText(purchase.business_name, 80)}`))
+      .addSeparatorComponents(separator())
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+        'Choose a 1–5 star rating. You can change your rating later.',
+      ))
+      .addActionRowComponents(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(customId('purchase', 'rate_select', purchase.purchase_id))
+        .setPlaceholder('Choose 1–5 stars')
+        .addOptions([1, 2, 3, 4, 5].map((rating) => ({
+          label: `${'⭐'.repeat(rating)}${'☆'.repeat(5 - rating)} — ${rating} ${rating === 1 ? 'star' : 'stars'}`,
+          value: String(rating),
+        })))));
+    return interaction.reply({
+      flags: MessageFlags.IsComponentsV2,
+      components: [ratingPanel],
+      ephemeral: true,
+    });
+  }
+
+  const orderAction = interaction.customId.match(
+    /^gv:business:purchase:order:(fulfill|hide|hide_confirm|hide_cancel|publish):([a-f0-9]{32})$/,
+  );
+  if (!orderAction) return null;
+  const [, action, purchaseId] = orderAction;
+  const purchase = getBusinessShopPurchase(ctx.db, purchaseId);
+  if (!purchase) return interaction.reply({ content: 'That business order is no longer available.', ephemeral: true });
+  if (!await businessOrderStaffAccess(interaction, ctx, purchase)) {
+    return interaction.reply({ content: 'Only the business owner, active workers, or configured management admins can manage this order.', ephemeral: true });
+  }
+  if (action === 'hide') {
+    return interaction.update(businessManagerPayload(
+      'Hide Business Order',
+      `Hide **${safeText(purchase.item_name, 80)}** from active order panels? This does not refund the buyer; the purchase and audit history will be preserved.`,
+      [new ActionRowBuilder().addComponents(
+        makeButton('Confirm Delete Record', customId('purchase', 'order', 'hide_confirm', purchaseId), ButtonStyle.Danger),
+        makeButton('Cancel', customId('purchase', 'order', 'hide_cancel', purchaseId), ButtonStyle.Secondary),
+      )],
+    ));
+  }
+  if (action === 'hide_cancel') {
+    return interaction.update(businessOrderPayload(ctx.db, purchase, 'Record hiding cancelled.'));
+  }
+  if (action === 'fulfill') {
+    const result = fulfillBusinessShopPurchase(ctx.db, { purchaseId, actorId: interaction.user.id });
+    if (!result.ok) {
+      const message = result.reason === 'already-fulfilled'
+        ? 'Another owner or worker already fulfilled this order.'
+        : result.reason === 'deleted'
+          ? 'This order has already been hidden from the active order panel.'
+          : 'This order is no longer available.';
+      return interaction.reply({ content: message, ephemeral: true });
+    }
+    await interaction.update(businessOrderPayload(ctx.db, result.purchase, 'Order fulfilled and recorded.'));
+    await refreshBusinessShopOrderNotifications(interaction.client, ctx.db, purchaseId, interaction.user.id);
+    return;
+  }
+  if (action === 'hide_confirm') {
+    const result = hideBusinessShopPurchase(ctx.db, { purchaseId, actorId: interaction.user.id });
+    if (!result.ok) {
+      return interaction.reply({
+        content: result.reason === 'already-deleted'
+          ? 'This order has already been hidden.'
+          : 'This order is no longer available.',
+        ephemeral: true,
+      });
+    }
+    await interaction.update(businessOrderPayload(ctx.db, result.purchase, 'Order hidden. Purchase and audit history are preserved; no refund was issued.'));
+    await refreshBusinessShopOrderNotifications(interaction.client, ctx.db, purchaseId, interaction.user.id);
+    return;
+  }
+  await interaction.deferUpdate();
+  const result = await publishBusinessPurchaseAnnouncement(
+    interaction.client, ctx.db, purchaseId, interaction.user.id,
+  );
+  const updatedPurchase = getBusinessShopPurchase(ctx.db, purchaseId);
+  await interaction.editReply(businessOrderPayload(
+    ctx.db,
+    updatedPurchase,
+    result.ok ? 'Purchase announcement published in the business forum.' : result.error,
+  ));
+  await refreshBusinessShopOrderNotifications(interaction.client, ctx.db, purchaseId, interaction.user.id);
+}
+
 async function handleBusinessButton(interaction, ctx) {
+  if (interaction.customId.startsWith('gv:business:purchase:')) {
+    return handleBusinessPurchaseButton(interaction, ctx);
+  }
   if (interaction.customId === customId('create') || interaction.customId === customId('manage')
     || interaction.customId === customId('demo') || interaction.customId === customId('demo_confirm')
     || interaction.customId === customId('demo_cancel')) {
@@ -1274,6 +1747,7 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
   if (['edit_profile', 'edit_images', 'fund', 'create_job', 'create_item'].includes(action)) {
     return interaction.showModal(ownerModal(action, business, sessionId, ctx.db));
   }
+  if (action === 'bankruptcy') return interaction.showModal(ownerModal(action, business, sessionId, ctx.db));
   if (action === 'jobs') return interaction.reply({ ...jobsPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'applications') return interaction.reply({ ...applicationListPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'employees') return interaction.reply({ ...employeeListPayload(ctx.db, business, sessionId), ephemeral: true });
@@ -1292,23 +1766,20 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
         : null;
       notice = `Business is now ${nextStatus}.${publish.ok ? ' Its public listing was refreshed.' : ` Listing update failed: ${publish.error}`}`;
       if (alert) notice += alert.ok
-        ? ' The active-session announcement was posted.'
-        : ` Session announcement failed: ${alert.error}`;
+        ? ' The open announcement was posted to the configured channel.'
+        : ` Open announcement failed: ${alert.error}`;
     } else notice = result.error;
   } else if (action === 'open_in_session') {
-    if (!findActiveRpSession(ctx.db)) notice = 'There is no active RP session to announce this business in.';
+    const status = setBusinessStatus(ctx.db, {
+      businessId, guildId: interaction.guildId, ownerId: interaction.user.id, status: 'open',
+    });
+    if (!status.ok) notice = status.error;
     else {
-      const status = setBusinessStatus(ctx.db, {
-        businessId, guildId: interaction.guildId, ownerId: interaction.user.id, status: 'open',
-      });
-      if (!status.ok) notice = status.error;
-      else {
-        const listing = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
-        const result = await tryPublishOpenAlert(interaction.client, ctx.db, status.business, interaction.guildId);
-        notice = result.ok
-          ? `Business marked open and announced in the active RP session.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
-          : `Business marked open, but the session announcement failed: ${result.error}`;
-      }
+      const listing = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+      const result = await tryPublishOpenAlert(interaction.client, ctx.db, status.business, interaction.guildId);
+      notice = result.ok
+        ? `Business marked open and announced to the configured channel.${listing.ok ? ' Public listing refreshed.' : ` Listing update failed: ${listing.error}`}`
+        : `Business marked open, but the open announcement failed: ${result.error}`;
     }
   } else if (action === 'notify_soon') {
     const employees = ctx.db.prepare(`
@@ -1336,6 +1807,33 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
 }
 
 async function handleBusinessSelect(interaction, ctx) {
+  const purchaseRateMatch = interaction.customId.match(/^gv:business:purchase:rate_select:([a-f0-9]{32})$/);
+  if (purchaseRateMatch) {
+    const purchase = getBusinessShopPurchase(ctx.db, purchaseRateMatch[1]);
+    if (!purchase) return interaction.reply({ content: 'That business purchase is no longer available.', ephemeral: true });
+    const result = rateBusiness(ctx.db, {
+      businessId: purchase.business_id,
+      guildId: purchase.guild_id,
+      userId: interaction.user.id,
+      rating: Number(interaction.values[0]),
+    });
+    if (!result.ok) {
+      return interaction.update(businessManagerPayload('Business Rating', result.error));
+    }
+    await interaction.deferUpdate();
+    const listing = await tryRefreshBusinessListing(
+      interaction.client, ctx.db, purchase.business_id, purchase.guild_id,
+    );
+    const announcement = await refreshBusinessPurchaseAnnouncement(
+      interaction.client, ctx.db, purchase.purchase_id,
+    );
+    const notice = [
+      `Thanks for rating ${safeText(purchase.business_name, 80)}. Its rating is now ${result.counts.ratingPercent}%.`,
+      listing.ok ? 'The public listing was refreshed.' : `Listing update failed: ${listing.error}`,
+      announcement.ok ? 'The purchase post was refreshed.' : '',
+    ].filter(Boolean).join(' ');
+    return interaction.editReply(businessPurchaseReceiptPayload(ctx.db, purchase, notice));
+  }
   if (interaction.customId === customId('choose_owner') || interaction.customId === customId('choose_demo')) {
     const business = getBusiness(ctx.db, interaction.values[0], interaction.guildId);
     if (!business || business.owner_id !== interaction.user.id) return interaction.reply({ content: 'That business is unavailable.', ephemeral: true });
@@ -1533,6 +2031,72 @@ async function handleBusinessModal(interaction, ctx) {
     const sessionId = randomUUID().replaceAll('-', '').slice(0, 12);
     return interaction.reply({ ...dashboardPayload(ctx.db, result.business, sessionId, notice), ephemeral: true });
   }
+  if (action === 'bankruptcy') {
+    const businessId = parts[4];
+    const sessionId = parts[5];
+    const expectedRevision = Number(parts[6]);
+    const session = ownedBusinessSession(ctx.db, interaction, businessId, sessionId);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const business = session.business;
+    if (business.revision !== expectedRevision) {
+      return interaction.reply({ content: 'This business changed while you were confirming. Reopen the owner dashboard and try again.', ephemeral: true });
+    }
+    const confirmation = interaction.fields.getTextInputValue('business_name').trim();
+    if (confirmation !== business.name) {
+      return interaction.reply({ content: 'The business name did not match. Nothing was deleted; reopen the bankruptcy form and enter the exact name.', ephemeral: true });
+    }
+    const activeBankruptcy = ctx.db.prepare(`
+      SELECT 1 FROM business_bankruptcy_locks
+      WHERE business_id = ? AND expires_at > ?
+    `).get(businessId, new Date().toISOString());
+    const activePublish = ctx.db.prepare(`
+      SELECT 1 FROM business_locks
+      WHERE lock_type = 'publish' AND business_id = ? AND expires_at > ?
+    `).get(businessId, new Date().toISOString());
+    if (activeBankruptcy || activePublish) {
+      return interaction.reply({ content: 'A business update is still in progress. Wait a moment, then confirm bankruptcy again.', ephemeral: true });
+    }
+    const token = randomUUID().replaceAll('-', '');
+    const lock = acquireBusinessBankruptcyLock(ctx.db, { businessId, actorId: interaction.user.id, token });
+    if (!lock.acquired) {
+      return interaction.reply({ content: 'This business is being updated. Wait a moment, then try again.', ephemeral: true });
+    }
+    try {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    } catch (error) {
+      releaseBusinessBankruptcyLock(ctx.db, { businessId, token });
+      throw error;
+    }
+    try {
+      const publishing = ctx.db.prepare(`
+        SELECT 1 FROM business_locks
+        WHERE lock_type = 'publish' AND business_id = ? AND expires_at > ?
+      `).get(businessId, new Date().toISOString());
+      if (publishing) {
+        return interaction.editReply({ content: 'A listing publish is still running. No business data was deleted; try again shortly.' });
+      }
+      await removeBusinessPublishedMessages(interaction.client, ctx.db, business);
+      const result = fileBusinessBankruptcy(ctx.db, {
+        businessId,
+        guildId: interaction.guildId,
+        ownerId: interaction.user.id,
+        expectedRevision,
+      });
+      if (!result.ok) return interaction.editReply({
+        content: `${result.error} Business records were kept; any linked public messages removed during this attempt are already gone.`,
+      });
+      return interaction.editReply({
+        content: `**${safeText(business.name, 80)}** filed for bankruptcy. Its business listing, tracked open announcements, employees, jobs, shop, funds, and business records were removed.`,
+      });
+    } catch (error) {
+      console.error(`Could not complete bankruptcy for business ${businessId}:`, error);
+      return interaction.editReply({
+        content: `I could not finish filing bankruptcy: ${error.message}. Business records were kept; any public messages already removed can be safely skipped when you retry.`,
+      });
+    } finally {
+      releaseBusinessBankruptcyLock(ctx.db, { businessId, token });
+    }
+  }
   if (action === 'apply') {
     const businessId = parts[4];
     const jobId = parts[5];
@@ -1656,12 +2220,17 @@ async function handleBusinessConfirmationButton(interaction, ctx) {
       businessId: purchaseMatch[1], guildId: interaction.guildId, buyerId: interaction.user.id,
       itemId: purchaseMatch[2], idempotencyKey: interaction.id,
     });
-    return interaction.update(businessManagerPayload(
-      'Shop Purchase',
-      result.ok
-        ? `Purchase complete: **${result.item.name}** for ${result.total.toLocaleString('en-US')}.`
-        : result.error,
-    ));
+    if (!result.ok) {
+      return interaction.update(businessManagerPayload('Shop Purchase', result.error));
+    }
+    const purchase = getBusinessShopPurchase(ctx.db, result.purchaseId);
+    await interaction.update(businessPurchaseReceiptPayload(ctx.db, purchase));
+    try {
+      await notifyBusinessShopOrder(interaction.client, ctx.db, result.purchaseId);
+    } catch (error) {
+      console.error(`Could not create business shop order notifications for purchase ${result.purchaseId}:`, error);
+    }
+    return true;
   }
   return null;
 }
@@ -1724,7 +2293,6 @@ async function handleBusinessCommand(interaction, ctx) {
 module.exports = {
   businessPublicPayload,
   businessOpenPayload,
-  businessForumThumbnailPayload,
   sampleBusinessForPreview,
   businessVariables,
   handleBusinessButton: handleBusinessButtonOrConfirmation,
@@ -1733,6 +2301,7 @@ module.exports = {
   hubPayload,
   publishBusinessHub,
   publishBusinessPanel,
+  publishBusinessPurchaseAnnouncement,
   refreshBusinessListings,
   handleBusinessCommand,
   businessFieldsText,

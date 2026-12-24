@@ -336,6 +336,40 @@ function setBusinessStatus(db, { businessId, guildId, ownerId, status }, now = n
   return { ok: true, business: getBusiness(db, businessId, guildId) };
 }
 
+function fileBusinessBankruptcy(db, {
+  businessId, guildId, ownerId, expectedRevision,
+}) {
+  const business = getBusiness(db, businessId, guildId);
+  if (!business || business.owner_id !== ownerId) {
+    return { ok: false, error: 'This business is no longer available to you.' };
+  }
+  if (business.revision !== Number(expectedRevision)) {
+    return { ok: false, error: 'This business changed while you were confirming. Reopen the owner dashboard and try again.' };
+  }
+  const deleted = db.transaction(() => {
+    const latest = getBusiness(db, businessId, guildId);
+    if (!latest || latest.owner_id !== ownerId || latest.revision !== Number(expectedRevision)) return false;
+    db.prepare('DELETE FROM business_shop_purchases WHERE business_id = ?').run(businessId);
+    db.prepare('DELETE FROM business_applications WHERE business_id = ?').run(businessId);
+    db.prepare('DELETE FROM business_employees WHERE business_id = ?').run(businessId);
+    db.prepare('DELETE FROM business_jobs WHERE business_id = ?').run(businessId);
+    db.prepare(`
+      DELETE FROM economy_transactions
+      WHERE idempotency_key IN (
+        SELECT idempotency_key FROM business_ledger
+        WHERE business_id = ? AND idempotency_key IS NOT NULL
+      )
+    `).run(businessId);
+    return db.prepare(`
+      DELETE FROM businesses
+      WHERE business_id = ? AND guild_id = ? AND owner_id = ? AND revision = ?
+    `).run(businessId, guildId, ownerId, Number(expectedRevision)).changes === 1;
+  })();
+  return deleted
+    ? { ok: true, business }
+    : { ok: false, error: 'This business changed while you were confirming. Reopen the owner dashboard and try again.' };
+}
+
 function listBusinessJobs(db, businessId, { activeOnly = false } = {}) {
   return db.prepare(`
     SELECT * FROM business_jobs
@@ -536,6 +570,29 @@ function acquireBusinessLock(db, { lockType, businessId, actorId, token }, now =
 function releaseBusinessLock(db, { lockType, businessId, token }) {
   return db.prepare('DELETE FROM business_locks WHERE lock_type = ? AND business_id = ? AND token = ?')
     .run(lockType, businessId, token).changes > 0;
+}
+
+function acquireBusinessBankruptcyLock(db, { businessId, actorId, token }, now = new Date()) {
+  const expiresAt = new Date(now.getTime() + 10 * 60_000).toISOString();
+  return db.transaction(() => {
+    const isoNow = now.toISOString();
+    db.prepare('DELETE FROM business_bankruptcy_locks WHERE business_id = ? AND expires_at <= ?')
+      .run(businessId, isoNow);
+    const existing = db.prepare('SELECT token, expires_at FROM business_bankruptcy_locks WHERE business_id = ?')
+      .get(businessId);
+    if (existing && existing.token !== token) return { acquired: false, expiresAt: existing.expires_at };
+    db.prepare(`
+      INSERT INTO business_bankruptcy_locks (business_id, token, actor_id, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(business_id) DO UPDATE SET expires_at = excluded.expires_at
+    `).run(businessId, token, actorId, expiresAt, isoNow);
+    return { acquired: true, expiresAt };
+  })();
+}
+
+function releaseBusinessBankruptcyLock(db, { businessId, token }) {
+  return db.prepare('DELETE FROM business_bankruptcy_locks WHERE business_id = ? AND token = ?')
+    .run(businessId, token).changes > 0;
 }
 
 function assertBusinessOwner(db, businessId, ownerId) {
@@ -861,8 +918,112 @@ function purchaseBusinessItem(db, { businessId, guildId, buyerId, itemId, quanti
       VALUES (?, ?, ?, ?, 'sale', ?, ?, ?, ?, ?)
     `).run(makeId(), businessId, buyerId, buyerId, total, businessBalance, idempotencyKey,
       JSON.stringify({ itemId, itemName: item.name, quantity, purchaseId }), now);
-    return { ok: true, item, quantity, total, walletAfter, businessBalance };
+    insertBusinessAudit(db, businessId, buyerId, 'shop_purchase_created', {
+      purchaseId, itemId, itemName: item.name, quantity, total,
+    }, now);
+    return { ok: true, purchaseId, item, quantity, total, walletAfter, businessBalance };
   })();
+}
+
+function getBusinessShopPurchase(db, purchaseId) {
+  return db.prepare(`
+    SELECT p.*, i.name AS item_name, i.description AS item_description,
+      b.guild_id, b.owner_id, b.name AS business_name, b.industry,
+      b.location, b.logo_url, b.employee_role_id, b.public_channel_id, b.public_thread_id
+    FROM business_shop_purchases p
+    JOIN business_shop_items i ON i.item_id = p.item_id
+    JOIN businesses b ON b.business_id = p.business_id
+    WHERE p.purchase_id = ?
+  `).get(purchaseId);
+}
+
+function fulfillBusinessShopPurchase(db, { purchaseId, actorId }, now = new Date().toISOString()) {
+  return db.transaction(() => {
+    const purchase = getBusinessShopPurchase(db, purchaseId);
+    if (!purchase) return { ok: false, reason: 'missing' };
+    if (purchase.deleted_at) return { ok: false, reason: 'deleted', purchase };
+    if (purchase.fulfilled_at) return { ok: false, reason: 'already-fulfilled', purchase };
+    const changed = db.prepare(`
+      UPDATE business_shop_purchases SET fulfilled_at = ?, fulfilled_by = ?
+      WHERE purchase_id = ? AND fulfilled_at IS NULL AND deleted_at IS NULL
+    `).run(now, actorId, purchaseId);
+    if (!changed.changes) {
+      return { ok: false, reason: 'already-fulfilled', purchase: getBusinessShopPurchase(db, purchaseId) };
+    }
+    insertBusinessAudit(db, purchase.business_id, actorId, 'shop_purchase_fulfilled', {
+      purchaseId, buyerId: purchase.buyer_id, itemName: purchase.item_name,
+    }, now);
+    return { ok: true, purchase: getBusinessShopPurchase(db, purchaseId) };
+  })();
+}
+
+function hideBusinessShopPurchase(db, { purchaseId, actorId }, now = new Date().toISOString()) {
+  return db.transaction(() => {
+    const purchase = getBusinessShopPurchase(db, purchaseId);
+    if (!purchase) return { ok: false, reason: 'missing' };
+    if (purchase.deleted_at) return { ok: false, reason: 'already-deleted', purchase };
+    const changed = db.prepare(`
+      UPDATE business_shop_purchases SET deleted_at = ?, deleted_by = ?
+      WHERE purchase_id = ? AND deleted_at IS NULL
+    `).run(now, actorId, purchaseId);
+    if (!changed.changes) {
+      return { ok: false, reason: 'already-deleted', purchase: getBusinessShopPurchase(db, purchaseId) };
+    }
+    insertBusinessAudit(db, purchase.business_id, actorId, 'shop_purchase_hidden', {
+      purchaseId, buyerId: purchase.buyer_id, itemName: purchase.item_name,
+    }, now);
+    return { ok: true, purchase: getBusinessShopPurchase(db, purchaseId) };
+  })();
+}
+
+function claimBusinessShopPurchaseAnnouncement(db, { purchaseId }, now = new Date().toISOString()) {
+  return db.transaction(() => {
+    const purchase = getBusinessShopPurchase(db, purchaseId);
+    if (!purchase) return { ok: false, reason: 'missing' };
+    if (purchase.deleted_at) return { ok: false, reason: 'deleted', purchase };
+    if (!purchase.fulfilled_at) return { ok: false, reason: 'not-fulfilled', purchase };
+    if (purchase.announcement_status === 'published') return { ok: false, reason: 'already-published', purchase };
+    const reclaimBefore = new Date(Date.parse(now) - 5 * 60 * 1000).toISOString();
+    const claimed = db.prepare(`
+      UPDATE business_shop_purchases
+      SET announcement_status = 'publishing', announcement_started_at = ?
+      WHERE purchase_id = ? AND deleted_at IS NULL AND fulfilled_at IS NOT NULL
+        AND (announcement_status = 'none'
+          OR (announcement_status = 'publishing' AND announcement_started_at < ?))
+    `).run(now, purchaseId, reclaimBefore);
+    if (!claimed.changes) {
+      return { ok: false, reason: 'publishing', purchase: getBusinessShopPurchase(db, purchaseId) };
+    }
+    return { ok: true, purchase: getBusinessShopPurchase(db, purchaseId) };
+  })();
+}
+
+function completeBusinessShopPurchaseAnnouncement(db, {
+  purchaseId, actorId, channelId, messageId,
+}, now = new Date().toISOString()) {
+  return db.transaction(() => {
+    const changed = db.prepare(`
+      UPDATE business_shop_purchases
+      SET announcement_status = 'published', announcement_started_at = NULL,
+        announcement_channel_id = ?, announcement_message_id = ?
+      WHERE purchase_id = ? AND announcement_status = 'publishing'
+        AND announcement_message_id IS NULL
+    `).run(channelId, messageId, purchaseId);
+    if (!changed.changes) return { ok: false, reason: 'claim-lost' };
+    const purchase = getBusinessShopPurchase(db, purchaseId);
+    insertBusinessAudit(db, purchase.business_id, actorId, 'shop_purchase_announced', {
+      purchaseId, channelId, messageId,
+    }, now);
+    return { ok: true, purchase };
+  })();
+}
+
+function releaseBusinessShopPurchaseAnnouncement(db, purchaseId) {
+  db.prepare(`
+    UPDATE business_shop_purchases
+    SET announcement_status = 'none', announcement_started_at = NULL
+    WHERE purchase_id = ? AND announcement_status = 'publishing'
+  `).run(purchaseId);
 }
 
 function rateBusiness(db, { businessId, guildId, userId, rating }, now = new Date().toISOString()) {
@@ -884,6 +1045,7 @@ function rateBusiness(db, { businessId, guildId, userId, rating }, now = new Dat
 module.exports = {
   ECONOMY_MAX_BALANCE,
   MAX_OWNED_BUSINESSES,
+  acquireBusinessBankruptcyLock,
   acquireBusinessLock,
   applyForBusinessJob,
   businessCounts,
@@ -893,7 +1055,13 @@ module.exports = {
   createBusinessShopItem,
   decideBusinessApplication,
   fundBusiness,
+  fileBusinessBankruptcy,
   getBusiness,
+  getBusinessShopPurchase,
+  claimBusinessShopPurchaseAnnouncement,
+  completeBusinessShopPurchaseAnnouncement,
+  fulfillBusinessShopPurchase,
+  hideBusinessShopPurchase,
   insertBusinessAudit,
   listBusinessesForOwner,
   listBusinessJobs,
@@ -904,7 +1072,9 @@ module.exports = {
   payBusinessEmployee,
   purchaseBusinessItem,
   rateBusiness,
+  releaseBusinessShopPurchaseAnnouncement,
   releaseBusinessLock,
+  releaseBusinessBankruptcyLock,
   removeBusinessShopItem,
   saveBusinessCustomFields,
   setBusinessJobActive,

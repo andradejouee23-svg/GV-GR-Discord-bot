@@ -153,13 +153,15 @@ const commandBuilders = [
           { name: 'Vehicle application review', value: 'VEHICLE_REVIEW_CHANNEL_ID' },
           { name: 'Insurance notifications', value: 'INSURANCE_NOTIFICATION_CHANNEL_ID' },
           { name: 'Business open announcements', value: 'BUSINESS_OPEN_ALERT_CHANNEL_ID' },
+          { name: 'Business Listing Forum', value: 'BUSINESS_LISTING_FORUM_ID' },
           { name: 'Approved vehicle media', value: 'VEHICLE_MEDIA_CHANNEL_ID' },
           { name: 'Public citation tickets', value: 'TICKET_CHANNEL_ID' },
           { name: 'Welcome messages', value: 'WELCOME_CHANNEL_ID' },
           { name: 'How to Join channel', value: 'HOW_TO_JOIN_CHANNEL_ID' },
           { name: 'Server Rules channel', value: 'SERVER_RULES_CHANNEL_ID' },
         ))
-      .addChannelOption((option) => option.setName('channel').setDescription('Text channel or button destination').setRequired(true).addChannelTypes(ChannelType.GuildText))
+      .addChannelOption((option) => option.setName('channel').setDescription('Text channel or Business Listing Forum').setRequired(true)
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildForum))
       .addStringOption((option) => option.setName('button-label').setDescription('Welcome button label (How to Join / Server Rules only)').setMaxLength(80))
       .addStringOption((option) => option.setName('button-emoji').setDescription('Welcome button emoji (How to Join / Server Rules only)').setMaxLength(100))
       .addBooleanOption((option) => option.setName('button-enabled').setDescription('Show this button in welcome messages (defaults off for How to Join)')))
