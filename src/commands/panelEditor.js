@@ -40,6 +40,15 @@ const {
   validateReviewEmoji,
 } = require('./panelReviews');
 
+function validHttpsUrl(value) {
+  try {
+    const url = new URL(String(value ?? '').trim());
+    return url.protocol === 'https:' && url.hostname ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
 const draftLifetimeMs = 30 * 60_000;
 const panelDefinitions = {
   staff: { label: 'Staff Duty Panel', title: '🕐 GV GR STAFF DUTY', description: 'Clock in, clock out, or check who is currently on duty.', color: '#8B63C7', buttonPosition: 'inside' },
@@ -1067,6 +1076,8 @@ function businessEditorPreview(db, draft) {
           .setLabel('Fields & Buttons').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`gv:panel_editor:br:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
           .setLabel('Employee Role ID').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`gv:panel_editor:ep:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
+          .setLabel('Employee Panel').setEmoji('👷').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`gv:panel_editor:pl:${draft.draft_id}:${selectedBusiness.business_id}:${selectedBusiness.revision}`)
           .setLabel(selectedBusiness.public_thread_id ? 'Publish / Update Listing' : 'Publish Listing')
           .setEmoji('📣').setStyle(ButtonStyle.Success),
@@ -2305,7 +2316,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     return interaction.reply(require('./customPanels').buttonGuidePayload());
   }
-  const businessConfigMatch = interaction.customId.match(/^gv:panel_editor:(bf|br):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
+  const businessConfigMatch = interaction.customId.match(/^gv:panel_editor:(bf|br|ep):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
   if (businessConfigMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const [, action, draftId, businessId, expectedRevision] = businessConfigMatch;
@@ -2325,6 +2336,36 @@ async function handlePanelEditorButton(interaction, ctx) {
           .setCustomId('role_id').setLabel('Employee role ID').setStyle(TextInputStyle.Short)
           .setRequired(false).setMaxLength(20).setValue(business.employee_role_id || '')
           .setPlaceholder('Paste the numeric Discord role ID')));
+      return interaction.showModal(modal);
+    }
+    if (action === 'ep') {
+      const businesses = require('./businesses');
+      const workerConfig = businesses.businessWorkerPanelConfig(ctx.db, business.business_id);
+      const buttonText = workerConfig.buttons.map((button) =>
+        `${button.label}|${button.emoji || ''}|${button.style || 'secondary'}|${button.action}`,
+      ).join('\n');
+      const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:ep:${draft.draft_id}:${business.business_id}:${business.revision}`)
+        .setTitle('Edit Employee Panel')
+        .addComponents(
+          new ActionRowBuilder().addComponents(new TextInputBuilder()
+           .setCustomId('title').setLabel('Panel title').setStyle(TextInputStyle.Short)
+           .setRequired(false).setMaxLength(256).setValue(workerConfig.title || '')
+           .setPlaceholder('Employee panel')),
+          new ActionRowBuilder().addComponents(new TextInputBuilder()
+           .setCustomId('description').setLabel('Default explanatory text').setStyle(TextInputStyle.Paragraph)
+           .setRequired(false).setMaxLength(1500).setValue(workerConfig.description || '')
+           .setPlaceholder('Employee and worker tools')),
+          new ActionRowBuilder().addComponents(new TextInputBuilder()
+           .setCustomId('image').setLabel('HTTPS image URL (optional)').setStyle(TextInputStyle.Short)
+           .setRequired(false).setMaxLength(1024).setValue(workerConfig.imageUrl || '')
+           .setPlaceholder('https://example.com/image.png')),
+          new ActionRowBuilder().addComponents(new TextInputBuilder()
+           .setCustomId('position').setLabel('Button position: inside or outside').setStyle(TextInputStyle.Short)
+           .setRequired(true).setMaxLength(7).setValue(workerConfig.buttonPosition || 'inside')),
+          new ActionRowBuilder().addComponents(new TextInputBuilder()
+           .setCustomId('buttons').setLabel('Actions: label|emoji|style|action').setStyle(TextInputStyle.Paragraph)
+           .setRequired(true).setMaxLength(1000).setValue(buttonText)),
+        );
       return interaction.showModal(modal);
     }
     const businesses = require('./businesses');
@@ -2715,7 +2756,7 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
-  const businessModalMatch = interaction.customId.match(/^gv:panel_editor:modal:(bf|br):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
+  const businessModalMatch = interaction.customId.match(/^gv:panel_editor:modal:(bf|br|ep):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
   if (businessModalMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const [, action, draftId, businessId, expectedRevision] = businessModalMatch;
@@ -2749,6 +2790,49 @@ async function handlePanelEditorModal(interaction, ctx) {
         listingNote = ` Listing refresh failed: ${error.message}`;
       }
       return interaction.reply({ content: `${roleId ? `Employee role set to <@&${roleId}>.` : 'Employee role cleared.'}${listingNote}`, ephemeral: true });
+    }
+    if (action === 'ep') {
+      const title = interaction.fields.getTextInputValue('title').trim();
+      const description = interaction.fields.getTextInputValue('description').trim();
+      const imageText = interaction.fields.getTextInputValue('image').trim();
+      const position = interaction.fields.getTextInputValue('position').trim().toLowerCase();
+      const imageUrl = imageText ? validHttpsUrl(imageText) : '';
+      if (imageText && !imageUrl) {
+        return interaction.reply({ content: 'Employee Panel image must be a valid public HTTPS URL.', ephemeral: true });
+      }
+      if (!['inside', 'outside'].includes(position)) {
+        return interaction.reply({ content: 'Employee Panel button position must be inside or outside.', ephemeral: true });
+      }
+      const allowedActions = new Set(['worker_orders', 'worker_shop', 'worker_open_request', 'contact']);
+      const allowedStyles = new Set(['primary', 'secondary', 'success', 'danger']);
+      const buttons = [];
+      for (const line of interaction.fields.getTextInputValue('buttons').split('\n').map((value) => value.trim()).filter(Boolean)) {
+        const [label, emoji = '', style = 'secondary', actionName = '', ...extra] = line.split('|').map((value) => value.trim());
+        if (extra.length || !label || !allowedActions.has(actionName) || !allowedStyles.has(style)) {
+          return interaction.reply({
+            content: 'Employee Panel actions must use label|emoji|style|action, with a supported action and primary/secondary/success/danger style.',
+            ephemeral: true,
+          });
+        }
+        buttons.push({ label: label.slice(0, 80), emoji: emoji.slice(0, 32), style, action: actionName });
+      }
+      if (!buttons.length || buttons.length > 4) {
+        return interaction.reply({ content: 'Configure between one and four Employee Panel actions.', ephemeral: true });
+      }
+      ctx.db.prepare(`
+        INSERT INTO business_worker_panels
+          (business_id, title, description, image_url, button_position, buttons_json, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(business_id) DO UPDATE SET
+          title = excluded.title,
+          description = excluded.description,
+          image_url = excluded.image_url,
+          button_position = excluded.button_position,
+          buttons_json = excluded.buttons_json,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at
+      `).run(businessId, title, description, imageUrl, position, JSON.stringify(buttons), interaction.user.id, new Date().toISOString());
+      return interaction.reply({ content: `Employee Panel settings saved for **${business.name}**.`, ephemeral: true });
     }
     const businesses = require('./businesses');
     const parsed = businesses.parseBusinessActions(interaction.fields.getTextInputValue('actions'));

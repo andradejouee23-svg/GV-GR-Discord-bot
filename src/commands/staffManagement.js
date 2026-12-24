@@ -685,9 +685,18 @@ async function handleOwnerButton(interaction, ctx) {
     });
   }
   if (interaction.customId.startsWith('owner:emergency_restore_confirm:')) {
+    let deferred = false;
+    if (typeof interaction.deferUpdate === 'function') {
+      await interaction.deferUpdate();
+      deferred = true;
+    }
     const panelKey = interaction.customId.slice('owner:emergency_restore_confirm:'.length);
     const restored = restorePanelEditorCheckpoint(ctx.db, panelKey, interaction.user.id);
-    if (!restored.ok) return interaction.reply({ content: restored.error, ephemeral: true });
+    if (!restored.ok) {
+      return deferred && typeof interaction.editReply === 'function'
+        ? interaction.editReply({ content: restored.error, embeds: [], components: [] })
+        : interaction.reply({ content: restored.error, ephemeral: true });
+    }
     let refresh;
     try { refresh = await refreshExistingPanel(ctx.client, ctx.db, panelKey); }
     catch (error) { refresh = { refreshed: false, reason: 'publish', error: error.message }; }
@@ -696,14 +705,17 @@ async function handleOwnerButton(interaction, ctx) {
       : refresh?.reason === 'no-existing-panel'
         ? ' No existing published panel was found; it will use this checkpoint the next time it is generated.'
         : ` Checkpoint restored, but published-panel refresh failed: ${refresh?.error ?? 'unknown error'}`;
-    return interaction.update({
+    const payload = {
       embeds: [makeEmbed(config.EMBED_COLORS.active, '✅ Panel Editor Checkpoint Restored',
         `Restored the last known-good saved checkpoint for **${panelKey}**.${refreshText}`)],
       components: [new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('owner:emergency').setLabel('Emergency Recovery').setEmoji('🛡️').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId('owner:overview').setLabel('Owner Dashboard').setEmoji('👑').setStyle(ButtonStyle.Secondary),
       )],
-    });
+    };
+    return deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.update(payload);
   }
   if (interaction.customId === 'owner:emergency') {
     const checkpoints = listPanelEditorCheckpoints(ctx.db);
@@ -763,6 +775,11 @@ async function handleOwnerButton(interaction, ctx) {
     });
   }
   if (interaction.customId === 'owner:emergency_refresh') {
+    let deferred = false;
+    if (typeof interaction.deferUpdate === 'function') {
+      await interaction.deferUpdate();
+      deferred = true;
+    }
     const keys = ['staff', 'economy', 'economy_daily', 'economy_games', 'economy_game_result',
       'ticket_citation', 'police_dashboard', 'shop', 'townjobs', 'vehicle', 'welcome', 'forms'];
     let refreshed = 0;
@@ -774,13 +791,16 @@ async function handleOwnerButton(interaction, ctx) {
         else if (!['no-existing-panel'].includes(result?.reason)) failed += 1;
       } catch { failed += 1; }
     }
-    return interaction.update({
+    const payload = {
       embeds: [makeEmbed(config.EMBED_COLORS.info, '🔄 Published Panel Refresh',
         `Existing published messages refreshed: **${refreshed}**\nFailed: **${failed}**`)],
       components: [new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('owner:emergency').setLabel('Back to Emergency Recovery').setEmoji('🛡️').setStyle(ButtonStyle.Primary),
       )],
-    });
+    };
+    return deferred && typeof interaction.editReply === 'function'
+      ? interaction.editReply(payload)
+      : interaction.update(payload);
   }
   if (interaction.customId === 'owner:reset_economy') {
     const actionId = randomUUID();

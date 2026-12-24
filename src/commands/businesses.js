@@ -290,16 +290,23 @@ function businessPublicPayload(db, businessId, {
     distinctBusinessDescription,
     footerText ? `-# ${safeText(interpolate(footerText, renderedVariables), 1900)}` : '',
   ].filter(Boolean);
-  const body = safeText(bodyParts.join('\n\n'));
+  const body = safeText(bodyParts.join('\n\n'), 2000);
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body || businessDescription || 'Business information coming soon.'));
   container.addSeparatorComponents(separator());
   const customFieldLines = customFields.map((field) =>
     `**${field.label}:** ${renderedVariables[`business_custom_${field.field_key}`] ?? field.value}`,
   ).join('\n');
   const businessInformation = settings.businessInfoTemplate
-    ? safeText([interpolate(settings.businessInfoTemplate, renderedVariables), customFieldLines].filter(Boolean).join('\n'), 3500)
-    : businessDetailsText(business, businessData, customFields);
+    ? safeText([interpolate(settings.businessInfoTemplate, renderedVariables), customFieldLines].filter(Boolean).join('\n'), 2500)
+    : safeText(businessDetailsText(business, businessData, customFields), 2500);
   addBusinessInfoSection(container, businessInformation, business.logo_url, business.name);
+  if (forumLogoCover && business.banner_url) {
+    container.addSeparatorComponents(separator());
+    container.addMediaGalleryComponents(new MediaGalleryBuilder()
+      .addItems(new MediaGalleryItemBuilder()
+        .setURL(business.banner_url)
+        .setDescription(settings.headerImageAltText || `${business.name} header image`)));
+  }
   if (includeVariableGuide) {
     container.addSeparatorComponents(separator());
     const builtIns = [
@@ -1084,6 +1091,7 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
     }
     const listingPayload = businessPublicPayload(db, businessId, {
       variables: { guild_id: guildId },
+      forumLogoCover: true,
     });
     const payload = {
       ...listingPayload,
@@ -2029,6 +2037,15 @@ async function deferBusinessResponse(interaction) {
 
 function businessPrivatePayload(payload) {
   return { ...payload, flags: (payload.flags ?? 0) | MessageFlags.Ephemeral };
+}
+
+function normalizeBusinessNameConfirmation(value) {
+  return String(value ?? '')
+    .normalize('NFKC')
+    .replace(/[‘’`]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLocaleLowerCase();
 }
 
 async function handlePublicAction(interaction, ctx, businessId, actionType, expectedRevision) {
@@ -3107,8 +3124,8 @@ async function handleBusinessModal(interaction, ctx) {
     if (business.revision !== expectedRevision) {
       return interaction.reply({ content: 'This business changed while you were confirming. Reopen the owner dashboard and try again.', ephemeral: true });
     }
-    const confirmation = interaction.fields.getTextInputValue('business_name').trim();
-    if (confirmation !== business.name) {
+    const confirmation = interaction.fields.getTextInputValue('business_name');
+    if (normalizeBusinessNameConfirmation(confirmation) !== normalizeBusinessNameConfirmation(business.name)) {
       return interaction.reply({ content: 'The business name did not match. Nothing was deleted; reopen the bankruptcy form and enter the exact name.', ephemeral: true });
     }
     const activeBankruptcy = ctx.db.prepare(`

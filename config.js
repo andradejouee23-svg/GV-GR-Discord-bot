@@ -77,6 +77,7 @@ module.exports = {
   EMBED_COLORS: {
     active: 0x36a765,
     error: 0xe04b4b,
+    danger: 0xe04b4b,
     warning: 0xe6b83f,
     info: 0x4388d1,
     management: 0x8b63c7,
