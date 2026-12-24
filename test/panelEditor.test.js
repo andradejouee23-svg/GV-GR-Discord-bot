@@ -372,12 +372,23 @@ test('Business Listing editor exposes job required roles for the selected busine
   }), { db: env.db });
   const roleButton = flattenComponents(preview).find((component) => component.data?.label === 'Job Required Roles');
   assert.ok(roleButton);
-  let modal;
+  let jobPicker;
   await handlePanelEditorButton(managerInteraction(env, {
     customId: roleButton.data.custom_id,
+    reply: async (payload) => { jobPicker = payload; return payload; },
+  }), { db: env.db });
+  const jobSelect = flattenComponents(jobPicker).find((component) =>
+    component.data?.custom_id?.startsWith('gv:panel_editor:j_job:'));
+  assert.ok(jobSelect);
+  let modal;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: jobSelect.data.custom_id,
+    values: [job.job.job_id],
     showModal: async (value) => { modal = value; return value; },
   }), { db: env.db });
-  assert.match(modal.toJSON().components[0].components[0].value, /Mechanic/);
+  const modalJson = modal.toJSON();
+  const label = modalJson.components[0];
+  assert.equal(label.component?.type ?? label.components?.[0]?.type, 6, 'job required role uses a role dropdown');
 });
 
 test('business editor dropdowns acknowledge and render their selected business', async (t) => {

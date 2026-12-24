@@ -377,6 +377,14 @@ function transferBusinessOwner(db, { businessId, guildId, newOwnerId, currentOwn
   if (String(newOwnerId) === business.owner_id) {
     return { ok: false, error: 'That member is already the business owner.' };
   }
+  const ownedCount = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM businesses
+    WHERE guild_id = ? AND owner_id = ?
+  `).get(guildId, newOwnerId).count;
+  if (ownedCount >= MAX_OWNED_BUSINESSES) {
+    return { ok: false, error: `That member already owns the maximum of ${MAX_OWNED_BUSINESSES} businesses.` };
+  }
   const updated = db.prepare(`
     UPDATE businesses SET owner_id = ?, revision = revision + 1, updated_at = ?
     WHERE business_id = ? AND guild_id = ?
@@ -476,7 +484,7 @@ function applyForBusinessJob(db, { businessId, guildId, jobId, applicantId, mess
         FROM business_jobs j JOIN businesses b ON b.business_id = j.business_id
         WHERE j.job_id = ? AND j.business_id = ? AND b.guild_id = ?
       `).get(jobId, businessId, guildId);
-      if (!job || !job.active || job.business_status !== 'open') return { ok: false, error: 'This job is no longer accepting applications.' };
+      if (!job || !job.active) return { ok: false, error: 'This job is no longer accepting applications.' };
       if (job.owner_id === applicantId) return { ok: false, error: 'Business owners cannot apply to their own job.' };
       const employee = db.prepare(`
         SELECT 1 FROM business_employees

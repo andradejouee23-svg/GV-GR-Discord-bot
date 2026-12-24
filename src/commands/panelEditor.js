@@ -10,6 +10,7 @@ const {
   LabelBuilder,
   MessageFlags,
   ModalBuilder,
+  RoleSelectMenuBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
   StringSelectMenuBuilder,
@@ -2376,14 +2377,19 @@ async function handlePanelEditorButton(interaction, ctx) {
       if (!jobs.length) {
         return interaction.reply({ content: 'Create at least one business job before configuring required roles.', ephemeral: true });
       }
-      const value = jobs.map((job) => `${job.title}|${job.role_id || ''}`).join('\n');
-      const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:j:${draft.draft_id}:${business.business_id}:${business.revision}`)
-        .setTitle('Job Required Roles')
-        .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
-          .setCustomId('roles').setLabel('Job title | required role ID (blank allowed)').setStyle(TextInputStyle.Paragraph)
-          .setRequired(false).setMaxLength(1500).setValue(value.slice(0, 1500))
-          .setPlaceholder('Example: Mechanic | 123456789012345678')));
-      return interaction.showModal(modal);
+      return interaction.reply({
+        embeds: [makeEmbed(config.EMBED_COLORS.management, 'Job Required Roles',
+          'Choose a job, then choose its required role in the next dropdown. Choose no role to clear it.')],
+        components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+          .setCustomId(`gv:panel_editor:j_job:${draft.draft_id}:${business.business_id}:${business.revision}`)
+          .setPlaceholder('Choose a job')
+          .addOptions(jobs.slice(0, 25).map((job) => ({
+            label: job.title.slice(0, 100),
+            value: job.job_id,
+            description: job.role_id ? 'Required role currently configured' : 'No required role',
+          }))))],
+        ephemeral: true,
+      });
     }
     if (action === 'ep') {
       const businesses = require('./businesses');
@@ -2559,9 +2565,11 @@ async function handlePanelEditorSelect(interaction, ctx) {
   if (!interaction.customId.startsWith('gv:panel_editor:select')
     && !interaction.customId.startsWith('gv:panel_editor:button_position:')
     && !interaction.customId.startsWith('gv:panel_editor:layout:')
+    && !interaction.customId.startsWith('gv:panel_editor:j_job:')
     && !interaction.customId.startsWith('gv:panel_editor:business:')) return null;
   let selectionDeferred = Boolean(interaction.deferred);
-  if (!interaction.deferred && !interaction.replied && typeof interaction.deferUpdate === 'function') {
+  const opensModal = interaction.customId.startsWith('gv:panel_editor:j_job:');
+  if (!opensModal && !interaction.deferred && !interaction.replied && typeof interaction.deferUpdate === 'function') {
     await interaction.deferUpdate();
     interaction.deferred = true;
     selectionDeferred = true;
@@ -2570,6 +2578,32 @@ async function handlePanelEditorSelect(interaction, ctx) {
     ? editEditorReply(interaction, draft, payload)
     : updateEditorMessage(interaction, draft, payload);
   if (!await ensureManagement(interaction, ctx.db)) return;
+  const jobRoleMatch = interaction.customId.match(/^gv:panel_editor:j_job:([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
+  if (jobRoleMatch) {
+    const [, draftId, businessId, expectedRevision] = jobRoleMatch;
+    const draft = getDraft(ctx.db, draftId, interaction.user.id);
+    if (!draft || draft.panel_key !== 'business_listing' || draft.data.currentBusinessId !== businessId) {
+      return panelEditorSelectNotice(interaction, 'This business listing edit expired. Run `/panel-editor` again.');
+    }
+    const business = ctx.db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ? AND revision = ?')
+      .get(businessId, config.SERVER_ID, Number(expectedRevision));
+    if (!business) return panelEditorSelectNotice(interaction, 'This business changed after the editor opened. Reopen `/panel-editor` and select the latest version.');
+    const job = ctx.db.prepare('SELECT job_id, title, role_id FROM business_jobs WHERE job_id = ? AND business_id = ?')
+      .get(interaction.values[0], businessId);
+    if (!job) return panelEditorSelectNotice(interaction, 'That job is no longer available.');
+    const roleSelect = new RoleSelectMenuBuilder()
+      .setCustomId('role')
+      .setMinValues(0)
+      .setMaxValues(1);
+    if (job.role_id) roleSelect.setDefaultRoles(job.role_id);
+    const modal = new ModalBuilder()
+      .setCustomId(`gv:panel_editor:modal:j:${draftId}:${job.job_id}`)
+      .setTitle(`Required Role • ${job.title}`)
+      .addLabelComponents(new LabelBuilder()
+        .setLabel('Required role (none clears)')
+        .setRoleSelectMenuComponent(roleSelect));
+    return interaction.showModal(modal);
+  }
   const businessMatch = interaction.customId.match(/^gv:panel_editor:business:([a-f0-9]{32})$/);
   if (businessMatch) {
     const draft = getDraft(ctx.db, businessMatch[1], interaction.user.id);
@@ -2810,7 +2844,40 @@ async function handlePanelEditorChannelSelect(interaction, ctx) {
 }
 
 async function handlePanelEditorModal(interaction, ctx) {
-  const businessModalMatch = interaction.customId.match(/^gv:panel_editor:modal:(bf|br|ep|j):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
+  const jobRoleModalMatch = interaction.customId.match(/^gv:panel_editor:modal:j:([a-f0-9]{32}):([a-f0-9]{32})$/);
+  if (jobRoleModalMatch) {
+    if (!await ensureManagement(interaction, ctx.db)) return;
+    const [, draftId, jobId] = jobRoleModalMatch;
+    const draft = getDraft(ctx.db, draftId, interaction.user.id);
+    if (!draft || draft.panel_key !== 'business_listing' || !draft.data.currentBusinessId) {
+      return interaction.reply({ content: 'This business editor is out of date. Reopen Panel Editor and select the business again.', ephemeral: true });
+    }
+    const businessId = draft.data.currentBusinessId;
+    const business = ctx.db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
+      .get(businessId, config.SERVER_ID);
+    if (!business) return interaction.reply({ content: 'That business is no longer available.', ephemeral: true });
+    const job = ctx.db.prepare('SELECT job_id, title FROM business_jobs WHERE job_id = ? AND business_id = ?')
+      .get(jobId, businessId);
+    if (!job) return interaction.reply({ content: 'That job is no longer available.', ephemeral: true });
+    let roleId = '';
+    if (typeof interaction.fields.getSelectedRoles === 'function') {
+      try {
+        const selectedRoles = interaction.fields.getSelectedRoles('role', true);
+        roleId = selectedRoles?.first?.()?.id
+          ?? (typeof selectedRoles?.values === 'function' ? [...selectedRoles.values()][0]?.id : '')
+          ?? '';
+      } catch {
+        roleId = '';
+      }
+    }
+    ctx.db.prepare('UPDATE business_jobs SET role_id = ?, updated_at = ? WHERE job_id = ? AND business_id = ?')
+      .run(roleId, new Date().toISOString(), job.job_id, businessId);
+    return interaction.reply({
+      content: roleId ? `Required role for **${job.title}** set to <@&${roleId}>.` : `Required role cleared for **${job.title}**.`,
+      ephemeral: true,
+    });
+  }
+  const businessModalMatch = interaction.customId.match(/^gv:panel_editor:modal:(bf|br|ep):([a-f0-9]{32}):([a-f0-9]{32}):(\d+)$/);
   if (businessModalMatch) {
     if (!await ensureManagement(interaction, ctx.db)) return;
     const [, action, draftId, businessId, expectedRevision] = businessModalMatch;
@@ -2844,35 +2911,6 @@ async function handlePanelEditorModal(interaction, ctx) {
         listingNote = ` Listing refresh failed: ${error.message}`;
       }
       return interaction.reply({ content: `${roleId ? `Employee role set to <@&${roleId}>.` : 'Employee role cleared.'}${listingNote}`, ephemeral: true });
-    }
-    if (action === 'j') {
-      const raw = interaction.fields.getTextInputValue('roles').trim();
-      const lines = raw ? raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
-      const jobs = ctx.db.prepare('SELECT job_id, title FROM business_jobs WHERE business_id = ?').all(businessId);
-      const byTitle = new Map(jobs.map((job) => [job.title.toLocaleLowerCase('en-US'), job]));
-      for (const line of lines) {
-        const separator = line.indexOf('|');
-        if (separator === -1) return interaction.reply({ content: 'Use Job title | role ID for each line. Leave the role ID blank to clear it.', ephemeral: true });
-        const title = line.slice(0, separator).trim();
-        const roleId = line.slice(separator + 1).trim();
-        const job = byTitle.get(title.toLocaleLowerCase('en-US'));
-        if (!job) return interaction.reply({ content: `No job named "${title}" was found.`, ephemeral: true });
-        if (roleId && !/^\d{17,20}$/.test(roleId)) return interaction.reply({ content: `Required role for ${title} must be a numeric Discord role ID or blank.`, ephemeral: true });
-      }
-      const seen = new Set();
-      ctx.db.transaction(() => {
-        for (const line of lines) {
-          const separator = line.indexOf('|');
-          const title = line.slice(0, separator).trim();
-          const roleId = line.slice(separator + 1).trim();
-          const job = byTitle.get(title.toLocaleLowerCase('en-US'));
-          if (!job || seen.has(job.job_id)) continue;
-          seen.add(job.job_id);
-          ctx.db.prepare('UPDATE business_jobs SET role_id = ?, updated_at = ? WHERE job_id = ? AND business_id = ?')
-            .run(roleId, new Date().toISOString(), job.job_id, businessId);
-        }
-      })();
-      return interaction.reply({ content: 'Job required roles saved. Owners can manage these from Panel Editor.', ephemeral: true });
     }
     if (action === 'ep') {
       const title = interaction.fields.getTextInputValue('title').trim();

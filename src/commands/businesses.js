@@ -781,8 +781,11 @@ function dashboardRows(businessId, sessionId, business) {
     new ActionRowBuilder().addComponents(
       button('Notify Team', 'notify_soon', ButtonStyle.Primary, '🔔'),
       button('Publish Listing', 'publish', ButtonStyle.Primary, '🔄'),
+      button('Pending Orders', 'owner_pending_orders', ButtonStyle.Primary, '📦'),
       button('File Bankruptcy', 'bankruptcy', ButtonStyle.Danger, '⚠️'),
       button('Rating Style', 'rating_style', ButtonStyle.Secondary, '⭐'),
+    ),
+    new ActionRowBuilder().addComponents(
       button('Contact Admin', 'contact_staff', ButtonStyle.Secondary, '🎫'),
     ),
     new ActionRowBuilder().addComponents(
@@ -1777,7 +1780,10 @@ function employeeShopPayload(db, business, notice = '') {
   }
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
       items.length
-        ? items.map((item) => `${item.active ? '🟢' : '⚫'} **${item.name}** • ${item.price.toLocaleString('en-US')} • Stock: ${item.stock === -1 ? 'unlimited' : item.stock}`).join('\n')
+        ? items.map((item) => {
+          const stock = item.stock === -1 ? 'Unlimited' : item.stock > 0 ? `${item.stock} stock` : 'OUT OF STOCK';
+          return `${item.active ? '🟢' : '⚫'} **${item.name}** • ${item.price.toLocaleString('en-US')} • ${stock}`;
+        }).join('\n')
         : 'No shop items yet.',
     ));
   if (items.length) {
@@ -1787,7 +1793,7 @@ function employeeShopPayload(db, business, notice = '') {
         .setPlaceholder('Choose an item to edit')
         .addOptions(items.slice(0, 25).map((item) => ({
           label: item.name.slice(0, 100),
-          description: `${item.active ? 'Open' : 'Closed'} • ${item.stock === -1 ? 'Unlimited' : `${item.stock} stock`}`.slice(0, 100),
+          description: `${item.active ? 'Open' : 'Closed'} • ${item.stock === -1 ? 'Unlimited' : item.stock > 0 ? `${item.stock} stock` : 'OUT OF STOCK'}`.slice(0, 100),
           value: item.item_id,
         }))),
     ));
@@ -1799,12 +1805,14 @@ function employeeShopPayload(db, business, notice = '') {
   return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
 
-function employeeShopItemPayload(db, business, item, canDelete = false) {
+function employeeShopItemPayload(db, business, item, canDelete = false, notice = '') {
   const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🛍️ ${business.name} • ${item.name}`))
     .addSeparatorComponents(separator())
+  if (notice) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(notice, 500))).addSeparatorComponents(separator());
+  container
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-      `${safeText(item.description || 'No description.', 500)}\n\n**Price:** ${item.price.toLocaleString('en-US')}\n**Stock:** ${item.stock === -1 ? 'Unlimited' : item.stock}\n**Status:** ${item.active ? 'Open' : 'Closed'}`,
+      `${safeText(item.description || 'No description.', 500)}\n\n**Price:** ${item.price.toLocaleString('en-US')}\n**Stock:** ${item.stock === -1 ? 'Unlimited' : item.stock > 0 ? item.stock : 'OUT OF STOCK'}\n**Status:** ${item.active ? 'Open' : 'Closed'}${item.stock === 0 ? '\n⚠️ This item is unavailable to buyers until stock is increased.' : ''}`,
     ))
     .addSeparatorComponents(separator())
     .addActionRowComponents(new ActionRowBuilder().addComponents(
@@ -2104,7 +2112,6 @@ async function handlePublicAction(interaction, ctx, businessId, actionType, expe
       `).get(businessId, job.job_id).count;
       return hired < job.slots;
     });
-    if (business.status !== 'open') return interaction.reply({ content: 'This business is currently closed and not accepting job applications. Check back when the owner reopens it.', ephemeral: true });
     if (!jobs.length) return interaction.reply({ content: 'There are no open positions currently accepting applications (open jobs may be full). Ask the owner to open/add a position.', ephemeral: true });
     return interaction.reply({
       ...businessManagerPayload(
@@ -2423,7 +2430,7 @@ async function handleBusinessButton(interaction, ctx) {
         { id: 'name', label: 'Item name', value: item.name, required: true, maxLength: 80 },
         { id: 'description', label: 'Description', value: item.description, paragraph: true, maxLength: 500 },
         { id: 'price', label: 'Price (whole number)', value: item.price, required: true, maxLength: 18 },
-        { id: 'stock', label: 'Stock (-1 for unlimited)', value: item.stock, required: true, maxLength: 8 },
+        { id: 'stock', label: item.stock === 0 ? 'OUT OF STOCK • Stock (-1 unlimited)' : 'Stock (-1 for unlimited)', value: item.stock, required: true, maxLength: 8 },
       ]));
     }
     if (action === 'toggle') {
@@ -2434,7 +2441,8 @@ async function handleBusinessButton(interaction, ctx) {
       const refreshed = listBusinessShopItems(ctx.db, businessId, { activeOnly: false }).find((entry) => entry.item_id === itemId);
       await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
       return interaction.update(employeeShopItemPayload(ctx.db, business, refreshed,
-        business.owner_id === interaction.user.id || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db)));
+        business.owner_id === interaction.user.id || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db),
+        `Confirmed: item ${item.active ? 'closed' : 'opened'} successfully.`));
     }
     if (action === 'out') {
       const result = updateBusinessShopItemByAuthorizedActor(ctx.db, {
@@ -2445,7 +2453,8 @@ async function handleBusinessButton(interaction, ctx) {
       await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
       const refreshed = listBusinessShopItems(ctx.db, businessId, { activeOnly: false }).find((entry) => entry.item_id === itemId);
       return interaction.update(employeeShopItemPayload(ctx.db, business, refreshed,
-        business.owner_id === interaction.user.id || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db)));
+        business.owner_id === interaction.user.id || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db),
+        'Confirmed: item marked OUT OF STOCK.'));
     }
     if (action === 'delete') {
       const result = removeBusinessShopItemByAuthorizedActor(ctx.db, {
@@ -2453,7 +2462,7 @@ async function handleBusinessButton(interaction, ctx) {
       });
       if (!result.ok) return interaction.reply({ content: result.error, ephemeral: true });
       await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
-      return interaction.update(employeeShopPayload(ctx.db, business));
+      return interaction.update(employeeShopPayload(ctx.db, business, 'Confirmed: shop item deleted successfully.'));
     }
   }
   const workerOpenMatch = interaction.customId.match(/^gv:business:worker_open_request:([a-f0-9]{32}):(\d{17,20})$/);
@@ -2598,6 +2607,9 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
   if (action === 'jobs') return interaction.reply({ ...jobsPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'applications') return interaction.reply({ ...applicationListPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'employees') return interaction.reply({ ...employeeListPayload(ctx.db, business, sessionId), ephemeral: true });
+  if (action === 'owner_pending_orders') {
+    return openBusinessWorkerOrders(interaction, ctx, businessId, interaction.guildId);
+  }
   if (action === 'pay_all') {
     const employees = ctx.db.prepare(`
       SELECT e.user_id, j.salary FROM business_employees e JOIN business_jobs j ON j.job_id = e.job_id
@@ -2700,7 +2712,9 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
     }
   } else if (action === 'publish') {
     const result = await publishBusinessPanel(interaction.client, ctx.db, businessId, interaction.guildId);
-    notice = result.ok ? `Business listing ${result.updated ? 'updated' : 'published'} successfully.` : result.error;
+    notice = result.ok
+      ? `Confirmed: business listing ${result.updated ? 'updated in the configured forum' : 'published to the configured forum'} successfully.`
+      : `Listing publish/update failed: ${result.error}`;
   } else {
     notice = 'This business action is not available.';
   }
@@ -3051,7 +3065,10 @@ async function handleBusinessModal(interaction, ctx) {
     if (!item) return interaction.reply({ content: result.error || 'That shop item is no longer available.', ephemeral: true });
     const canDelete = business.owner_id === interaction.user.id
       || require('./staffCenter').isManagement(interaction.member, interaction.guild, ctx.db);
-    return interaction.reply({ ...employeeShopItemPayload(ctx.db, business, item, canDelete), ephemeral: true });
+    const notice = result.ok
+      ? `Confirmed: ${item.stock === 0 ? 'item updated and marked OUT OF STOCK' : 'shop item changes saved'} successfully.`
+      : `Change failed: ${result.error}`;
+    return interaction.reply({ ...employeeShopItemPayload(ctx.db, business, item, canDelete, notice), ephemeral: true });
   }
   const shopItemEditMatch = interaction.customId.match(/^gv:business:me:([a-f0-9]{32}):([a-f0-9]{12}):([a-f0-9]{32})$/);
   if (shopItemEditMatch) {

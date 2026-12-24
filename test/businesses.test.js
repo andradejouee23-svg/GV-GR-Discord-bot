@@ -276,6 +276,31 @@ test('ownership can be transferred and management can remove a business', (t) =>
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM businesses WHERE business_id = ?').get(business.business_id).count, 0);
 });
 
+test('ownership transfer respects the destination owner business limit', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const newOwnerId = '1556064708795306159';
+  for (const name of ['Third Owner Market 1', 'Third Owner Market 2', 'Third Owner Market 3']) {
+    const nameSlug = name.toLowerCase().replaceAll(' ', '-');
+    assert.equal(createBusiness(db, {
+      guildId,
+      ownerId: newOwnerId,
+      name,
+      bannerUrl: `https://example.com/${nameSlug}.png`,
+      logoUrl: `https://example.com/${nameSlug}-logo.png`,
+    }).ok, true);
+  }
+  const transferred = transferBusinessOwner(db, {
+    businessId: business.business_id,
+    guildId,
+    newOwnerId,
+    currentOwnerId: ownerId,
+  });
+  assert.equal(transferred.ok, false);
+  assert.match(transferred.error, /maximum of 3 businesses/);
+  assert.equal(getBusiness(db, business.business_id, guildId).owner_id, ownerId);
+});
+
 test('authorized employees can create and delete business shop items', (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
@@ -313,6 +338,8 @@ test('business buttons reject invalid emoji text such as 0', (t) => {
   });
   const payload = employeeShopItemPayload(db, business, item.item);
   assert.doesNotMatch(JSON.stringify(payload), /"name":"0"/);
+  const outPayload = employeeShopItemPayload(db, business, { ...item.item, stock: 0 });
+  assert.match(JSON.stringify(outPayload), /OUT OF STOCK/);
 });
 
 test('filing business bankruptcy removes dependent business and purchase records transactionally', (t) => {
@@ -562,6 +589,9 @@ test('business panel actions are rendered in V2 containers with internal control
   const dashboardSupport = panelRows(dashboard).flatMap((row) => row.components)
     .find((button) => button.label === 'Contact Admin');
   assert.ok(dashboardSupport, 'the owner dashboard contains private admin support');
+  assert.ok(panelRows(dashboard).flatMap((row) => row.components)
+    .some((button) => button.label === 'Pending Orders'),
+  'the owner dashboard contains the pending orders control');
 
   let workerPanel;
   await handleBusinessButton({
@@ -937,6 +967,19 @@ test('job applications cannot overfill a position and decisions are one-time', (
     businessId: business.business_id, ownerId, applicationId: first.applicationId, accept: false,
   }).error, /already been reviewed/);
   assert.equal(businessCounts(db, business.business_id).employees, 1);
+});
+
+test('job applications remain available when the business is closed', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const job = createBusinessJob(db, {
+    businessId: business.business_id, ownerId, title: 'Closed Business Applicant', salary: 25, slots: 1,
+  });
+  assert.equal(job.ok, true);
+  const application = applyForBusinessJob(db, {
+    businessId: business.business_id, guildId, jobId: job.job.job_id, applicantId: workerId,
+  });
+  assert.equal(application.ok, true);
 });
 
 test('business payroll charges owner wallet and shop purchases update balances atomically', (t) => {
