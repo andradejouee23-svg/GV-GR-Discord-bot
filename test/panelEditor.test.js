@@ -245,6 +245,57 @@ test('Business Listing editor publishes the selected business and saves its curr
   assert.equal(getConfigValue(env.db, 'BUSINESS_LISTING_FORUM_ID'), forumId);
 });
 
+test('Business Listing editor asks for the selected business header and logo images', async (t) => {
+  const env = setup(t);
+  const created = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Image Editor Market',
+    bannerUrl: 'https://example.com/original-banner.png',
+    logoUrl: 'https://example.com/original-logo.png',
+  });
+  assert.equal(created.ok, true, created.error);
+
+  let preview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['business_listing'],
+    update: async () => {},
+    followUp: async (payload) => { preview = payload; return payload; },
+  }), { db: env.db });
+  const draftRow = env.db.prepare("SELECT * FROM panel_editor_drafts WHERE panel_key = 'business_listing'").get();
+  const draftData = JSON.parse(draftRow.data_json);
+  draftData.currentBusinessId = created.business.business_id;
+  env.db.prepare('UPDATE panel_editor_drafts SET data_json = ? WHERE draft_id = ?')
+    .run(JSON.stringify(draftData), draftRow.draft_id);
+
+  const imageButton = flattenComponents(preview).find((component) =>
+    component.data?.custom_id?.startsWith('gv:panel_editor:image:'));
+  assert.ok(imageButton);
+  assert.equal(imageButton.data.label, 'Edit Business Images');
+  let modal;
+  await handlePanelEditorButton(managerInteraction(env, {
+    customId: imageButton.data.custom_id,
+    showModal: async (value) => { modal = value; return value; },
+  }), { db: env.db });
+  const modalJson = modal.data?.toJSON?.() ?? modal.toJSON();
+  assert.ok(modalJson.components.some((row) => row.components[0].custom_id === 'banner'));
+  assert.ok(modalJson.components.some((row) => row.components[0].custom_id === 'logo'));
+
+  const updated = await handlePanelEditorModal(managerInteraction(env, {
+    customId: modalJson.custom_id,
+    fields: { getTextInputValue: (key) => ({
+      banner: 'https://example.com/new-banner.png',
+      logo: 'https://example.com/new-logo.png',
+    }[key]) },
+  }), { db: env.db });
+  assert.match(updated.content, /header and logo saved/i);
+  const business = env.db.prepare('SELECT banner_url, logo_url FROM businesses WHERE business_id = ?')
+    .get(created.business.business_id);
+  assert.equal(business.banner_url, 'https://example.com/new-banner.png');
+  assert.equal(business.logo_url, 'https://example.com/new-logo.png');
+});
+
 test('business editor dropdowns acknowledge and render their selected business', async (t) => {
   const env = setup(t);
   const business = createBusiness(env.db, {

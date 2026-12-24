@@ -1986,8 +1986,10 @@ test('business listings publish the complete listing as the forum starter and re
     guildId,
     type: ChannelType.GuildForum,
     threads: {
-      create: async ({ message }) => {
-        createdPayload = message;
+      create: async (options) => {
+        createdPayload = options.message;
+        assert.equal(options.message.files[0].attachment, 'https://example.com/logo.png');
+        assert.notEqual(options.message.files[0].attachment, 'https://example.com/banner.png');
         return thread;
       },
     },
@@ -2067,6 +2069,8 @@ test('business listings publish the complete listing as the forum starter and re
   assert.equal(refreshed.total, 1);
   assert.equal(refreshed.updated, 1);
   assert.equal(refreshed.failed, 0);
+  assert.equal(editedStarterPayload.files[0].attachment, 'https://example.com/refreshed-logo.png');
+  assert.notEqual(editedStarterPayload.files[0].attachment, 'https://example.com/banner.png');
   assert.match(JSON.stringify(editedStarterPayload.components[0].toJSON()), /refreshed-logo\.png/);
   const refreshedListing = JSON.stringify(editedStarterPayload.components[0].toJSON());
   assert.match(refreshedListing, /Updated Forum Market/);

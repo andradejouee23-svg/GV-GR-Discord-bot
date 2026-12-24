@@ -1064,6 +1064,19 @@ function parsePositiveInteger(value) {
   return Number.isSafeInteger(number) ? number : null;
 }
 
+function businessForumPayload(payload, business) {
+  let logoUrl = '';
+  try {
+    const parsed = new URL(String(business.logo_url || '').trim());
+    if (parsed.protocol === 'https:') logoUrl = parsed.href;
+  } catch {}
+  if (!logoUrl) return payload;
+  return {
+    ...payload,
+    files: [{ attachment: logoUrl, name: 'business-logo.png' }],
+  };
+}
+
 async function getSettingChannel(client, db, key) {
   const channelId = getConfigValue(db, key);
   if (!channelId) return null;
@@ -1090,9 +1103,14 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
       variables: { guild_id: guildId },
       forumLogoCover: true,
     });
-    const payload = {
+    const forumListingPayload = {
       ...listingPayload,
       allowedMentions: { parse: [] },
+    };
+    const payload = businessForumPayload(forumListingPayload, business);
+    const refreshPayload = {
+      ...payload,
+      attachments: [],
     };
     const oldThreadId = business.public_thread_id;
     if (oldThreadId) {
@@ -1118,7 +1136,7 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
               if (![10003, 10008].includes(error.code)) throw error;
             }
           }
-          await starter.edit(payload);
+          await starter.edit(refreshPayload);
           if (legacyListingMessage?.author?.id === client.user.id) {
             try {
               await legacyListingMessage.delete();

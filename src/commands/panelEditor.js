@@ -691,7 +691,11 @@ function baseEditorButtons(draft) {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`gv:panel_editor:text:${draft.draft_id}`).setLabel('Edit Text & Buttons').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId(`gv:panel_editor:color:${draft.draft_id}`).setLabel('Edit HEX Color').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`).setLabel(draft.data.headerImageUrl ? 'Replace / Remove Image' : 'Add Header Image').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`)
+        .setLabel(draft.panel_key === 'business_listing'
+          ? 'Edit Business Images'
+          : (draft.data.headerImageUrl ? 'Replace / Remove Image' : 'Add Header Image'))
+        .setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:panel_editor:position:${draft.draft_id}`).setLabel(`Image: ${draft.data.headerImagePosition === 'bottom' ? 'Bottom' : 'Top'}`).setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`gv:panel_editor:sections:${draft.draft_id}`).setLabel('Edit Sections').setStyle(ButtonStyle.Secondary),
     ),
@@ -1066,7 +1070,7 @@ function businessEditorPreview(db, draft) {
       .setLabel('Edit Hub Buttons & Presets').setStyle(ButtonStyle.Secondary));
   } else if (businessPanel) {
     editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`)
-      .setLabel(data.headerImageUrl ? 'Replace / Remove Header Image' : 'Add Header Image')
+      .setLabel(businessListing ? 'Edit Business Images' : (data.headerImageUrl ? 'Replace / Remove Header Image' : 'Add Header Image'))
       .setStyle(ButtonStyle.Secondary));
   }
   if (businessListing) {
@@ -1523,7 +1527,7 @@ function colorModal(draft) {
     .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('color').setLabel('Six-digit HEX color (#RRGGBB)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(7).setValue(draft.data.colorHex).setPlaceholder('Example: #21A67A.')));
 }
 
-function imageModal(draft) {
+function imageModal(draft, db) {
   if (draft.panel_key === 'session_quick_start') {
     return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle('Quick Start Session Images')
       .addComponents(
@@ -1535,6 +1539,25 @@ function imageModal(draft) {
           .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(512).setValue(draft.data.endedImageUrl ?? '').setPlaceholder('https://example.com/session-ended.png')),
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('ended-alt').setLabel('Session-ended image alt text')
           .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(1000).setValue(draft.data.endedImageAltText ?? '')),
+      );
+  }
+  if (draft.panel_key === 'business_listing') {
+    const businessId = draft.data.currentBusinessId;
+    const business = businessId
+      ? db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
+        .get(businessId, config.SERVER_ID)
+      : null;
+    if (!business) {
+      return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle('Business Images')
+        .addComponents(
+          new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('banner').setLabel('Header image HTTPS URL (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(1024)),
+          new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('logo').setLabel('Logo HTTPS URL (required)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(1024)),
+        );
+    }
+    return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle('Edit Business Images')
+      .addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('banner').setLabel('Header image HTTPS URL (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(1024).setValue(business.banner_url || '').setPlaceholder('https://example.com/header.png')),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('logo').setLabel('Logo HTTPS URL (required)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(1024).setValue(business.logo_url || '').setPlaceholder('https://example.com/logo.png')),
       );
   }
   return new ModalBuilder().setCustomId(`gv:panel_editor:modal:image:${draft.draft_id}`).setTitle(draft.panel_key === 'townjobs' ? 'Town Jobs Top Image' : 'Panel Header Image')
@@ -2482,7 +2505,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     return interaction.showModal(socialLikeModal(ctx.db, draft));
   }
   if (match[1] === 'color') return interaction.showModal(colorModal(draft));
-  if (match[1] === 'image') return interaction.showModal(imageModal(draft));
+  if (match[1] === 'image') return interaction.showModal(imageModal(draft, ctx.db));
   if (match[1] === 'position') {
     draft.data.headerImagePosition = draft.data.headerImagePosition === 'bottom' ? 'top' : 'bottom';
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
@@ -3330,6 +3353,41 @@ async function handlePanelEditorModal(interaction, ctx) {
     if (parseHex(color) === null) return interaction.reply({ content: 'Enter a valid six-digit HEX color, such as #5865F2.', ephemeral: true });
     data.colorHex = color.startsWith('#') ? color.toUpperCase() : `#${color.toUpperCase()}`;
   } else if (match[1] === 'image') {
+    if (draft.panel_key === 'business_listing') {
+      const businessId = draft.data.currentBusinessId;
+      const business = businessId
+        ? ctx.db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
+          .get(businessId, config.SERVER_ID)
+        : null;
+      if (!business) {
+        return interaction.reply({ content: 'Select a business in the Listing Editor before changing its images.', ephemeral: true });
+      }
+      const bannerUrl = interaction.fields.getTextInputValue('banner').trim();
+      const logoUrl = interaction.fields.getTextInputValue('logo').trim();
+      if (!logoUrl) {
+        return interaction.reply({ content: 'A logo HTTPS URL is required for a business listing.', ephemeral: true });
+      }
+      if (!isHttpsUrl(logoUrl)) {
+        return interaction.reply({ content: 'The business logo must use a valid public HTTPS URL.', ephemeral: true });
+      }
+      if (bannerUrl && !isHttpsUrl(bannerUrl)) {
+        return interaction.reply({ content: 'The business header image must use a valid public HTTPS URL or be left blank.', ephemeral: true });
+      }
+      ctx.db.prepare(`
+        UPDATE businesses
+        SET banner_url = ?, logo_url = ?, revision = revision + 1, updated_at = ?
+        WHERE business_id = ? AND guild_id = ?
+      `).run(bannerUrl, logoUrl, new Date().toISOString(), businessId, config.SERVER_ID);
+      data.headerImageUrl = bannerUrl;
+      data.headerImageAltText = bannerUrl ? (data.headerImageAltText || `${business.name} header image`) : '';
+      saveDraft(ctx.db, draft.draft_id, interaction.user.id, data);
+      const preview = editorPreview({ ...draft, data }, ctx.db);
+      return interaction.reply({
+        ...preview,
+        flags: (preview.flags ?? 0) | MessageFlags.Ephemeral,
+        content: `${preview.content ? `${preview.content}\n` : ''}Business header and logo saved. Choose Save & Update Listings to refresh/publish.`,
+      });
+    }
     let image = interaction.fields.getTextInputValue('image').trim();
     const altText = interaction.fields.getTextInputValue('alt').trim();
     if (altText.length > 1000) return interaction.reply({ content: 'Image alt text must be 1,000 characters or fewer.', ephemeral: true });
