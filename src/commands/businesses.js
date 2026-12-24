@@ -256,9 +256,7 @@ function businessPublicPayload(db, businessId, {
   })));
   const renderedVariables = { ...businessData, ...variables };
   const container = new ContainerBuilder().setAccentColor(color);
-  const headerImage = forumLogoCover
-    ? business.logo_url
-    : (business.banner_url || settings.headerImageUrl);
+  const headerImage = forumLogoCover ? '' : (business.banner_url || settings.headerImageUrl);
   const headerGallery = headerImage
     ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(headerImage)
       .setDescription(settings.headerImageAltText || `${business.name} header image`))
@@ -267,12 +265,6 @@ function businessPublicPayload(db, businessId, {
   if (headerGallery) container.addMediaGalleryComponents(headerGallery);
   if (title) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
-  }
-  if (forumLogoCover && business.banner_url && business.banner_url !== business.logo_url) {
-    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(business.banner_url)
-        .setDescription(settings.headerImageAltText || `${business.name} header image`),
-    ));
   }
   if (headerGallery || title) container.addSeparatorComponents(separator());
   const status = business.status === 'open' ? '🟢 Open' : '🔴 Closed';
@@ -1065,8 +1057,12 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
     if (!forum || forum.type !== ChannelType.GuildForum || forum.guildId !== guildId) {
       return { ok: false, error: 'Set a Business Listing Forum with `/staffconfig channel` before publishing business listings.' };
     }
+    const listingPayload = businessPublicPayload(db, businessId, {
+      variables: { guild_id: guildId },
+      forumLogoCover: true,
+    });
     const payload = {
-      ...businessPublicPayload(db, businessId, { variables: { guild_id: guildId }, forumLogoCover: true }),
+      ...listingPayload,
       allowedMentions: { parse: [] },
     };
     const oldThreadId = business.public_thread_id;
