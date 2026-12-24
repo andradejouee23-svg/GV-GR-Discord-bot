@@ -756,26 +756,74 @@ function contactOfficerModal(ticketId) {
         .setRequired(true).setMaxLength(1000).setPlaceholder('Ask a question or explain your concern about this citation.')));
 }
 
+function officerReplyModal(ticketId, playerId) {
+  return new ModalBuilder()
+    .setCustomId(`gv:ticket:officer_reply_submit:${ticketId}:${playerId}`)
+    .setTitle(`Reply • Ticket #${ticketId}`)
+    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+      .setCustomId('message').setLabel('Reply to the player').setStyle(TextInputStyle.Paragraph)
+      .setRequired(true).setMaxLength(1000).setPlaceholder('Write your response to the player.')));
+}
+
 async function handleTicketModal(interaction, ctx) {
-    const match = interaction.customId.match(/^gv:ticket:contact_submit:(\d+)$/);
-    if (!match) return null;
-    const ticketId = Number(match[1]);
+    const contactMatch = interaction.customId.match(/^gv:ticket:contact_submit:(\d+)$/);
+    const officerReplyMatch = interaction.customId.match(/^gv:ticket:officer_reply_submit:(\d+):(\d+)$/);
+    if (!contactMatch && !officerReplyMatch) return null;
+    const ticketId = Number(contactMatch?.[1] ?? officerReplyMatch[1]);
     const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
     if (!ticket) return interaction.reply({ content: 'This citation no longer exists.', ephemeral: true });
-    if (ticket.user_id !== interaction.user.id) {
+    if (contactMatch && ticket.user_id !== interaction.user.id) {
       return interaction.reply({ content: 'Only the player named on this citation can contact its officer.', ephemeral: true });
+    }
+    if (officerReplyMatch) {
+      if (ticket.issuer_id !== interaction.user.id) {
+        return interaction.reply({ content: 'Only the issuing officer can reply to this citation.', ephemeral: true });
+      }
+      if (ticket.user_id !== officerReplyMatch[2]) {
+        return interaction.reply({ content: 'This reply is not for the player named on this citation.', ephemeral: true });
+      }
     }
     const message = interaction.fields.getTextInputValue('message').trim();
     if (!message || message.length > 1000) {
       return interaction.reply({ content: 'Enter a message from 1 to 1,000 characters.', ephemeral: true });
     }
-    await interaction.deferReply({ ephemeral: true });
+    if (!interaction.deferred && !interaction.replied) {
+      try {
+        await interaction.deferReply({ ephemeral: true });
+      } catch (error) {
+        if (!['InteractionAlreadyReplied', 'InteractionAlreadyDeferred'].includes(error?.code)) throw error;
+      }
+    }
+  if (officerReplyMatch) {
+    try {
+      const player = await interaction.client.users.fetch(ticket.user_id);
+      await player.send({
+        embeds: [makeEmbed(config.EMBED_COLORS.info, `✉️ Officer Reply • Ticket #${ticketId}`,
+          `**Officer:** <@${ticket.issuer_id}>\n\n**Reply:**\n${message}`)],
+        allowedMentions: { parse: [] },
+      });
+    } catch (error) {
+      console.error(`Could not DM citation #${ticketId} player ${ticket.user_id} with officer reply:`, error.message);
+      return interaction.editReply({ content: 'I could not DM the player. The player may need to allow direct messages from server members.' });
+    }
+    ctx.db.prepare(`
+      INSERT INTO ticket_events (ticket_id, actor_id, action, details_json, created_at)
+      VALUES (?, ?, 'officer_replied', ?, ?)
+    `).run(ticketId, interaction.user.id, JSON.stringify({ message, player_id: ticket.user_id }), new Date().toISOString());
+    return interaction.editReply({ content: 'Your reply was sent privately to the player.' });
+  }
   try {
     const officer = await interaction.client.users.fetch(ticket.issuer_id);
     await officer.send({
       embeds: [makeEmbed(config.EMBED_COLORS.info, `✉️ Citation Question • Ticket #${ticketId}`,
         `**From:** <@${ticket.user_id}>\n**Fine:** ${formatFine(ticket.fine_amount)}\n**Reason:** ${ticket.reason}\n\n**Message:**\n${message}`)],
       allowedMentions: { parse: [] },
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`gv:ticket:officer_reply:${ticketId}:${ticket.user_id}`)
+          .setLabel('Reply to Player')
+          .setStyle(ButtonStyle.Primary),
+      )],
     });
   } catch (error) {
     console.error(`Could not forward contact request for citation #${ticketId}:`, error.message);
@@ -937,6 +985,20 @@ async function handlePoliceButton(interaction, ctx, routedCustomId = interaction
       return interaction.reply({ content: 'Only the player named on this citation can contact its officer.', ephemeral: true });
     }
     return interaction.showModal(contactOfficerModal(ticket.ticket_id));
+  }
+  const officerReplyMatch = routedCustomId.match(/^gv:ticket:officer_reply:(\d+):(\d+)$/);
+  if (officerReplyMatch) {
+    const ticketId = Number(officerReplyMatch[1]);
+    const playerId = officerReplyMatch[2];
+    const ticket = ctx.db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+    if (!ticket) return interaction.reply({ content: 'This citation no longer exists.', ephemeral: true });
+    if (ticket.issuer_id !== interaction.user.id) {
+      return interaction.reply({ content: 'Only the issuing officer can reply to this citation.', ephemeral: true });
+    }
+    if (ticket.user_id !== playerId) {
+      return interaction.reply({ content: 'This reply is not for the player named on this citation.', ephemeral: true });
+    }
+    return interaction.showModal(officerReplyModal(ticketId, playerId));
   }
   const match = routedCustomId.match(/^gv:ticket:pay:(\d+)$/);
   if (!match) return null;

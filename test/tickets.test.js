@@ -205,6 +205,13 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
     showModal: async (modal) => { contactModal = modal; return modal; },
   }, { db });
   assert.match(contactModal.data.custom_id, new RegExp(`contact_submit:${ticketId}$`));
+  let secondContactModal;
+  await handleButton({
+    customId: `gv:ticket:contact:${ticketId}`,
+    user: { id: playerId },
+    showModal: async (modal) => { secondContactModal = modal; return modal; },
+  }, { db });
+  assert.match(secondContactModal.data.custom_id, new RegExp(`contact_submit:${ticketId}$`));
   let contactSent;
   let contactDeferred;
   await handleTicketModal({
@@ -219,6 +226,43 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   assert.match(contactSent.content, /sent privately/);
   assert.equal(dms.at(-1).id, officerId);
   assert.match(JSON.stringify(dms.at(-1).payload), /question about this citation/);
+  assert.match(JSON.stringify(dms.at(-1).payload), /gv:ticket:officer_reply:\d+:\d+/);
+
+  let alreadyDeferredSent;
+  let deferredAgain = false;
+  await handleTicketModal({
+    customId: contactModal.data.custom_id,
+    user: { id: playerId },
+    client,
+    deferred: true,
+    fields: { getTextInputValue: () => 'This is a follow-up from an acknowledged modal.' },
+    deferReply: async () => { deferredAgain = true; },
+    editReply: async (payload) => { alreadyDeferredSent = payload; return payload; },
+  }, { db });
+  assert.equal(deferredAgain, false);
+  assert.match(alreadyDeferredSent.content, /sent privately/);
+
+  let officerReplyModal;
+  await handlePoliceButton({
+    customId: `gv:ticket:officer_reply:${ticketId}:${playerId}`,
+    user: { id: officerId },
+    showModal: async (modal) => { officerReplyModal = modal; return modal; },
+  }, { db });
+  assert.match(officerReplyModal.data.custom_id, new RegExp(`officer_reply_submit:${ticketId}:${playerId}$`));
+
+  let officerReplySent;
+  await handleTicketModal({
+    customId: officerReplyModal.data.custom_id,
+    user: { id: officerId },
+    client,
+    deferred: true,
+    fields: { getTextInputValue: () => 'The citation is for the reported lane violation.' },
+    editReply: async (payload) => { officerReplySent = payload; return payload; },
+  }, { db });
+  assert.match(officerReplySent.content, /sent privately to the player/);
+  assert.equal(dms.at(-1).id, playerId);
+  assert.match(JSON.stringify(dms.at(-1).payload), /Officer Reply/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE ticket_id = ? AND action = 'officer_replied'").get(ticketId).count, 1);
 
   let paid;
   await handleButton({

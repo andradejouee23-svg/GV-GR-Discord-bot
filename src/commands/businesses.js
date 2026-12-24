@@ -605,14 +605,24 @@ function businessOpenPayload(db, business, sessionName, {
         .setDescription(settings.headerImageAltText || `${business.name} header image`),
     ));
   }
-  const title = safeText(interpolate(settings.title, variables), 240);
+  let title = safeText(interpolate(settings.title, variables), 240);
+  if (!preview && business.status !== 'open') {
+    title = title
+      .replace(/🟢/g, '🔴')
+      .replace(/\bopen\b/gi, 'Closed');
+    if (!/\bclosed\b/i.test(title)) title = `🔴 ${business.name} • Closed`;
+  }
   if (title) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
   if (headerImage || title) container.addSeparatorComponents(separator());
   const description = safeText(interpolate(settings.description, variables));
   const author = settings.authorText ? `-# ${safeText(interpolate(settings.authorText, variables), 1900)}` : '';
   const footer = settings.footerText ? `-# ${safeText(interpolate(settings.footerText, variables), 1900)}` : '';
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-    [author, description, footer].filter(Boolean).join('\n\n') || `${business.name} is open.`,
+    [author, description, footer].filter(Boolean).join('\n\n')
+      || `${business.name} is ${business.status === 'open' ? 'open' : 'closed'}.`,
+  ));
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    business.status === 'open' ? '-# 🟢 Status: Open' : '-# 🔴 Status: Closed',
   ));
   container.addSeparatorComponents(separator());
   addBusinessInfoSection(
@@ -908,19 +918,8 @@ function ownerModal(action, business, sessionId, db) {
   }
   if (action === 'employee_panel') {
     const row = db.prepare('SELECT * FROM business_worker_panels WHERE business_id = ?').get(business.business_id);
-    let buttons = defaultBusinessWorkerButtons;
-    try {
-      if (row?.buttons_json) {
-        const saved = JSON.parse(row.buttons_json);
-        if (Array.isArray(saved) && saved.length) {
-          buttons = saved.map((button) => button.action === 'contact' && button.label === 'Contact Staff'
-            ? { ...button, label: 'Contact Admin' }
-            : button);
-        }
-      }
-    } catch {
-      buttons = defaultBusinessWorkerButtons;
-    }
+    const config = businessWorkerPanelConfig(db, business.business_id);
+    const buttons = config.buttons.map((button) => businessWorkerStatusButton(button, business));
     const buttonText = buttons.map((button) =>
       `${button.label}|${button.emoji || ''}|${button.style || 'secondary'}|${button.action}`,
     ).join('\n');
@@ -2002,9 +2001,11 @@ function businessWorkerPanelConfig(db, businessId) {
   try {
     const saved = JSON.parse(row.buttons_json);
     if (Array.isArray(saved) && saved.length) {
-      buttons = saved.map((button) => button.action === 'contact' && button.label === 'Contact Staff'
-        ? { ...button, label: 'Contact Admin' }
-        : button);
+      buttons = saved.map((button) => {
+        if (button.action === 'worker_close_request') return { ...button, action: 'worker_open_request' };
+        if (button.action === 'contact' && button.label === 'Contact Staff') return { ...button, label: 'Contact Admin' };
+        return button;
+      });
     }
   } catch {
     buttons = defaultBusinessWorkerButtons;
@@ -2016,6 +2017,13 @@ function businessWorkerPanelConfig(db, businessId) {
     buttonPosition: row.button_position === 'outside' ? 'outside' : 'inside',
     buttons,
   };
+}
+
+function businessWorkerStatusButton(button, business) {
+  if (button.action !== 'worker_open_request') return button;
+  return business.status === 'open'
+    ? { ...button, label: 'Request Closed', emoji: '🔒', action: 'worker_open_request' }
+    : { ...button, label: 'Request Open', emoji: '🔓', action: 'worker_open_request' };
 }
 
 function validHttpsUrl(value) {
@@ -2039,10 +2047,18 @@ function businessWorkerPanelPayload(db, business, employee) {
     ? `\n**Joined:** <t:${Math.floor(Date.parse(employee.joined_at) / 1000)}:D>`
     : '';
   const configRow = businessWorkerPanelConfig(db, business.business_id);
-  const title = configRow.title || `👷 ${business.name} • Worker Panel`;
+  const baseTitle = configRow.title || `👷 ${business.name} • Worker Panel`;
+  let titleText = baseTitle.replace(/^[🟢🔴]\s*/u, '');
+  if (/\b(open|closed)\b/i.test(titleText)) {
+    titleText = titleText.replace(/\bopen\b/i, business.status === 'open' ? 'Open' : 'Closed')
+      .replace(/\bclosed\b/i, business.status === 'open' ? 'Open' : 'Closed');
+  } else {
+    titleText = `${titleText} • ${business.status === 'open' ? 'Open' : 'Closed'}`;
+  }
+  const title = `${business.status === 'open' ? '🟢' : '🔴'} ${titleText}`;
   const defaultDescription = 'Review and fulfill shop orders, or contact admin for help.';
   const details = `**Position:** ${employee?.title ?? 'Employee'}\n**Salary per payroll:** ${(employee?.salary ?? 0).toLocaleString('en-US')}${joined}`;
-  const description = `${configRow.description || defaultDescription}\n\n${details}`;
+  const description = `${configRow.description || defaultDescription}\n\n${details}\n\n${business.status === 'open' ? '-# 🟢 Status: Open' : '-# 🔴 Status: Closed'}`;
   const panel = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`))
     .addSeparatorComponents(separator());
@@ -2054,11 +2070,13 @@ function businessWorkerPanelPayload(db, business, employee) {
   } else {
     panel.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
   }
-  const actionButtons = configRow.buttons.slice(0, 4).map((button) => {
+  const actionButtons = configRow.buttons.slice(0, 4).map((savedButton) => {
+    const button = businessWorkerStatusButton(savedButton, business);
     const actionIds = {
       worker_orders: customId('worker_orders', business.business_id, business.guild_id),
       worker_shop: customId('worker_shop', business.business_id, business.guild_id),
       worker_open_request: customId('worker_open_request', business.business_id, business.guild_id),
+      worker_close_request: customId('worker_open_request', business.business_id, business.guild_id),
       contact: customId('do', business.business_id, 'contact', String(business.revision)),
     };
     if (!actionIds[button.action]) return null;
@@ -2300,26 +2318,34 @@ async function handleBusinessButton(interaction, ctx) {
         `${business.name}'s opening request was disapproved.`));
     }
     if (decision !== 'approve') return interaction.reply({ content: 'This review action is invalid.', ephemeral: true });
+    const requestType = request.request_type ?? 'open';
+    const nextStatus = requestType === 'close' ? 'closed' : 'open';
     const setStatus = setBusinessStatus(ctx.db, {
       businessId: business.business_id,
       guildId: interaction.guildId,
       ownerId: business.owner_id,
-      status: 'open',
+      status: nextStatus,
     });
     if (!setStatus.ok) return interaction.reply({ content: setStatus.error, ephemeral: true });
-    const openPayload = businessOpenPayload(ctx.db, setStatus.business, request.session_name);
-    const alertChannelId = getConfigValue(ctx.db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID');
-    const alertChannel = alertChannelId ? await interaction.client.channels.fetch(alertChannelId).catch(() => null) : null;
-    if (!alertChannel?.isTextBased()) {
-      return interaction.reply({ content: 'The business was marked open, but the open announcement channel is unavailable.', ephemeral: true });
+    await tryRefreshBusinessListing(interaction.client, ctx.db, business.business_id, interaction.guildId);
+    await tryRefreshBusinessOpenAnnouncements(interaction.client, ctx.db, business.business_id, interaction.guildId);
+    if (nextStatus === 'open') {
+      const openPayload = businessOpenPayload(ctx.db, setStatus.business, request.session_name);
+      const alertChannelId = getConfigValue(ctx.db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID');
+      const alertChannel = alertChannelId ? await interaction.client.channels.fetch(alertChannelId).catch(() => null) : null;
+      if (!alertChannel?.isTextBased()) {
+        return interaction.reply({ content: 'The business was marked open, but the open announcement channel is unavailable.', ephemeral: true });
+      }
+      await alertChannel.send({ ...openPayload, allowedMentions: { parse: [] } });
     }
-    await alertChannel.send({ ...openPayload, allowedMentions: { parse: [] } });
     ctx.db.prepare(`
       UPDATE business_open_requests SET status = 'approved', reviewed_by = ?, reviewed_at = ?
       WHERE request_id = ? AND status = 'pending'
     `).run(interaction.user.id, now, requestId);
-    return interaction.update(businessManagerPayload('Business Open Approved',
-      `${business.name} was approved and the exact open panel was posted in <#${alertChannelId}>.`));
+    return interaction.update(businessManagerPayload(
+      nextStatus === 'open' ? 'Business Open Approved' : 'Business Close Approved',
+      `${business.name} was approved and marked ${nextStatus}.`,
+    ));
   }
   if (interaction.customId.startsWith('gv:business:purchase:')) {
     return handleBusinessPurchaseButton(interaction, ctx);
@@ -2465,11 +2491,15 @@ async function handleBusinessButton(interaction, ctx) {
       return interaction.update(employeeShopPayload(ctx.db, business, 'Confirmed: shop item deleted successfully.'));
     }
   }
-  const workerOpenMatch = interaction.customId.match(/^gv:business:worker_open_request:([a-f0-9]{32}):(\d{17,20})$/);
-  if (workerOpenMatch) {
-    const [, businessId, guildId] = workerOpenMatch;
+  const workerStatusMatch = interaction.customId.match(/^gv:business:worker_(open|close)_request:([a-f0-9]{32}):(\d{17,20})$/);
+  if (workerStatusMatch) {
+    const [, requestedAction, businessId, guildId] = workerStatusMatch;
+    const requestType = requestedAction;
     const business = getBusiness(ctx.db, businessId, guildId);
     if (!business) return interaction.reply({ content: 'This business is no longer available.', ephemeral: true });
+    if ((requestType === 'open' && business.status === 'open') || (requestType === 'close' && business.status === 'closed')) {
+      return interaction.reply({ content: `This business is already ${business.status}.`, ephemeral: true });
+    }
     const access = await businessOrderStaffAccess(interaction, ctx, {
       business_id: business.business_id,
       guild_id: business.guild_id,
@@ -2477,7 +2507,7 @@ async function handleBusinessButton(interaction, ctx) {
       employee_role_id: business.employee_role_id,
       purchase_id: 'worker-open',
     });
-    if (!access) return interaction.reply({ content: 'Only authorized employees or management can request opening this business.', ephemeral: true });
+    if (!access) return interaction.reply({ content: `Only authorized employees or management can request ${requestType === 'open' ? 'opening' : 'closing'} this business.`, ephemeral: true });
     const reviewChannelId = getConfigValue(ctx.db, 'BUSINESS_OPEN_REVIEW_CHANNEL_ID');
     if (!reviewChannelId) return interaction.reply({ content: 'No Business Open review channel is configured.', ephemeral: true });
     const session = findActiveRpSession(ctx.db);
@@ -2485,19 +2515,24 @@ async function handleBusinessButton(interaction, ctx) {
     const requestId = randomUUID().replaceAll('-', '');
     const reviewChannel = await interaction.client.channels.fetch(reviewChannelId).catch(() => null);
     if (!reviewChannel?.isTextBased()) return interaction.reply({ content: 'The configured Business Open review channel is unavailable.', ephemeral: true });
-    const openPayload = businessOpenPayload(ctx.db, business, sessionName);
-    const reviewContainer = openPayload.components[0];
+    const reviewPayload = requestType === 'open'
+      ? businessOpenPayload(ctx.db, business, sessionName)
+      : businessManagerPayload(
+        `🔴 ${business.name} • Close Request`,
+        `**Requester:** <@${interaction.user.id}>\n**Requested status:** Closed\n**Session:** ${sessionName}\n\n-# 🔴 Status: Closed`,
+      );
+    const reviewContainer = reviewPayload.components[0];
     reviewContainer.addActionRowComponents(new ActionRowBuilder().addComponents(
-      makeButton('Approve Open', `gv:business:open_review:approve:${requestId}`, ButtonStyle.Success, '✅'),
+      makeButton(requestType === 'open' ? 'Approve Open' : 'Approve Close', `gv:business:open_review:approve:${requestId}`, ButtonStyle.Success, '✅'),
       makeButton('Disapprove', `gv:business:open_review:deny:${requestId}`, ButtonStyle.Danger, '❌'),
     ));
-    const reviewMessage = await reviewChannel.send(openPayload);
+    const reviewMessage = await reviewChannel.send(reviewPayload);
     ctx.db.prepare(`
       INSERT INTO business_open_requests
-      (request_id, business_id, guild_id, requester_id, session_name, review_channel_id, review_message_id, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(requestId, businessId, guildId, interaction.user.id, sessionName, reviewChannelId, reviewMessage.id, new Date().toISOString());
-    return interaction.reply({ content: `Opening request sent for staff review${reviewMessage.url ? `: ${reviewMessage.url}` : '.'}`, ephemeral: true });
+      (request_id, business_id, guild_id, requester_id, session_name, request_type, review_channel_id, review_message_id, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    `).run(requestId, businessId, guildId, interaction.user.id, sessionName, requestType, reviewChannelId, reviewMessage.id, new Date().toISOString());
+    return interaction.reply({ content: `${requestType === 'open' ? 'Opening' : 'Closing'} request sent for staff review${reviewMessage.url ? `: ${reviewMessage.url}` : '.'}`, ephemeral: true });
   }
   const workerPanelMatch = interaction.customId.match(/^gv:business:worker_panel:([a-f0-9]{32}):(\d{17,20})$/);
   if (workerPanelMatch) return openBusinessWorkerPanel(interaction, ctx, ...workerPanelMatch.slice(1));
@@ -2674,10 +2709,13 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
     });
     if (result.ok) {
       const publish = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
+      const openPanels = await tryRefreshBusinessOpenAnnouncements(interaction.client, ctx.db, businessId, interaction.guildId);
       const alert = nextStatus === 'open'
         ? await tryPublishOpenAlert(interaction.client, ctx.db, result.business, interaction.guildId)
         : null;
       notice = `Business is now ${nextStatus}.${publish.ok ? ' Its public listing was refreshed.' : ` Listing update failed: ${publish.error}`}`;
+      if (openPanels.ok && openPanels.refreshed) notice += ` ${openPanels.refreshed} open/closed panel${openPanels.refreshed === 1 ? '' : 's'} refreshed.`;
+      else if (!openPanels.ok) notice += ` Open/closed panel update failed: ${openPanels.error}`;
       if (alert) notice += alert.ok
         ? ' The open announcement was posted to the configured channel.'
         : ` Open announcement failed: ${alert.error}`;
@@ -3147,7 +3185,7 @@ async function handleBusinessModal(interaction, ctx) {
     if (!['inside', 'outside'].includes(position)) {
       return interaction.reply({ content: 'Employee Panel button position must be inside or outside.', ephemeral: true });
     }
-    const allowedActions = new Set(['worker_orders', 'worker_shop', 'worker_open_request', 'contact']);
+    const allowedActions = new Set(['worker_orders', 'worker_shop', 'worker_open_request', 'worker_close_request', 'contact']);
     const allowedStyles = new Set(['primary', 'secondary', 'success', 'danger']);
     const buttons = [];
     for (const line of interaction.fields.getTextInputValue('buttons').split('\n').map((value) => value.trim()).filter(Boolean)) {
@@ -3158,7 +3196,12 @@ async function handleBusinessModal(interaction, ctx) {
           ephemeral: true,
         });
       }
-      buttons.push({ label: label.slice(0, 80), emoji: emoji.slice(0, 32), style, action: actionName });
+      buttons.push({
+        label: label.slice(0, 80),
+        emoji: emoji.slice(0, 32),
+        style,
+        action: actionName === 'worker_close_request' ? 'worker_open_request' : actionName,
+      });
     }
     if (!buttons.length || buttons.length > 4) {
       return interaction.reply({ content: 'Configure between one and four Employee Panel actions.', ephemeral: true });
@@ -3543,4 +3586,5 @@ module.exports = {
   employeeShopItemPayload,
   businessWorkerPanelPayload,
   businessWorkerPanelConfig,
+  businessWorkerStatusButton,
 };

@@ -88,7 +88,20 @@ The current business count variable appears to represent active hired `business_
 
 Audit delete and every editor entry in Staff/Business Management for central dispatch and feature handlers. Complete handlers acknowledge, show confirmation/result, and use stable IDs. Test normal names, apostrophes, missing/deleted businesses, stale drafts, insufficient permission, and edit locks.
 
-### 10. Required start/end process
+### 10. Citation Contact Officer / officer reply
+
+- The public citation panel's **Contact Officer** button must remain usable on open and paid citations (unless the citation is deleted/no longer exists).
+- A player named on a citation may press **Contact Officer** repeatedly and submit multiple 1–1,000 character messages. Each submission must DM the issuing officer and include a **Reply to Player** button.
+- Officer DM reply controls must verify that the interaction user is the issuing officer and that the ticket still belongs to the named player. The reply modal must send through the bot to the player's DM and log `officer_replied`; failures must return actionable feedback instead of leaving Discord's thinking state.
+- Modal submits are centrally acknowledged in `src/index.js` before module dispatch. Handlers must not defer an interaction again unless `interaction.deferred`/`interaction.replied` is false.
+- Relevant code: `src/commands/tickets.js`, `src/index.js`, `src/buttons/index.js`, `test/tickets.test.js`.
+- Live Discord verification is still required for DM delivery, DM privacy settings, DMs containing components, repeated button/modal use, and bot permissions. Unit/payload tests cannot prove Discord delivery.
+
+Next-AI implementation prompt:
+
+> Continue the GV GR Bot citation-contact feature. Inspect `AI_HANDOFF_PROMPT.md`, `AI_START_PROMPT.md`, [src/commands/tickets.js](src/commands/tickets.js), and [test/tickets.test.js](test/tickets.test.js) before changes. Preserve public citation layout and payment behavior. Verify that a citation player can repeatedly open/submit Contact Officer, every submission reaches the issuing officer DM with a working Reply to Player control, and the issuing officer can repeatedly open and submit replies that reach the player DM through the bot. Verify issuer/player ownership, deleted-ticket behavior, DM failures, interaction acknowledgement/defer state, and event logging. Do not silently claim success for Discord DMs: report local tests and the exact live-DM/permissions steps still needed.
+
+### 11. Required start/end process
 
 - Preserve uncommitted work. Inspect `git status --short` and the current diff before editing.
 - Trace each route: button/select/modal custom ID -> `src/index.js` or module dispatch -> handler -> service/database -> response.
@@ -320,6 +333,8 @@ These are sanitized signatures from logs supplied earlier in the conversation; n
 ### Current handoff note
 
 The latest full-suite result for the current business/shop work was **339 tests passing, 0 failing**. The focused business, custom-panel, and Panel Editor run passed **118 tests**, and `git diff --check` passed. Re-run tests against the actual current checkout before relying on those counts. No live Discord interaction, production forum post, permissions behavior, deployment, or external API was tested.
+
+**Latest business status-feature audit/addition:** Employee/Worker panels should keep a persisted canonical `worker_open_request` action, while rendering it status-aware: closed businesses show **Request Open** / 🔓 and open businesses show **Request Closed** / 🔒. The renderer should add/update 🔴 Closed or 🟢 Open in the panel title and status text, and both the owner Employee Panel editor and `/panel-editor` Employee Panel editor should present/save the status-appropriate request label/emoji. Legacy `worker_close_request` values should be normalized to `worker_open_request` rather than creating separate persisted editor actions. Open/close review requests must update saved business status and refresh listing/open announcements/employee panels; verify owner, management, and employee authorization separately. Modal dispatch should not acknowledge a modal twice (`InteractionAlreadyReplied`/`InteractionAlreadyDeferred` must be handled safely). Live Discord interaction and production deployment still need verification.
 
 Preserve and inspect the four existing uncommitted business/test files listed at the top before making another change. The immediate unresolved product question is how per-business worker/shop custom actions should attach to the existing allowlisted Custom Panel Editor. The forum cover image (banner vs. logo) also needs a deliberate choice. Do not use the broad user request as permission to rewrite unrelated panels. For panel selection regressions, test `business_hub`, `business_listing`, and `business_open` through the actual Panel Editor selection route, confirm the interaction is acknowledged, and assert the returned V2 payload has no legacy `embeds` field.
 

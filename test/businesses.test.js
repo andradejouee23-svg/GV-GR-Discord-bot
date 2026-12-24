@@ -148,11 +148,19 @@ test('per-business employee panel configuration renders and preserves core worke
   const serialized = serializedComponents(payload);
   assert.equal(serialized[0].type, 17);
   const text = nestedComponents(payload).filter((component) => component.type === 10).map((component) => component.content).join('\n');
-  assert.match(text, /Team Desk/);
+  assert.match(text, /Team Desk.*Closed/);
   assert.match(text, /Review assigned business work\./);
   const buttons = panelRows(payload).flatMap((row) => row.components);
-  assert.deepEqual(buttons.map((button) => button.label), ['Orders', 'Shop', 'Open', 'Staff']);
+  assert.deepEqual(buttons.map((button) => button.label), ['Orders', 'Shop', 'Request Open', 'Staff']);
+  assert.deepEqual(buttons.map((button) => button.emoji?.name ?? null), ['📦', '🛍️', '🔓', '🎫']);
   assert.ok(buttons.every((button) => button.custom_id));
+
+  const openPayload = businessWorkerPanelPayload(db, { ...business, status: 'open' }, { title: 'Mechanic', salary: 25, joined_at: new Date().toISOString() });
+  const openText = nestedComponents(openPayload).filter((component) => component.type === 10).map((component) => component.content).join('\n');
+  assert.match(openText, /🟢.*Open/);
+  const openButtons = panelRows(openPayload).flatMap((row) => row.components);
+  assert.equal(openButtons.find((button) => button.custom_id.startsWith('gv:business:worker_open_request')).label, 'Request Closed');
+  assert.equal(openButtons.find((button) => button.custom_id.startsWith('gv:business:worker_open_request')).emoji.name, '🔒');
 });
 
 test('existing saved employee panels migrate Contact Staff to Contact Admin', (t) => {
@@ -1840,7 +1848,7 @@ test('Open Announcement is a separate variable-driven panel and stale listing bu
     assert.doesNotMatch(JSON.stringify(noLogoOpenPanel.components), /"type":9/);
     assert.equal(openPanel.flags, 32768);
     const serialized = JSON.stringify(openPanel.components[0].toJSON());
-    assert.match(serialized, /Greenville Market is Open/);
+    assert.match(serialized, /Greenville Market is Closed/);
     assert.match(serialized, /Quick Start/);
     assert.match(serialized, /business_session_name/);
     assert.match(serialized, /logo\.png/);

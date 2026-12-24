@@ -8,7 +8,11 @@ function deferredPayload(payload) {
 
 async function acknowledgeModalSubmit(interaction) {
   if (interaction.deferred || interaction.replied) return;
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  } catch (error) {
+    if (!['InteractionAlreadyReplied', 'InteractionAlreadyDeferred'].includes(error?.code)) throw error;
+  }
   const editReply = interaction.editReply.bind(interaction);
   interaction.reply = async (payload) => editReply(deferredPayload(payload));
   interaction.update = async (payload) => editReply(deferredPayload(payload));

@@ -2394,7 +2394,7 @@ async function handlePanelEditorButton(interaction, ctx) {
     if (action === 'ep') {
       const businesses = require('./businesses');
       const workerConfig = businesses.businessWorkerPanelConfig(ctx.db, business.business_id);
-      const buttonText = workerConfig.buttons.map((button) =>
+      const buttonText = workerConfig.buttons.map((button) => businesses.businessWorkerStatusButton(button, business)).map((button) =>
         `${button.label}|${button.emoji || ''}|${button.style || 'secondary'}|${button.action}`,
       ).join('\n');
       const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:ep:${draft.draft_id}:${business.business_id}:${business.revision}`)
@@ -2924,7 +2924,7 @@ async function handlePanelEditorModal(interaction, ctx) {
       if (!['inside', 'outside'].includes(position)) {
         return interaction.reply({ content: 'Employee Panel button position must be inside or outside.', ephemeral: true });
       }
-      const allowedActions = new Set(['worker_orders', 'worker_shop', 'worker_open_request', 'contact']);
+      const allowedActions = new Set(['worker_orders', 'worker_shop', 'worker_open_request', 'worker_close_request', 'contact']);
       const allowedStyles = new Set(['primary', 'secondary', 'success', 'danger']);
       const buttons = [];
       for (const line of interaction.fields.getTextInputValue('buttons').split('\n').map((value) => value.trim()).filter(Boolean)) {
@@ -2935,7 +2935,12 @@ async function handlePanelEditorModal(interaction, ctx) {
             ephemeral: true,
           });
         }
-        buttons.push({ label: label.slice(0, 80), emoji: emoji.slice(0, 32), style, action: actionName });
+        buttons.push({
+          label: label.slice(0, 80),
+          emoji: emoji.slice(0, 32),
+          style,
+          action: actionName === 'worker_close_request' ? 'worker_open_request' : actionName,
+        });
       }
       if (!buttons.length || buttons.length > 4) {
         return interaction.reply({ content: 'Configure between one and four Employee Panel actions.', ephemeral: true });

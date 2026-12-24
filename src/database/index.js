@@ -925,6 +925,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       guild_id TEXT NOT NULL,
       requester_id TEXT NOT NULL,
       session_name TEXT NOT NULL DEFAULT '',
+      request_type TEXT NOT NULL DEFAULT 'open',
       review_channel_id TEXT NOT NULL,
       review_message_id TEXT,
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'denied')),
@@ -1831,6 +1832,12 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   }
   if (!businessColumns.has('banner_position')) {
     db.exec("ALTER TABLE businesses ADD COLUMN banner_position TEXT NOT NULL DEFAULT 'top' CHECK(banner_position IN ('top', 'bottom'))");
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'business_open_requests'").get()) {
+    const requestColumns = new Set(db.pragma('table_info(business_open_requests)').map((column) => column.name));
+    if (!requestColumns.has('request_type')) {
+      db.exec("ALTER TABLE business_open_requests ADD COLUMN request_type TEXT NOT NULL DEFAULT 'open'");
+    }
   }
   const businessJobColumns = new Set(db.pragma('table_info(business_jobs)').map((column) => column.name));
   if (!businessJobColumns.has('role_id')) {
