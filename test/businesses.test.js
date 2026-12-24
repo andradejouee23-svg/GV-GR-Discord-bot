@@ -1723,7 +1723,7 @@ test('ratings allow one review per user and public panels render business variab
   assert.match(JSON.stringify(forumComponents[forumMediaIndices[0]]), /updated-banner\.png/);
   assert.doesNotMatch(JSON.stringify(forumComponents[forumMediaIndices[0]]), /updated-logo\.png/);
   assert.equal(forumComponents.filter((component) => component.type === 12).length, 1);
-  assert.match(JSON.stringify(forumComponents[forumInfoIndex]), /updated-logo\.png/);
+  assert.match(JSON.stringify(forumComponents[forumInfoIndex]), /attachment:\/\/business-logo\.png/);
   assert.match(JSON.stringify(forumComponents[forumInfoIndex]), /North Greenville/);
   assert.match(JSON.stringify(forumListing.components[0].toJSON()), /Parking is available/);
   assert.match(serializedComponents, /Listing for Greenville Market Updated/);
@@ -1990,6 +1990,8 @@ test('business listings publish the complete listing as the forum starter and re
         createdPayload = options.message;
         assert.equal(options.message.files[0].attachment, 'https://example.com/logo.png');
         assert.notEqual(options.message.files[0].attachment, 'https://example.com/banner.png');
+        assert.match(JSON.stringify(options.message.components[0].toJSON()), /attachment:\/\/business-logo\.png/);
+        assert.match(JSON.stringify(options.message.components[0].toJSON()), /banner\.png/);
         return thread;
       },
     },
@@ -2010,7 +2012,7 @@ test('business listings publish the complete listing as the forum starter and re
   assert.equal(published.ok, true);
   assert.equal(published.updated, false);
   assert.match(JSON.stringify(createdPayload.components[0].toJSON()), /Greenville Market/);
-  assert.match(JSON.stringify(createdPayload.components[0].toJSON()), /logo\.png/);
+  assert.match(JSON.stringify(createdPayload.components[0].toJSON()), /attachment:\/\/business-logo\.png/);
   assert.match(JSON.stringify(createdPayload.components[0].toJSON()), /A neighborhood store\./);
   assert.equal(db.prepare('SELECT public_message_id FROM businesses WHERE business_id = ?')
     .get(business.business_id).public_message_id, 'business-forum-starter');
@@ -2071,11 +2073,10 @@ test('business listings publish the complete listing as the forum starter and re
   assert.equal(refreshed.failed, 0);
   assert.equal(editedStarterPayload.files[0].attachment, 'https://example.com/refreshed-logo.png');
   assert.notEqual(editedStarterPayload.files[0].attachment, 'https://example.com/banner.png');
-  assert.match(JSON.stringify(editedStarterPayload.components[0].toJSON()), /refreshed-logo\.png/);
+  assert.match(JSON.stringify(editedStarterPayload.components[0].toJSON()), /attachment:\/\/business-logo\.png/);
   const refreshedListing = JSON.stringify(editedStarterPayload.components[0].toJSON());
   assert.match(refreshedListing, /Updated Forum Market/);
   assert.match(refreshedListing, /The current public profile description\./);
-  assert.match(refreshedListing, /refreshed-logo\.png/);
   assert.equal(refreshed.results[0].threadId, 'business-forum-thread');
 });
 

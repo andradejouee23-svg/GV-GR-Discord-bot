@@ -299,7 +299,12 @@ function businessPublicPayload(db, businessId, {
   const businessInformation = settings.businessInfoTemplate
     ? safeText([interpolate(settings.businessInfoTemplate, renderedVariables), customFieldLines].filter(Boolean).join('\n'), 2500)
     : safeText(businessDetailsText(business, businessData, customFields), 2500);
-  addBusinessInfoSection(container, businessInformation, business.logo_url, business.name);
+  addBusinessInfoSection(
+    container,
+    businessInformation,
+    forumLogoCover ? 'attachment://business-logo.png' : business.logo_url,
+    business.name,
+  );
   if (includeVariableGuide) {
     container.addSeparatorComponents(separator());
     const builtIns = [
@@ -349,11 +354,15 @@ function businessDetailsText(business, businessData, customFields = []) {
 
 function addBusinessInfoSection(container, content, logoUrl, businessName) {
   let validLogoUrl = '';
-  try {
-    const parsedUrl = new URL(logoUrl);
-    if (parsedUrl.protocol === 'https:') validLogoUrl = parsedUrl.href;
-  } catch {
-    validLogoUrl = '';
+  if (String(logoUrl || '').startsWith('attachment://')) {
+    validLogoUrl = String(logoUrl);
+  } else {
+    try {
+      const parsedUrl = new URL(logoUrl);
+      if (parsedUrl.protocol === 'https:') validLogoUrl = parsedUrl.href;
+    } catch {
+      validLogoUrl = '';
+    }
   }
 
   if (!validLogoUrl) {
