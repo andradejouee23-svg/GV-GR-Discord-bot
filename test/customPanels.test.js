@@ -623,6 +623,7 @@ test('custom-panel support tickets create private channels, prevent duplicates, 
     id: '1666064708795306161',
     send: async (payload) => { sent.push(payload); },
     permissionOverwrites: { edit: async () => {} },
+    delete: async () => {},
   };
   const guild = {
     id: guildId,
@@ -669,11 +670,12 @@ test('custom-panel support tickets create private channels, prevent duplicates, 
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM support_tickets WHERE user_id = ?').get(interaction.user.id).count, 1);
 
   let closed;
+  let deleted = false;
   await handleCustomPanelButton({
     customId: `gv:support_ticket:close:${ticket.ticket_id}`,
     guildId,
     channelId: channel.id,
-    channel,
+    channel: { ...channel, delete: async () => { deleted = true; } },
     member: { roles: { cache: new Map() } },
     user: { id: interaction.user.id },
     message: { edit: async (payload) => { closed = payload; } },
@@ -681,6 +683,7 @@ test('custom-panel support tickets create private channels, prevent duplicates, 
   }, { db });
   assert.equal(db.prepare('SELECT status FROM support_tickets WHERE ticket_id = ?').get(ticket.ticket_id).status, 'closed');
   assert.match(JSON.stringify(closed.components[0].toJSON()), /Ticket Closed/);
+  assert.equal(deleted, true);
 });
 
 test('reaction gates validate exact reactions and privately show the destination panel or denial link', async (t) => {

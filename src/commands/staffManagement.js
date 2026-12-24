@@ -88,6 +88,7 @@ function managementComponents() {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('mgmt:police_dashboard').setLabel('Police Dashboard').setEmoji('🚓').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('mgmt:social').setLabel('Social Updates').setEmoji('📡').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('mgmt:businesses').setLabel('Businesses').setEmoji('🏢').setStyle(ButtonStyle.Secondary),
     ),
   ];
 }
@@ -213,6 +214,34 @@ async function requireManagerInteraction(interaction, ctx, ownerOnly = false) {
   return false;
 }
 
+function businessManagementPayload(db, guildId, selectedBusinessId = null) {
+  const businesses = db.prepare(`
+    SELECT business_id, name, owner_id, status FROM businesses
+    WHERE guild_id = ? ORDER BY name
+  `).all(guildId);
+  const select = new StringSelectMenuBuilder()
+    .setCustomId('mgmt:businesses:select')
+    .setPlaceholder('Select a business')
+    .addOptions(businesses.slice(0, 25).map((business) => ({
+      label: business.name.slice(0, 100),
+      description: `${business.status} • Owner ${business.owner_id}`.slice(0, 100),
+      value: business.business_id,
+      default: business.business_id === selectedBusinessId,
+    })));
+  const components = [new ActionRowBuilder().addComponents(select)];
+  if (selectedBusinessId) {
+    components.push(new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`mgmt:businesses:transfer:${selectedBusinessId}`).setLabel('Transfer Ownership').setEmoji('👤').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`mgmt:businesses:delete:${selectedBusinessId}`).setLabel('Delete Listing & Business').setEmoji('🗑️').setStyle(ButtonStyle.Danger),
+    ));
+  }
+  return {
+    embeds: [makeEmbed(config.EMBED_COLORS.management, '🏢 Business Management',
+      businesses.length ? 'Select a business to transfer ownership or permanently delete the business and listing.' : 'There are no registered businesses.')],
+    components,
+  };
+}
+
 async function handleManagementButton(interaction, ctx) {
   if (!interaction.customId.startsWith('mgmt:')) return null;
   if (!await requireManagerInteraction(interaction, ctx)) return;
@@ -234,7 +263,54 @@ async function handleManagementButton(interaction, ctx) {
     case 'mgmt:applications': return require('./applications').openApplicationsManagementDashboard(interaction, ctx);
     case 'mgmt:police_dashboard': return require('./tickets').openPoliceDashboard(interaction, ctx);
     case 'mgmt:social': return require('./socialUpdates').openSocialDashboard(interaction, ctx);
+    case 'mgmt:businesses': return interaction.update(businessManagementPayload(ctx.db, interaction.guildId));
+    case 'mgmt:businesses:delete_confirm':
+      break;
     default:
+      if (interaction.customId.startsWith('mgmt:businesses:delete:')) {
+        const businessId = interaction.customId.split(':')[3];
+        return interaction.update({
+          embeds: [makeEmbed(config.EMBED_COLORS.danger, 'Delete Business',
+            'Confirm permanent deletion. This removes the business, listing, jobs, employees, applications, shop records, and tracked announcements.')],
+          components: [new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId(`mgmt:businesses:delete_confirm:${businessId}`).setLabel('Confirm Delete').setStyle(ButtonStyle.Danger),
+            new ButtonBuilder().setCustomId(`mgmt:businesses:delete_cancel:${businessId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+          )],
+        });
+      }
+      if (interaction.customId.startsWith('mgmt:businesses:delete_cancel:')) {
+        const businessId = interaction.customId.split(':')[3];
+        return interaction.update(businessManagementPayload(ctx.db, interaction.guildId, businessId));
+      }
+      if (interaction.customId.startsWith('mgmt:businesses:delete_confirm:')) {
+        const businessId = interaction.customId.split(':')[3];
+        const businesses = require('./businesses');
+        const business = ctx.db.prepare('SELECT * FROM businesses WHERE business_id = ? AND guild_id = ?')
+          .get(businessId, interaction.guildId);
+        if (!business) return interaction.reply({ content: 'This business is no longer available.', ephemeral: true });
+        await businesses.removeBusinessPublishedMessages(interaction.client, ctx.db, business).catch((error) => {
+          console.error(`Could not remove published business messages ${businessId}:`, error);
+        });
+        const result = require('../services/businesses').removeBusinessByStaff(ctx.db, {
+          businessId,
+          guildId: interaction.guildId,
+        });
+        return result.ok
+          ? interaction.update(businessManagementPayload(ctx.db, interaction.guildId))
+          : interaction.reply({ content: result.error, ephemeral: true });
+      }
+      if (interaction.customId.startsWith('mgmt:businesses:transfer:')) {
+        const businessId = interaction.customId.split(':')[3];
+        return interaction.reply({
+          embeds: [makeEmbed(config.EMBED_COLORS.management, 'Transfer Business Ownership',
+            'Select the member who should become the new owner.')],
+          components: [new ActionRowBuilder().addComponents(
+            new UserSelectMenuBuilder().setCustomId(`mgmt:businesses:transfer_user:${businessId}`)
+              .setPlaceholder('Select new owner').setMinValues(1).setMaxValues(1),
+          )],
+          ephemeral: true,
+        });
+      }
       if (interaction.customId.startsWith('mgmt:vehicle:')) {
         return require('./vehicles').handleVehicleManagementButton(interaction, ctx);
       }
@@ -243,6 +319,22 @@ async function handleManagementButton(interaction, ctx) {
 }
 
 async function handleManagementSelect(interaction, ctx) {
+  if (interaction.customId === 'mgmt:businesses:select') {
+    if (!await requireManagerInteraction(interaction, ctx)) return;
+    return interaction.update(businessManagementPayload(ctx.db, interaction.guildId, interaction.values[0]));
+  }
+  if (interaction.customId.startsWith('mgmt:businesses:transfer_user:')) {
+    if (!await requireManagerInteraction(interaction, ctx)) return;
+    const businessId = interaction.customId.split(':')[3];
+    const result = require('../services/businesses').transferBusinessOwner(ctx.db, {
+      businessId,
+      guildId: interaction.guildId,
+      newOwnerId: interaction.values[0],
+    });
+    return result.ok
+      ? interaction.update(businessManagementPayload(ctx.db, interaction.guildId, businessId))
+      : interaction.reply({ content: result.error, ephemeral: true });
+  }
   if (!['mgmt:staff_history', 'mgmt:vehicle:member'].includes(interaction.customId)) return null;
   if (!await requireManagerInteraction(interaction, ctx)) return;
   const userId = interaction.values[0];

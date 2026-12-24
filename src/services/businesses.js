@@ -364,6 +364,40 @@ function fileBusinessBankruptcy(db, {
     : { ok: false, error: 'This business changed while you were confirming. Reopen the owner dashboard and try again.' };
 }
 
+function transferBusinessOwner(db, { businessId, guildId, newOwnerId, currentOwnerId = null }) {
+  const business = getBusiness(db, businessId, guildId);
+  if (!business) return { ok: false, error: 'This business is no longer available.' };
+  if (currentOwnerId && business.owner_id !== currentOwnerId) {
+    return { ok: false, error: 'Only the current business owner can transfer ownership.' };
+  }
+  if (!/^\d{17,20}$/.test(String(newOwnerId ?? ''))) {
+    return { ok: false, error: 'Choose a valid new owner.' };
+  }
+  if (String(newOwnerId) === business.owner_id) {
+    return { ok: false, error: 'That member is already the business owner.' };
+  }
+  const updated = db.prepare(`
+    UPDATE businesses SET owner_id = ?, revision = revision + 1, updated_at = ?
+    WHERE business_id = ? AND guild_id = ?
+  `).run(newOwnerId, new Date().toISOString(), businessId, guildId);
+  return updated.changes
+    ? { ok: true, business: getBusiness(db, businessId, guildId) }
+    : { ok: false, error: 'Ownership could not be transferred.' };
+}
+
+function removeBusinessByStaff(db, { businessId, guildId }) {
+  const business = getBusiness(db, businessId, guildId);
+  if (!business) return { ok: false, error: 'This business is no longer available.' };
+  db.transaction(() => {
+    db.prepare('DELETE FROM business_shop_purchases WHERE business_id = ?').run(businessId);
+    db.prepare('DELETE FROM business_applications WHERE business_id = ?').run(businessId);
+    db.prepare('DELETE FROM business_employees WHERE business_id = ?').run(businessId);
+    db.prepare('DELETE FROM business_jobs WHERE business_id = ?').run(businessId);
+    db.prepare('DELETE FROM businesses WHERE business_id = ? AND guild_id = ?').run(businessId, guildId);
+  })();
+  return { ok: true, business };
+}
+
 function listBusinessJobs(db, businessId, { activeOnly = false } = {}) {
   return db.prepare(`
     SELECT * FROM business_jobs
@@ -373,7 +407,7 @@ function listBusinessJobs(db, businessId, { activeOnly = false } = {}) {
   `).all(businessId);
 }
 
-function createBusinessJob(db, { businessId, ownerId, title, description = '', salary = 0, slots = 1 }, now = new Date().toISOString()) {
+function createBusinessJob(db, { businessId, ownerId, title, description = '', salary = 0, slots = 1, roleId = '' }, now = new Date().toISOString()) {
   const business = db.prepare('SELECT * FROM businesses WHERE business_id = ? AND owner_id = ?')
     .get(businessId, ownerId);
   if (!business) return { ok: false, error: 'Only the business owner can create job openings.' };
@@ -388,6 +422,10 @@ function createBusinessJob(db, { businessId, ownerId, title, description = '', s
   if (!Number.isSafeInteger(slots) || slots < 1 || slots > 100) {
     return { ok: false, error: 'Open positions must be between 1 and 100.' };
   }
+  const cleanRoleId = String(roleId ?? '');
+  if (cleanRoleId && !/^\d{17,20}$/.test(cleanRoleId)) {
+    return { ok: false, error: 'Select a valid required role for this job.' };
+  }
   const jobId = makeId();
   try {
     const result = db.transaction(() => {
@@ -395,9 +433,9 @@ function createBusinessJob(db, { businessId, ownerId, title, description = '', s
         .get(businessId).count;
       if (count >= 25) return { ok: false, error: 'A business can have up to 25 job openings.' };
       db.prepare(`
-        INSERT INTO business_jobs (job_id, business_id, title, description, salary, slots, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(jobId, businessId, cleanTitle, cleanDescription, salary, slots, now, now);
+        INSERT INTO business_jobs (job_id, business_id, title, description, salary, slots, role_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(jobId, businessId, cleanTitle, cleanDescription, salary, slots, cleanRoleId, now, now);
       insertBusinessAudit(db, businessId, ownerId, 'job_created', { jobId, title: cleanTitle }, now);
       return { ok: true };
     })();
@@ -849,6 +887,47 @@ function setBusinessShopItemActive(db, { businessId, ownerId, itemId, active }, 
   return { ok: true };
 }
 
+function updateBusinessShopItemByAuthorizedActor(db, { businessId, actorId, itemId, name, description = '', price, stock }, now = new Date().toISOString()) {
+  const cleanName = String(name ?? '').trim();
+  const cleanDescription = String(description ?? '').trim();
+  if (!cleanName || cleanName.length > 80 || cleanDescription.length > 500) {
+    return { ok: false, error: 'Shop item names must be 1–80 characters and descriptions 500 characters or fewer.' };
+  }
+  if (!Number.isSafeInteger(price) || price < 1 || price > ECONOMY_MAX_BALANCE) {
+    return { ok: false, error: `Prices must be between 1 and ${ECONOMY_MAX_BALANCE.toLocaleString('en-US')}.` };
+  }
+  if (!Number.isSafeInteger(stock) || stock < -1 || stock > 1_000_000) {
+    return { ok: false, error: 'Stock must be -1 for unlimited or between 0 and 1,000,000.' };
+  }
+  const updated = db.prepare(`
+    UPDATE business_shop_items SET name = ?, description = ?, price = ?, stock = ?, updated_at = ?
+    WHERE item_id = ? AND business_id = ? AND deleted = 0
+  `).run(cleanName, cleanDescription, price, stock, now, itemId, businessId);
+  if (!updated.changes) return { ok: false, error: 'That shop item is unavailable.' };
+  insertBusinessAudit(db, businessId, actorId, 'shop_item_updated', { itemId, name: cleanName, price, stock }, now);
+  return { ok: true, item: db.prepare('SELECT * FROM business_shop_items WHERE item_id = ?').get(itemId) };
+}
+
+function setBusinessShopItemActiveByAuthorizedActor(db, { businessId, actorId, itemId, active }, now = new Date().toISOString()) {
+  const updated = db.prepare(`
+    UPDATE business_shop_items SET active = ?, updated_at = ?
+    WHERE item_id = ? AND business_id = ? AND deleted = 0
+  `).run(active ? 1 : 0, now, itemId, businessId);
+  if (!updated.changes) return { ok: false, error: 'That shop item is unavailable.' };
+  insertBusinessAudit(db, businessId, actorId, active ? 'shop_item_opened' : 'shop_item_closed', { itemId }, now);
+  return { ok: true };
+}
+
+function removeBusinessShopItemByAuthorizedActor(db, { businessId, actorId, itemId }, now = new Date().toISOString()) {
+  const removed = db.prepare(`
+    UPDATE business_shop_items SET active = 0, deleted = 1, updated_at = ?
+    WHERE item_id = ? AND business_id = ? AND deleted = 0
+  `).run(now, itemId, businessId);
+  if (!removed.changes) return { ok: false, error: 'That shop item is unavailable.' };
+  insertBusinessAudit(db, businessId, actorId, 'shop_item_deleted', { itemId }, now);
+  return { ok: true };
+}
+
 function listBusinessShopItems(db, businessId, { activeOnly = true } = {}) {
   return db.prepare(`
     SELECT * FROM business_shop_items
@@ -878,7 +957,6 @@ function purchaseBusinessItem(db, { businessId, guildId, buyerId, itemId, quanti
     if (item.business_status !== 'open') {
       return { ok: false, error: 'This business shop is closed. The owner must open the business before purchases can be made.' };
     }
-    if (item.owner_id === buyerId) return { ok: false, error: 'Business owners cannot buy items from their own shop.' };
     const total = item.price * quantity;
     if (!Number.isSafeInteger(total) || total > ECONOMY_MAX_BALANCE) return { ok: false, error: 'That purchase exceeds the economy balance limit.' };
     const buyer = ensureEconomyAccount(db, buyerId, now);
@@ -1093,6 +1171,8 @@ module.exports = {
   decideBusinessApplication,
   fundBusiness,
   fileBusinessBankruptcy,
+  transferBusinessOwner,
+  removeBusinessByStaff,
   getBusiness,
   getBusinessShopPurchase,
   claimBusinessShopPurchaseAnnouncement,
@@ -1117,6 +1197,9 @@ module.exports = {
   saveBusinessCustomFields,
   setBusinessJobActive,
   setBusinessShopItemActive,
+  updateBusinessShopItemByAuthorizedActor,
+  setBusinessShopItemActiveByAuthorizedActor,
+  removeBusinessShopItemByAuthorizedActor,
   setBusinessStatus,
   setBusinessRatingStyle,
   updateBusinessShopItem,

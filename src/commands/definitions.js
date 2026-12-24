@@ -153,6 +153,7 @@ const commandBuilders = [
           { name: 'Vehicle application review', value: 'VEHICLE_REVIEW_CHANNEL_ID' },
           { name: 'Insurance notifications', value: 'INSURANCE_NOTIFICATION_CHANNEL_ID' },
           { name: 'Business open announcements', value: 'BUSINESS_OPEN_ALERT_CHANNEL_ID' },
+          { name: 'Business open review', value: 'BUSINESS_OPEN_REVIEW_CHANNEL_ID' },
           { name: 'Business Listing Forum', value: 'BUSINESS_LISTING_FORUM_ID' },
           { name: 'Approved vehicle media', value: 'VEHICLE_MEDIA_CHANNEL_ID' },
           { name: 'Public citation tickets', value: 'TICKET_CHANNEL_ID' },

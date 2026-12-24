@@ -172,11 +172,13 @@ test('all templates load and draft validation rejects unsafe URLs and invalid co
       { type: 'link', label: 'Launch', emoji: '🎮', target: 'https://example.com' },
       { type: 'channel', label: 'Open Channel', emoji: '📍', target: hostId },
       { type: 'role', label: 'Contact Role', emoji: '📨', target: managerRoleId },
+      { type: 'feature', label: 'Wallet', emoji: '💰', action: 'wallet' },
     ],
   }, 'a'.repeat(32), config.SERVER_ID)[0].components.map((button) => button.toJSON());
   assert.equal(actionButtons[0].url, 'https://example.com');
   assert.equal(actionButtons[1].url, `https://discord.com/channels/${config.SERVER_ID}/${hostId}`);
   assert.equal(actionButtons[2].custom_id, `gv:ann:role:${'a'.repeat(32)}:${managerRoleId}`);
+  assert.equal(actionButtons[3].custom_id, `gv:ann:feature:${'a'.repeat(32)}:3`);
   const invalid = {
     ...loaded[3],
     title: 'Announcement',

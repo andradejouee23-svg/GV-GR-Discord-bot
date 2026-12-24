@@ -231,7 +231,7 @@ function validateDraft(data) {
   for (const button of data.buttons) {
     if (!button.label?.trim() || button.label.length > 80) errors.push('Button labels must contain 1 to 80 characters.');
     if (!emojiIsValid(button.emoji ?? '')) errors.push(`The emoji on “${button.label || 'a button'}” is not valid.`);
-    if (!['link', 'channel', 'role', 'private', 'reward'].includes(button.type)) errors.push(`“${button.label || 'A button'}” has an unsupported action.`);
+    if (!['link', 'channel', 'role', 'private', 'reward', 'feature'].includes(button.type)) errors.push(`“${button.label || 'A button'}” has an unsupported action.`);
     if (button.type === 'link' && button.target && !isHttpsUrl(button.target)) errors.push(`“${button.label}” must use a valid HTTPS URL.`);
     if (button.type === 'channel' && !validId(button.target)) errors.push(`Choose a valid channel destination for “${button.label}”.`);
     if (button.type === 'role' && !validId(button.target)) errors.push(`Choose a valid role destination for “${button.label}”.`);
@@ -241,6 +241,13 @@ function validateDraft(data) {
     if (button.type === 'reward' && (!Number.isSafeInteger(button.amount) || button.amount < 1 || button.amount > 1_000_000_000
       || !Number.isSafeInteger(button.cooldownMinutes) || button.cooldownMinutes < 1 || button.cooldownMinutes > 10080)) {
       errors.push(`“${button.label}” needs a reward from 1 to 1,000,000,000 and a cooldown from 1 to 10,080 minutes.`);
+    }
+    if (button.type === 'feature') {
+      if (!button.action?.trim()) {
+        errors.push(`“${button.label}” needs a Custom Panel feature action.`);
+      } else if (!require('./customPanels').isSupportedFeatureAction(button.action)) {
+        errors.push(`“${button.label}” has an unsupported Custom Panel feature action.`);
+      }
     }
   }
   const embedCharacters = data.title.length + data.description.length
@@ -304,6 +311,9 @@ function buildCustomButtons(data, draftId, guildId) {
     if (item.type === 'reward') {
       return [button.setStyle(ButtonStyle.Success).setCustomId(`gv:ann:reward:${draftId}:${index}`)];
     }
+    if (item.type === 'feature') {
+      return [button.setStyle(ButtonStyle.Primary).setCustomId(`gv:ann:feature:${draftId}:${index}`)];
+    }
     return [];
   });
 }
@@ -363,6 +373,7 @@ function buttonTargetSummary(button) {
   if (button.type === 'channel') return `<#${button.target}>`;
   if (button.type === 'role') return `<@&${button.target}>`;
   if (button.type === 'private') return 'Private DM';
+  if (button.type === 'feature') return button.action || 'Feature action not set';
   return `${button.amount} reward • ${button.cooldownMinutes} min cooldown`;
 }
 
@@ -415,6 +426,7 @@ function editorButtonMenu(draft) {
     { label: 'Add role contact button', value: 'add_role', description: 'Grant an eligible server role.' },
     { label: 'Add private DM button', value: 'add_private', description: 'Send a private message to the clicker.' },
     { label: 'Add economy reward button', value: 'add_reward', description: 'Give a cooldown-limited economy reward.' },
+    { label: 'Add custom panel feature', value: 'add_feature', description: 'Run a supported Custom Panel feature action.' },
   ];
   draft.data.buttons.forEach((button, index) => {
     options.push({ label: `Edit ${index + 1}: ${button.label}`.slice(0, 100), value: `edit_${index}` });
@@ -503,6 +515,12 @@ function editorModal(draft, type, buttonIndex = null) {
     const cooldown = new TextInputBuilder().setCustomId('cooldown').setLabel('Cooldown in minutes (1-10080)')
       .setStyle(TextInputStyle.Short).setMaxLength(5).setRequired(true).setValue(String(current?.cooldownMinutes ?? 60));
     rows.push(new ActionRowBuilder().addComponents(amount), new ActionRowBuilder().addComponents(cooldown));
+  } else if (buttonType === 'feature') {
+    const action = new TextInputBuilder().setCustomId('action').setLabel('Custom Panel feature action')
+    .setStyle(TextInputStyle.Short).setMaxLength(200).setRequired(true)
+    .setPlaceholder('Example: wallet, support_ticket, vehicle_mine');
+    if (current?.action) action.setValue(current.action);
+    rows.push(new ActionRowBuilder().addComponents(action));
   }
   const action = buttonIndex === null ? `add_${buttonType}` : `edit_${buttonIndex}`;
   return new ModalBuilder().setCustomId(`gv:ann:button:${draft.id}:${action}`).setTitle('Edit Announcement Button')
@@ -722,7 +740,7 @@ async function handleButtonMenu(interaction, ctx, draft) {
     return replyOrUpdate(interaction, { content: 'That button is no longer available.', components: [] });
   }
   const type = isEdit ? draft.data.buttons[index].type : selection.slice('add_'.length);
-  if (!['link', 'channel', 'role', 'private', 'reward'].includes(type)) {
+  if (!['link', 'channel', 'role', 'private', 'reward', 'feature'].includes(type)) {
     return replyOrUpdate(interaction, { content: 'Choose a supported button action.', components: [] });
   }
   const limit = customButtonLimit(draft.data);
@@ -1006,7 +1024,7 @@ async function handleModalSubmit(interaction, ctx, draft) {
     const editing = action.startsWith('edit_');
     const index = editing ? Number(action.slice(5)) : null;
     const targetType = editing ? draft.data.buttons[index]?.type : action.slice(4);
-    if (!['link', 'channel', 'role', 'private', 'reward'].includes(targetType) || (editing && !draft.data.buttons[index])) {
+    if (!['link', 'channel', 'role', 'private', 'reward', 'feature'].includes(targetType) || (editing && !draft.data.buttons[index])) {
       return interaction.reply(response({ content: 'That button edit is no longer available.' }));
     }
     const label = interaction.fields.getTextInputValue('label').trim();
@@ -1039,6 +1057,15 @@ async function handleModalSubmit(interaction, ctx, draft) {
         return interaction.reply(response({ content: 'Enter a whole-number reward from 1 to 1,000,000,000 and a cooldown from 1 to 10,080 minutes.' }));
       }
       applyButton(draft.data, { ...pending, amount, cooldownMinutes });
+      saveDraft(ctx.db, draft);
+      return replyOrUpdate(interaction, editorPayload(draft));
+    }
+    if (targetType === 'feature') {
+      const action = interaction.fields.getTextInputValue('action').trim();
+      if (!require('./customPanels').isSupportedFeatureAction(action)) {
+        return interaction.reply(response({ content: 'Choose a supported Custom Panel feature action.' }));
+      }
+      applyButton(draft.data, { ...pending, action });
       saveDraft(ctx.db, draft);
       return replyOrUpdate(interaction, editorPayload(draft));
     }
@@ -1182,6 +1209,20 @@ async function handleRewardButton(interaction, ctx) {
 }
 
 async function handleAnnouncementManagerInteraction(interaction, ctx) {
+  const featureMatch = interaction.customId.match(/^gv:ann:feature:([a-f0-9]{32}):(\d{1,2})$/);
+  if (featureMatch) {
+    const [, draftId, indexText] = featureMatch;
+    const draft = getDraft(ctx.db, draftId);
+    const index = Number(indexText);
+    const button = draft?.status === 'published' ? draft.data.buttons[index] : null;
+    if (!button || button.type !== 'feature' || !button.action) {
+      return interaction.reply({ content: 'This feature action is no longer available.', ephemeral: true });
+    }
+    if (!require('./customPanels').isSupportedFeatureAction(button.action)) {
+      return interaction.reply({ content: 'This feature action is not supported.', ephemeral: true });
+    }
+    return require('./customPanels').executePanelAction(interaction, ctx, 'feature', button.action, interaction.customId, draftId);
+  }
   if (interaction.customId.startsWith('gv:ann:role:')) return handleRoleButton(interaction, ctx);
   if (interaction.customId.startsWith('gv:ann:private:')) return handlePrivateMessageButton(interaction, ctx);
   if (interaction.customId.startsWith('gv:ann:reward:')) return handleRewardButton(interaction, ctx);

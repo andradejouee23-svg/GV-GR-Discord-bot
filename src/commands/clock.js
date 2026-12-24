@@ -45,6 +45,9 @@ function createPanelComponents() {
       new ButtonBuilder().setCustomId('gv:session_panel:start').setLabel('Start RP Session').setEmoji('🎙️').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId('gv:session_panel:end').setLabel('End Session').setEmoji('🏁').setStyle(ButtonStyle.Danger),
     ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('gv:business:demo').setLabel('Create Test Businesses').setEmoji('🧪').setStyle(ButtonStyle.Secondary),
+    ),
   ];
 }
 

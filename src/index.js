@@ -400,6 +400,9 @@ if (requireSetup()) {
       if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:forms:')) {
         return handleFormsSelect(interaction, context);
       }
+      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mgmt:businesses:')) {
+        return handleManagementSelect(interaction, context);
+      }
       if (interaction.isStringSelectMenu() && interaction.customId === 'mgmt:townjobs:select') {
         return handleTownJobsManagementSelect(interaction, context);
       }
@@ -446,6 +449,12 @@ if (requireSetup()) {
         return handleManagementShiftActionSelect(interaction, context);
       }
       if (interaction.isUserSelectMenu()) {
+        if (interaction.customId.startsWith('mgmt:businesses:')) {
+          return handleManagementSelect(interaction, context);
+        }
+        if (interaction.customId.startsWith('gv:business:')) {
+          return handleBusinessSelect(interaction, context);
+        }
         if (interaction.customId === 'gv:economy:transfer:recipient'
           || interaction.customId === 'gv:economy:staff:reset-person-select') {
           return handleEconomyUserSelect(interaction, context);

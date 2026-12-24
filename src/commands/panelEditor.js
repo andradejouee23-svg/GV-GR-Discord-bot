@@ -1048,6 +1048,8 @@ function businessEditorPreview(db, draft) {
     editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`)
       .setLabel(data.headerImageUrl ? 'Replace / Remove Header Image' : 'Add Header Image')
       .setStyle(ButtonStyle.Secondary));
+    editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:hub_buttons:${draft.draft_id}`)
+      .setLabel('Edit Hub Buttons & Presets').setStyle(ButtonStyle.Secondary));
   } else if (businessPanel) {
     editButtons.push(new ButtonBuilder().setCustomId(`gv:panel_editor:image:${draft.draft_id}`)
       .setLabel(data.headerImageUrl ? 'Replace / Remove Header Image' : 'Add Header Image')
@@ -1357,10 +1359,15 @@ function editorPreview(draft, db) {
 function textModal(draft) {
   const data = draft.data;
   if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
+    const businessVariablesHint = draft.panel_key === 'business_listing'
+      ? '{{business_name}} {{business_industry}} {{business_location}} {{business_status}}'
+      : draft.panel_key === 'business_open'
+        ? '{{business_name}} {{business_location}} {{business_status}} {{business_session_name}}'
+        : '';
     return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle(`Edit ${panelDefinitions[draft.panel_key].label}`)
       .addComponents(
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Panel title (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(data.title)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Panel description').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(4000).setValue(data.description)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Panel description').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(4000).setValue(data.description).setPlaceholder(businessVariablesHint)),
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('footer').setLabel('Footer text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(2048).setValue(data.footerText)),
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('author').setLabel('Author text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(data.authorText)),
       );
@@ -2141,9 +2148,9 @@ async function handlePanelEditorButton(interaction, ctx) {
       .setTitle('Listing Fields & Buttons')
       .addComponents(
         new ActionRowBuilder().addComponents(new TextInputBuilder()
-          .setCustomId('fields').setLabel('Custom fields: label | value (max 5)').setStyle(TextInputStyle.Paragraph)
+          .setCustomId('fields').setLabel('Small info fields: label | value (max 5)').setStyle(TextInputStyle.Paragraph)
           .setRequired(false).setMaxLength(4000).setValue(businesses.businessFieldsText(ctx.db, business.business_id))
-          .setPlaceholder('Phone | 555-0100')),
+          .setPlaceholder('Built-ins: Owner, Industry, Location, Status, Employees, Jobs, Rating. Custom: Phone | 555-0100')),
         new ActionRowBuilder().addComponents(new TextInputBuilder()
           .setCustomId('actions').setLabel('Buttons: label | emoji | style | action').setStyle(TextInputStyle.Paragraph)
           .setRequired(false).setMaxLength(1500).setValue(businesses.businessActionsText(ctx.db, business.business_id))
@@ -2154,7 +2161,7 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (/^gv:panel_editor:business_config:/.test(interaction.customId)) {
     return interaction.reply({ content: 'This business editor is an older version. Reopen `/panel-editor` and select the business again.', ephemeral: true });
   }
-  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|reset|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:(text|color|image|position|sections|save|cancel|reset|hub_buttons|session_content|session_reward|session_link|session_actions|session_guide|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (match[1] === 'save' && typeof interaction.deferUpdate === 'function') {
     await interaction.deferUpdate();
@@ -2200,6 +2207,27 @@ async function handlePanelEditorButton(interaction, ctx) {
     return interaction.reply({ content: 'Town Jobs only supports editing its display text and top image.', ephemeral: true });
   }
   if (match[1] === 'text') return interaction.showModal(textModal(draft));
+  if (match[1] === 'hub_buttons') {
+    if (draft.panel_key !== 'business_hub') {
+      return interaction.reply({ content: 'Hub buttons are only available in the Business Hub editor.', ephemeral: true });
+    }
+    const current = Array.isArray(draft.data.fields) ? draft.data.fields : [];
+    const defaultLines = [
+      'Create Business||🏢|success|create',
+      'Manage Business||🛠️|primary|manage',
+    ].join('\n');
+    const value = current.length
+      ? current.map((item) => `${item.label ?? ''}|${item.description ?? ''}|${item.emoji ?? ''}|${item.style ?? 'secondary'}|${item.action ?? ''}`).join('\n')
+      : defaultLines;
+    const modal = new ModalBuilder().setCustomId(`gv:panel_editor:modal:hub_buttons:${draft.draft_id}`)
+      .setTitle('Business Hub Buttons');
+    return interaction.showModal(modal.addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder().setCustomId('buttons').setLabel('Presets and custom actions')
+        .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(4000)
+        .setValue(value)
+        .setPlaceholder('label|description|emoji|style|action\nPremade: Create Business...; Manage Business...\nSupported: wallet, shop, support_ticket, link:https://example.com'),
+    )));
+  }
   if (match[1] === 'session_content') return interaction.showModal(sessionContentModal(draft));
   if (match[1] === 'session_reward') return interaction.showModal(sessionJoinModal(draft));
   if (match[1] === 'session_link') return interaction.showModal(sessionLinkModal(draft));
@@ -2583,12 +2611,39 @@ async function handlePanelEditorModal(interaction, ctx) {
   if (/^gv:panel_editor:modal:business_(?:fields|role):/.test(interaction.customId)) {
     return interaction.reply({ content: 'This business form is an older version. Reopen Panel Editor and submit the latest form.', ephemeral: true });
   }
-  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|session_content|session_reward|session_link|session_actions|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
+  const match = interaction.customId.match(/^gv:panel_editor:modal:(text|color|image|sections|hub_buttons|session_content|session_reward|session_link|session_actions|reaction_gate|role_gate|social_like|review):([a-f0-9]{32})$/);
   if (!match) return null;
   if (!await ensureManagement(interaction, ctx.db)) return;
   const draft = getDraft(ctx.db, match[2], interaction.user.id);
   if (!draft) return interaction.reply({ content: 'This panel edit expired. Run `/panel-editor` again.', ephemeral: true });
   const data = draft.data;
+  if (match[1] === 'hub_buttons') {
+    if (draft.panel_key !== 'business_hub') {
+      return interaction.reply({ content: 'Hub buttons are only available in the Business Hub editor.', ephemeral: true });
+    }
+    const text = interaction.fields.getTextInputValue('buttons').trim();
+    if (!text) {
+      data.fields = [{ action: '__clear' }];
+      saveDraft(ctx.db, draft.draft_id, interaction.user.id, data);
+      return interaction.update(normalizeEditorV2Payload(interaction, draft, editorPreview(draft, ctx.db)));
+    }
+    const actions = [];
+    for (const line of text.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 25)) {
+      const parts = line.split('|').map((part) => part.trim());
+      if (parts.length < 5) return interaction.reply({ content: 'Use: label|description|emoji|style|action.', ephemeral: true });
+      const [label, _description, emoji, style, action] = parts;
+      if (!label || !['primary', 'secondary', 'success', 'danger'].includes(style)
+        || action === 'demo'
+        || !(['create', 'manage', 'demo'].includes(action)
+          || !require('./customPanels').validateButtonAction(ctx.db, interaction.guildId, action).error)) {
+        return interaction.reply({ content: `Invalid Hub button or unsupported action: ${action || '(missing)'}.`, ephemeral: true });
+      }
+      actions.push({ label: label.slice(0, 80), emoji: emoji.slice(0, 100), style, action });
+    }
+    data.fields = actions;
+    saveDraft(ctx.db, draft.draft_id, interaction.user.id, data);
+    return interaction.update(normalizeEditorV2Payload(interaction, draft, editorPreview(draft, ctx.db)));
+  }
   if (match[1].startsWith('session_')) {
     if (draft.panel_key !== 'session_quick_start') {
       return interaction.reply({ content: 'This Quick Start editor is no longer available.', ephemeral: true });

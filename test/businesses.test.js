@@ -34,6 +34,8 @@ const {
   saveBusinessCustomFields,
   setBusinessRatingStyle,
   setBusinessStatus,
+  transferBusinessOwner,
+  removeBusinessByStaff,
   updateBusinessShopItem,
   updateBusinessProfile,
 } = require('../src/services/businesses');
@@ -185,6 +187,23 @@ test('business creation validates required HTTPS media and unique server names',
   }).ok, true);
 });
 
+test('ownership can be transferred and management can remove a business', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const newOwnerId = '1556064708795306159';
+  const transferred = transferBusinessOwner(db, {
+    businessId: business.business_id,
+    guildId,
+    newOwnerId,
+    currentOwnerId: ownerId,
+  });
+  assert.equal(transferred.ok, true);
+  assert.equal(transferred.business.owner_id, newOwnerId);
+  const removed = removeBusinessByStaff(db, { businessId: business.business_id, guildId });
+  assert.equal(removed.ok, true);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM businesses WHERE business_id = ?').get(business.business_id).count, 0);
+});
+
 test('filing business bankruptcy removes dependent business and purchase records transactionally', (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
@@ -287,11 +306,15 @@ test('demo business setup creates complete tire and police samples and safely re
 
 test('Business Hub creates the confirmed demo pair for the clicking user', async (t) => {
   const db = createEnvironment(t);
+  const managementRoleId = '423456789012345678';
+  setConfigValue(db, 'role_management', [managementRoleId]);
   let confirmPrompt;
   await handleBusinessButton({
     customId: 'gv:business:demo',
     guildId,
     user: { id: workerId },
+    member: { roles: { cache: new Map([[managementRoleId, { name: 'Management' }]]) } },
+    guild: { roles: { cache: new Map([[managementRoleId, { name: 'Management' }]]) } },
     reply: async (payload) => { confirmPrompt = payload; return payload; },
   }, { db });
   assert.match(panelText(confirmPrompt), /uses two of your three business slots/i);
@@ -301,6 +324,8 @@ test('Business Hub creates the confirmed demo pair for the clicking user', async
     customId: 'gv:business:demo_confirm',
     guildId,
     user: { id: workerId },
+    member: { roles: { cache: new Map([[managementRoleId, { name: 'Management' }]]) } },
+    guild: { roles: { cache: new Map([[managementRoleId, { name: 'Management' }]]) } },
     deferUpdate: async () => {},
     editReply: async (payload) => { createdPanel = payload; return payload; },
   }, { db });
@@ -482,6 +507,18 @@ test('business panel actions are rendered in V2 containers with internal control
 
   const hub = hubPayload(db);
   assertV2Panel(hub);
+  const customHub = hubPayload(db, {
+    settingsOverride: {
+      title: 'Custom Hub',
+      description: '',
+      fields: [
+        { label: 'Create Business', emoji: '🏢', style: 'success', action: 'create' },
+        { label: 'Wallet', emoji: '💰', style: 'primary', action: 'wallet' },
+      ],
+    },
+  });
+  const customHubButtons = panelRows(customHub).flatMap((row) => row.components);
+  assert.deepEqual(customHubButtons.map((button) => button.label), ['Create Business', 'Wallet']);
 });
 
 test('business action migration preserves existing actions and enables Contact Staff', (t) => {
@@ -839,8 +876,15 @@ test('business shop purchase uses wallet then bank and permits owner ratings', (
     businessId: business.business_id, guildId, ownerId, status: 'open',
   }).ok, true);
   const item = createBusinessShopItem(db, {
-    businessId: business.business_id, ownerId, name: 'Starter Tool', price: 10, stock: 1,
+    businessId: business.business_id, ownerId, name: 'Starter Tool', price: 10, stock: 2,
   });
+  ensureEconomyAccount(db, ownerId);
+  db.prepare('UPDATE economy_accounts SET wallet_balance = 10, bank_balance = 0 WHERE user_id = ?').run(ownerId);
+  const ownerPurchase = purchaseBusinessItem(db, {
+    businessId: business.business_id, guildId, buyerId: ownerId, itemId: item.item.item_id,
+    idempotencyKey: 'owner-shop-purchase',
+  });
+  assert.equal(ownerPurchase.ok, true, ownerPurchase.error);
   ensureEconomyAccount(db, buyerId);
   db.prepare('UPDATE economy_accounts SET wallet_balance = 3, bank_balance = 20 WHERE user_id = ?').run(buyerId);
 
@@ -1445,8 +1489,8 @@ test('ratings are updatable per user and public panels render business variables
   const buttonIndex = components.findIndex((component) => component.type === 1);
   assert.equal(mediaIndices.length, 1);
   assert.equal(mediaIndices[0], 0);
-  assert.match(JSON.stringify(components[mediaIndices[0]]), /updated-logo\.png/);
-  assert.doesNotMatch(JSON.stringify(components[mediaIndices[0]]), /updated-banner\.png/);
+  assert.match(JSON.stringify(components[mediaIndices[0]]), /updated-banner\.png/);
+  assert.doesNotMatch(JSON.stringify(components[mediaIndices[0]]), /updated-logo\.png/);
   assert.equal(titleIndex, 1);
   assert.equal(components[titleIndex + 1].type, 14);
   assert.ok(bodyIndex > titleIndex);
@@ -1503,6 +1547,8 @@ test('Open Announcement is a separate variable-driven panel and stale listing bu
     assert.match(serialized, /business_session_name/);
     assert.match(serialized, /logo\.png/);
     assert.match(serialized, /View Listing/);
+    assert.match(serialized, /Shop/);
+    assert.doesNotMatch(serialized, /"label":"Apply"/);
 
     const listing = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
     const staleButton = panelRows(listing).flatMap((row) => row.components)

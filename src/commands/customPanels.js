@@ -839,6 +839,10 @@ function validateButtonAction(db, guildId, rawAction) {
   return { error: 'Choose a supported feature, enabled form ID, panel key, HTTPS link, role/channel ID, dm:message, reply:message, reply-panel:<panel-id>, reward:<amount>, checkin, or support_ticket.' };
 }
 
+function isSupportedFeatureAction(action) {
+  return featureActions.has(String(action ?? '').trim());
+}
+
 function parseReactionMessageTarget(guildId, messageLink, requiredEmoji) {
   let url;
   try { url = new URL(messageLink); } catch { return null; }
@@ -1775,15 +1779,24 @@ async function handleSupportTicketClose(interaction, ctx) {
   if (!closed.changes) return interaction.reply({ content: 'This support ticket is already closed.', ephemeral: true });
   await interaction.reply({ content: `Support ticket #${ticketId} has been closed.`, ephemeral: true });
   try {
-    await interaction.channel.permissionOverwrites.edit(ticket.user_id, { SendMessages: false });
-    for (const roleId of new Set(staffRoleIds)) {
-      await interaction.channel.permissionOverwrites.edit(roleId, { SendMessages: false });
-    }
     if (interaction.message) {
       await interaction.message.edit(supportTicketPayload(ticket, [], true));
     }
   } catch (error) {
-    console.error(`Could not lock closed support ticket #${ticketId}:`, error);
+    console.error(`Could not update closed support ticket #${ticketId}:`, error);
+  }
+  try {
+    await interaction.channel.delete(`Support ticket #${ticketId} closed`);
+  } catch (error) {
+    console.error(`Could not delete closed support ticket channel #${ticketId}:`, error);
+    try {
+      await interaction.channel.permissionOverwrites.edit(ticket.user_id, { SendMessages: false });
+      for (const roleId of new Set(staffRoleIds)) {
+        await interaction.channel.permissionOverwrites.edit(roleId, { SendMessages: false });
+      }
+    } catch (lockError) {
+      console.error(`Could not lock support ticket channel #${ticketId} after delete failure:`, lockError);
+    }
   }
   return null;
 }
@@ -2537,4 +2550,6 @@ module.exports = {
   verifyRequiredReaction,
   reactionClaimPromptPayload,
   supportTicketPayload,
+  validateButtonAction,
+  isSupportedFeatureAction,
 };

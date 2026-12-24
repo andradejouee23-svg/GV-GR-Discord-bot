@@ -898,6 +898,22 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     CREATE INDEX IF NOT EXISTS business_open_announcements_business
       ON business_open_announcements(business_id, created_at);
 
+    CREATE TABLE IF NOT EXISTS business_open_requests (
+      request_id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
+      guild_id TEXT NOT NULL,
+      requester_id TEXT NOT NULL,
+      session_name TEXT NOT NULL DEFAULT '',
+      review_channel_id TEXT NOT NULL,
+      review_message_id TEXT,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'denied')),
+      reviewed_by TEXT,
+      created_at TEXT NOT NULL,
+      reviewed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS business_open_requests_business
+      ON business_open_requests(business_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS business_jobs (
       job_id TEXT PRIMARY KEY,
       business_id TEXT NOT NULL REFERENCES businesses(business_id) ON DELETE CASCADE,
@@ -905,6 +921,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       description TEXT NOT NULL DEFAULT '',
       salary INTEGER NOT NULL DEFAULT 0 CHECK(salary >= 0 AND salary <= 50000000000),
       slots INTEGER NOT NULL DEFAULT 1 CHECK(slots BETWEEN 1 AND 100),
+      role_id TEXT NOT NULL DEFAULT '',
       active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -1789,6 +1806,10 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   }
   if (!businessColumns.has('shop_panel_id')) {
     db.exec('ALTER TABLE businesses ADD COLUMN shop_panel_id TEXT');
+  }
+  const businessJobColumns = new Set(db.pragma('table_info(business_jobs)').map((column) => column.name));
+  if (!businessJobColumns.has('role_id')) {
+    db.exec("ALTER TABLE business_jobs ADD COLUMN role_id TEXT NOT NULL DEFAULT ''");
   }
   if (!panelEditorColumns.has('fields_json')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN fields_json TEXT NOT NULL DEFAULT '[]'");
   if (!panelEditorColumns.has('fields_replace')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN fields_replace INTEGER NOT NULL DEFAULT 0');
