@@ -40,6 +40,7 @@ const {
   removeBusinessByStaff,
   updateBusinessShopItem,
   updateBusinessProfile,
+  getBusiness,
 } = require('../src/services/businesses');
 const {
   businessPublicPayload,
@@ -1438,6 +1439,51 @@ test('ratings allow one review per user and public panels render business variab
   }).counts.ratingPercent, 100);
   const duplicate = rateBusiness(db, {
     businessId: business.business_id, guildId, userId: workerId, rating: 4,
+  });
+
+  test('owner header banner persists separately from logo and renders in public listing', (t) => {
+    const db = createEnvironment(t);
+    const business = createSampleBusiness(db);
+    const bannerUrl = 'https://example.com/owner-header.png';
+    const logoUrl = 'https://example.com/owner-logo.png';
+    const saved = updateBusinessProfile(db, {
+      businessId: business.business_id,
+      guildId,
+      ownerId,
+      expectedRevision: business.revision,
+      bannerUrl,
+      logoUrl,
+    });
+    assert.equal(saved.ok, true, saved.error);
+    const current = getBusiness(db, business.business_id, guildId);
+    assert.equal(current.banner_url, bannerUrl);
+    assert.equal(current.logo_url, logoUrl);
+    const listing = businessPublicPayload(db, business.business_id, {
+      variables: { guild_id: guildId },
+    });
+    assert.match(JSON.stringify(listing.components[0].toJSON()), /owner-header\.png/);
+    assert.match(JSON.stringify(listing.components[0].toJSON()), /owner-logo\.png/);
+  });
+
+  test('forum listing starter keeps owner header and separate logo thumbnail', (t) => {
+    const db = createEnvironment(t);
+    const business = createSampleBusiness(db);
+    const bannerUrl = 'https://example.com/forum-header.png';
+    const logoUrl = 'https://example.com/forum-logo.png';
+    const saved = updateBusinessProfile(db, {
+      businessId: business.business_id,
+      guildId,
+      ownerId,
+      expectedRevision: business.revision,
+      bannerUrl,
+      logoUrl,
+    });
+    assert.equal(saved.ok, true, saved.error);
+    const payload = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
+    const serialized = JSON.stringify(payload.components[0].toJSON());
+    assert.match(serialized, /forum-header\.png/);
+    assert.match(serialized, /forum-logo\.png/);
+    assert.equal((serialized.match(/forum-header\.png/g) ?? []).length, 1);
   });
   assert.equal(duplicate.ok, false);
   assert.match(duplicate.error, /already rated/i);

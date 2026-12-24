@@ -256,7 +256,7 @@ function businessPublicPayload(db, businessId, {
   })));
   const renderedVariables = { ...businessData, ...variables };
   const container = new ContainerBuilder().setAccentColor(color);
-  const headerImage = forumLogoCover ? '' : (business.banner_url || settings.headerImageUrl);
+  const headerImage = forumLogoCover ? '' : (business.banner_url || '');
   const headerGallery = headerImage
     ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(headerImage)
       .setDescription(settings.headerImageAltText || `${business.name} header image`))
@@ -1059,7 +1059,6 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
     }
     const listingPayload = businessPublicPayload(db, businessId, {
       variables: { guild_id: guildId },
-      forumLogoCover: true,
     });
     const payload = {
       ...listingPayload,
