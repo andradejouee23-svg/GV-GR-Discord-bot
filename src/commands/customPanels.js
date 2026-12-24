@@ -2146,16 +2146,35 @@ async function handleCustomPanelSelect(interaction, ctx) {
         return selectNotice('Another manager is currently editing this custom panel. Wait for them to finish or choose another panel.');
       }
     }
-    return panel
-      ? updateSelection({
-        ...panelPreviewPayload(ctx.db, panel, {
-          disabled: true,
-          includeActionDetails: true,
-          variables: { member_count: interaction.guild?.memberCount ?? '' },
-        }),
-        components: panelControls(ctx.db, panel),
-      })
-      : selectNotice('This custom panel is no longer available.');
+    if (!panel) return selectNotice('This custom panel is no longer available.');
+    const preview = panelPreviewPayload(ctx.db, panel, {
+      disabled: true,
+      includeActionDetails: true,
+      variables: { member_count: interaction.guild?.memberCount ?? '' },
+    });
+    const container = preview.components.find(component => component.data?.type === 17);
+    if (!container) return selectNotice('Could not build the custom panel editor. Please retry.');
+    container.components = container.components.filter(component => component.data?.type !== 1);
+    container.addSeparatorComponents(new SeparatorBuilder()
+      .setDivider(true)
+      .setSpacing(SeparatorSpacingSize.Small));
+    container.addActionRowComponents(...panelControls(ctx.db, panel));
+    await updateSelection(customPanelInteractionUpdatePayload(
+      interaction, `${panel.name} editor opened in a private panel below.`,
+    ));
+    try {
+      return await interaction.followUp({
+        ...preview,
+        components: [container],
+        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+      });
+    } catch (error) {
+      console.error(`Could not open custom panel editor ${panel.panel_id}:`, error);
+      return interaction.editReply(customPanelInteractionUpdatePayload(
+        interaction,
+        `Could not open the ${panel.name} editor. Please retry; the error has been logged.`,
+      ));
+    }
   }
   return selectNotice('This custom panel control is no longer available. Reopen the Panel Editor and try again.');
 }

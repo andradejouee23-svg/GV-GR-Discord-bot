@@ -52,6 +52,7 @@ const {
   removeBusinessShopItem,
   saveBusinessCustomFields,
   setBusinessJobActive,
+  setBusinessRatingStyle,
   setBusinessShopItemActive,
   setBusinessStatus,
   updateBusinessShopItem,
@@ -262,14 +263,7 @@ function businessPublicPayload(db, businessId, {
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body || businessDescription || 'Business information coming soon.'));
   container.addSeparatorComponents(separator());
   const businessInformation = businessDetailsText(business, businessData, customFields);
-  if (business.logo_url) {
-    const infoSection = new SectionBuilder()
-      .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessInformation))
-      .setThumbnailAccessory(new ThumbnailBuilder().setURL(business.logo_url).setDescription(`${business.name} logo`));
-    container.addSectionComponents(infoSection);
-  } else {
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(businessInformation));
-  }
+  addBusinessInfoSection(container, businessInformation, business.logo_url, business.name);
   if (includeVariableGuide) {
     container.addSeparatorComponents(separator());
     const builtIns = [
@@ -317,10 +311,77 @@ function businessDetailsText(business, businessData, customFields = []) {
   ].filter(Boolean).join('\n');
 }
 
+function addBusinessInfoSection(container, content, logoUrl, businessName) {
+  let validLogoUrl = '';
+  try {
+    const parsedUrl = new URL(logoUrl);
+    if (parsedUrl.protocol === 'https:') validLogoUrl = parsedUrl.href;
+  } catch {
+    validLogoUrl = '';
+  }
+
+  if (!validLogoUrl) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
+    return;
+  }
+
+  container.addSectionComponents(new SectionBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(content))
+    .setThumbnailAccessory(new ThumbnailBuilder().setURL(validLogoUrl)
+      .setDescription(`${businessName} logo`)));
+}
+
 function businessRatingStars(average) {
   if (!average) return '☆☆☆☆☆ No ratings yet';
   const filled = Math.round(average);
   return `${'⭐'.repeat(filled)}${'☆'.repeat(5 - filled)} (${average.toFixed(1)}/5)`;
+}
+
+function effectiveBusinessRatingStyle(db, business) {
+  if (business.rating_style === 'buttons' || business.rating_style === 'dropdown') return business.rating_style;
+  return getConfigValue(db, 'BUSINESS_RATING_STYLE') === 'dropdown' ? 'dropdown' : 'buttons';
+}
+
+function businessRatingPayload(db, business, { purchaseId = null } = {}) {
+  const counts = businessCounts(db, business.business_id);
+  const customRatingId = (rating) => purchaseId
+    ? customId('purchase', 'rate_button', purchaseId, String(rating))
+    : customId('rate_button', business.business_id, String(rating));
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ⭐ Rate ${safeText(business.name, 80)}`))
+    .addSeparatorComponents(separator())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `**Current rating:** ${businessRatingStars(counts.ratingAverage)} • ${counts.ratingPercent}% (${counts.ratingCount} ratings)\nYou can update your rating later.`,
+    ))
+    .addSeparatorComponents(separator());
+  if (effectiveBusinessRatingStyle(db, business) === 'dropdown') {
+    container.addActionRowComponents(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId(purchaseId
+        ? customId('purchase', 'rate_select', purchaseId)
+        : customId('rate_select', business.business_id))
+      .setPlaceholder('Choose 1–5 stars')
+      .addOptions([1, 2, 3, 4, 5].map((rating) => ({
+        label: `${'⭐'.repeat(rating)} — ${rating} ${rating === 1 ? 'star' : 'stars'}`,
+        value: String(rating),
+      })))));
+  } else {
+    container.addActionRowComponents(new ActionRowBuilder().addComponents(
+      ...[1, 2, 3, 4, 5].map((rating) => new ButtonBuilder()
+        .setCustomId(customRatingId(rating))
+        .setLabel(String(rating))
+        .setEmoji('⭐')
+        .setStyle(ButtonStyle.Secondary)),
+    ));
+  }
+  return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
+}
+
+function businessRatingNoticePayload(title, notice) {
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`))
+    .addSeparatorComponents(separator())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(notice, 1500)));
+  return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
 
 function businessPurchaseDetails(purchase, counts) {
@@ -345,13 +406,12 @@ function businessPurchaseReceiptPayload(db, purchase, notice = '') {
     `**Item:** ${safeText(purchase.item_name, 80)} × ${purchase.quantity}\n**Total paid:** ${purchase.total.toLocaleString('en-US')}\n**Purchase ID:** \`${purchase.purchase_id}\``,
   ));
   container.addSeparatorComponents(separator());
-  const businessInfo = new SectionBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessPurchaseDetails(purchase, counts)));
-  if (purchase.logo_url) {
-    businessInfo.setThumbnailAccessory(new ThumbnailBuilder().setURL(purchase.logo_url)
-      .setDescription(`${purchase.business_name} logo`));
-  }
-  container.addSectionComponents(businessInfo);
+  addBusinessInfoSection(
+    container,
+    businessPurchaseDetails(purchase, counts),
+    purchase.logo_url,
+    purchase.business_name,
+  );
   container.addSeparatorComponents(separator());
   container.addActionRowComponents(new ActionRowBuilder().addComponents(
     makeButton('Buy Again', customId('purchase', 'buy', purchase.purchase_id), ButtonStyle.Success, '🛍️'),
@@ -385,14 +445,13 @@ function businessOrderPayload(db, purchase, notice = '') {
       `**Buyer:** <@${purchase.buyer_id}>\n**Item:** ${safeText(purchase.item_name, 80)} × ${purchase.quantity}\n**Total:** ${purchase.total.toLocaleString('en-US')}\n**Purchased:** <t:${Math.floor(Date.parse(purchase.created_at) / 1000)}:F>\n**Order status:** ${state}`,
   ))
     .addSeparatorComponents(separator());
-  const businessInfo = new SectionBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessPurchaseDetails(purchase, counts)));
-  if (purchase.logo_url) {
-    businessInfo.setThumbnailAccessory(new ThumbnailBuilder().setURL(purchase.logo_url)
-      .setDescription(`${purchase.business_name} logo`));
-  }
-  container.addSectionComponents(businessInfo)
-    .addSeparatorComponents(separator())
+  addBusinessInfoSection(
+    container,
+    businessPurchaseDetails(purchase, counts),
+    purchase.logo_url,
+    purchase.business_name,
+  );
+  container.addSeparatorComponents(separator())
     .addActionRowComponents(new ActionRowBuilder().addComponents(
       makeButton(fulfilled ? 'Fulfilled' : 'Fulfill Order',
         customId('purchase', 'order', 'fulfill', purchase.purchase_id),
@@ -411,6 +470,21 @@ function businessOrderPayload(db, purchase, notice = '') {
   };
 }
 
+function businessOrderHideConfirmPayload(purchase) {
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('## Hide Business Order'))
+    .addSeparatorComponents(separator())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `Hide **${safeText(purchase.item_name, 80)}** from active order panels? This does not refund the buyer; the purchase and audit history will be preserved.`,
+    ))
+    .addSeparatorComponents(separator())
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      makeButton('Confirm Delete Record', customId('purchase', 'order', 'hide_confirm', purchase.purchase_id), ButtonStyle.Danger),
+      makeButton('Cancel', customId('purchase', 'order', 'hide_cancel', purchase.purchase_id), ButtonStyle.Secondary),
+    ));
+  return { flags: MessageFlags.IsComponentsV2, components: [container] };
+}
+
 function businessPurchaseAnnouncementPayload(db, purchaseId, { allowBuyerMention = false } = {}) {
   const purchase = getBusinessShopPurchase(db, purchaseId);
   if (!purchase) return null;
@@ -422,14 +496,13 @@ function businessPurchaseAnnouncementPayload(db, purchaseId, { allowBuyerMention
       `<@${purchase.buyer_id}> purchased **${safeText(purchase.item_name, 80)} × ${purchase.quantity}** for **${purchase.total.toLocaleString('en-US')}**.`,
     ))
     .addSeparatorComponents(separator());
-  const businessInfo = new SectionBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessPurchaseDetails(purchase, counts)));
-  if (purchase.logo_url) {
-    businessInfo.setThumbnailAccessory(new ThumbnailBuilder().setURL(purchase.logo_url)
-      .setDescription(`${purchase.business_name} logo`));
-  }
-  container.addSectionComponents(businessInfo)
-    .addSeparatorComponents(separator())
+  addBusinessInfoSection(
+    container,
+    businessPurchaseDetails(purchase, counts),
+    purchase.logo_url,
+    purchase.business_name,
+  );
+  container.addSeparatorComponents(separator())
     .addActionRowComponents(new ActionRowBuilder().addComponents(
       makeButton('Buy Again', customId('purchase', 'buy', purchase.purchase_id), ButtonStyle.Success, '🛍️'),
       makeButton('Rate Business', customId('purchase', 'rate', purchase.purchase_id), ButtonStyle.Primary, '⭐'),
@@ -485,17 +558,16 @@ function businessOpenPayload(db, business, sessionName, {
     [author, description, footer].filter(Boolean).join('\n\n') || `${business.name} is open.`,
   ));
   container.addSeparatorComponents(separator());
-  const detailsSection = new SectionBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(businessDetailsText(business, businessData,
+  addBusinessInfoSection(
+    container,
+    businessDetailsText(business, businessData,
       sampleFields
         ? sampleFields.map((field) => ({ ...field, label: field.field_key[0].toUpperCase() + field.field_key.slice(1) }))
         : db.prepare('SELECT label, value FROM business_custom_fields WHERE business_id = ? ORDER BY position')
-          .all(business.business_id))));
-  if (business.logo_url) {
-    detailsSection.setThumbnailAccessory(new ThumbnailBuilder().setURL(business.logo_url)
-      .setDescription(`${business.name} logo`));
-  }
-  container.addSectionComponents(detailsSection);
+          .all(business.business_id)),
+    business.logo_url,
+    business.name,
+  );
   if (includeVariableGuide) {
     container.addSeparatorComponents(separator());
     const variableNames = Object.keys(variables)
@@ -617,6 +689,7 @@ function dashboardRows(businessId, sessionId, business) {
       button('Notify Team', 'notify_soon', ButtonStyle.Primary, '🔔'),
       button('Publish Listing', 'publish', ButtonStyle.Primary, '🔄'),
       button('File Bankruptcy', 'bankruptcy', ButtonStyle.Danger, '⚠️'),
+      button('Rating Style', 'rating_style', ButtonStyle.Secondary, '⭐'),
     ),
   ];
 }
@@ -1346,7 +1419,7 @@ function shopPayload(db, business) {
   if (!items.length) {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent('This business has no items in its shop right now.'));
   } else {
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent('Select an item to buy it. Purchases use your wallet and go into the business account.'));
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent('Select an item to buy it. Payment uses your wallet first, then your bank for any shortfall.'));
     container.addActionRowComponents(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId(customId('shop_select', business.business_id))
       .setPlaceholder('Choose an item')
@@ -1356,6 +1429,21 @@ function shopPayload(db, business) {
         value: item.item_id,
       })))));
   }
+  return { flags: MessageFlags.IsComponentsV2, components: [container] };
+}
+
+function shopConfirmPayload(business, item) {
+  const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## Confirm ${safeText(item.name, 80)}`))
+    .addSeparatorComponents(separator())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `**Business:** ${safeText(business.name, 80)}\n**Price:** ${item.price.toLocaleString('en-US')}\n**Stock:** ${item.stock === -1 ? 'Unlimited' : item.stock}\nPayment uses your wallet first, then your bank for any shortfall.`,
+    ))
+    .addSeparatorComponents(separator())
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      makeButton('Confirm Purchase', customId('shop_confirm', business.business_id, item.item_id), ButtonStyle.Success),
+      makeButton('Cancel', customId('shop', business.business_id), ButtonStyle.Secondary),
+    ));
   return { flags: MessageFlags.IsComponentsV2, components: [container] };
 }
 
@@ -1520,29 +1608,42 @@ async function handlePublicAction(interaction, ctx, businessId, actionType, expe
   if (actionType === 'contact') return require('./customPanels').openSupportTicket(interaction, ctx);
   if (actionType === 'shop') return interaction.reply({ ...shopPayload(ctx.db, business), ephemeral: true });
   if (actionType === 'rate') {
-    const counts = businessCounts(ctx.db, businessId);
-    const filled = '★'.repeat(Math.round(counts.ratingAverage));
-    const empty = '☆'.repeat(5 - Math.round(counts.ratingAverage));
-    const container = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
-      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ⭐ Rate ${business.name}`))
-      .addSeparatorComponents(separator())
-      .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-        `**Current rating:** ${filled}${empty} ${counts.ratingPercent}% (${counts.ratingCount} ratings)\nChoose 1–5 stars. You can update your rating later.`,
-      ))
-      .addActionRowComponents(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-        .setCustomId(customId('rate_select', businessId))
-        .setPlaceholder('Choose 1–5 stars')
-        .addOptions([1, 2, 3, 4, 5].map((rating) => ({
-          label: `${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} — ${rating} ${rating === 1 ? 'star' : 'stars'}`,
-          value: String(rating),
-        })))));
-    return interaction.reply({ flags: MessageFlags.IsComponentsV2, components: [container], ephemeral: true });
+    const freshBusiness = getBusiness(ctx.db, businessId, interaction.guildId);
+    return interaction.reply({
+      ...businessRatingPayload(ctx.db, freshBusiness),
+      flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+    });
   }
   if (actionType === 'link') return interaction.reply({ content: 'This link action is unavailable.', ephemeral: true });
   return interaction.reply({ content: 'This business action is not supported.', ephemeral: true });
 }
 
 async function handleBusinessPurchaseButton(interaction, ctx) {
+  const purchaseRating = interaction.customId.match(/^gv:business:purchase:rate_button:([a-f0-9]{32}):([1-5])$/);
+  if (purchaseRating) {
+    const purchase = getBusinessShopPurchase(ctx.db, purchaseRating[1]);
+    if (!purchase) return interaction.reply({ content: 'That business purchase is no longer available.', ephemeral: true });
+    const result = rateBusiness(ctx.db, {
+      businessId: purchase.business_id,
+      guildId: purchase.guild_id,
+      userId: interaction.user.id,
+      rating: Number(purchaseRating[2]),
+    });
+    await interaction.deferUpdate();
+    if (!result.ok) return interaction.editReply(businessRatingNoticePayload('Business Rating', result.error));
+    const listing = await tryRefreshBusinessListing(
+      interaction.client, ctx.db, purchase.business_id, purchase.guild_id,
+    );
+    const announcement = await refreshBusinessPurchaseAnnouncement(
+      interaction.client, ctx.db, purchase.purchase_id,
+    );
+    const notice = [
+      `Thanks for rating ${safeText(purchase.business_name, 80)}. Its rating is now ${result.counts.ratingPercent}%.`,
+      listing.ok ? 'The public listing was refreshed.' : `Listing update failed: ${listing.error}`,
+      announcement.ok ? 'The purchase post was refreshed.' : '',
+    ].filter(Boolean).join(' ');
+    return interaction.editReply(businessPurchaseReceiptPayload(ctx.db, purchase, notice));
+  }
   const purchaseAction = interaction.customId.match(/^gv:business:purchase:(buy|rate):([a-f0-9]{32})$/);
   if (purchaseAction) {
     const purchase = getBusinessShopPurchase(ctx.db, purchaseAction[2]);
@@ -1557,23 +1658,11 @@ async function handleBusinessPurchaseButton(interaction, ctx) {
       }
       return interaction.reply({ ...shopPayload(ctx.db, business), ephemeral: true });
     }
-    const ratingPanel = new ContainerBuilder().setAccentColor(config.EMBED_COLORS.management)
-      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ⭐ Rate ${safeText(purchase.business_name, 80)}`))
-      .addSeparatorComponents(separator())
-      .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-        'Choose a 1–5 star rating. You can change your rating later.',
-      ))
-      .addActionRowComponents(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
-        .setCustomId(customId('purchase', 'rate_select', purchase.purchase_id))
-        .setPlaceholder('Choose 1–5 stars')
-        .addOptions([1, 2, 3, 4, 5].map((rating) => ({
-          label: `${'⭐'.repeat(rating)}${'☆'.repeat(5 - rating)} — ${rating} ${rating === 1 ? 'star' : 'stars'}`,
-          value: String(rating),
-        })))));
+    const business = getBusiness(ctx.db, purchase.business_id, purchase.guild_id);
+    if (!business) return interaction.reply({ content: 'That business is no longer available.', ephemeral: true });
     return interaction.reply({
-      flags: MessageFlags.IsComponentsV2,
-      components: [ratingPanel],
-      ephemeral: true,
+      ...businessRatingPayload(ctx.db, business, { purchaseId: purchase.purchase_id }),
+      flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
     });
   }
 
@@ -1588,14 +1677,7 @@ async function handleBusinessPurchaseButton(interaction, ctx) {
     return interaction.reply({ content: 'Only the business owner, active workers, or configured management admins can manage this order.', ephemeral: true });
   }
   if (action === 'hide') {
-    return interaction.update(businessManagerPayload(
-      'Hide Business Order',
-      `Hide **${safeText(purchase.item_name, 80)}** from active order panels? This does not refund the buyer; the purchase and audit history will be preserved.`,
-      [new ActionRowBuilder().addComponents(
-        makeButton('Confirm Delete Record', customId('purchase', 'order', 'hide_confirm', purchaseId), ButtonStyle.Danger),
-        makeButton('Cancel', customId('purchase', 'order', 'hide_cancel', purchaseId), ButtonStyle.Secondary),
-      )],
-    ));
+    return interaction.update(businessOrderHideConfirmPayload(purchase));
   }
   if (action === 'hide_cancel') {
     return interaction.update(businessOrderPayload(ctx.db, purchase, 'Record hiding cancelled.'));
@@ -1752,6 +1834,24 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
   if (action === 'applications') return interaction.reply({ ...applicationListPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'employees') return interaction.reply({ ...employeeListPayload(ctx.db, business, sessionId), ephemeral: true });
   if (action === 'shop') return interaction.reply({ ...ownerShopPayload(ctx.db, business, sessionId), ephemeral: true });
+  if (action === 'rating_style') {
+    const currentStyle = business.rating_style ?? 'default';
+    return interaction.reply({
+      ...businessManagerPayload(
+        `${business.name} • Rating Style`,
+        'Choose five numbered star buttons or the saved dropdown. Default follows the Business Listing setting in Panel Editor.',
+        [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+          .setCustomId(customId('rating_style', business.business_id, sessionId))
+          .setPlaceholder(`Current: ${currentStyle === 'default' ? 'Panel Editor default' : currentStyle}`)
+          .addOptions([
+            { label: 'Panel Editor default', value: 'default', default: currentStyle === 'default' },
+            { label: 'Five star buttons', value: 'buttons', default: currentStyle === 'buttons' },
+            { label: 'Dropdown', value: 'dropdown', default: currentStyle === 'dropdown' },
+          ]))],
+      ),
+      ephemeral: true,
+    });
+  }
   await interaction.deferUpdate();
   let notice = '';
   if (action === 'toggle_status') {
@@ -1807,6 +1907,22 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
 }
 
 async function handleBusinessSelect(interaction, ctx) {
+  const ratingStyleMatch = interaction.customId.match(/^gv:business:rating_style:([a-f0-9]{32}):([a-f0-9]{12})$/);
+  if (ratingStyleMatch) {
+    const [, businessId, sessionId] = ratingStyleMatch;
+    const session = ownedBusinessSession(ctx.db, interaction, businessId, sessionId);
+    if (session.error) return interaction.reply({ content: session.error, ephemeral: true });
+    const result = setBusinessRatingStyle(ctx.db, {
+      businessId, ownerId: interaction.user.id, style: interaction.values[0],
+    });
+    if (!result.ok) return interaction.update(businessManagerPayload('Business Rating Style', result.error));
+    const styleName = result.style === 'default'
+      ? 'the Panel Editor default'
+      : result.style === 'buttons' ? 'five star buttons' : 'the dropdown';
+    const notice = `Rating input saved as ${styleName}. It applies the next time someone opens the rating panel.`;
+    const refreshedBusiness = getBusiness(ctx.db, businessId, interaction.guildId);
+    return interaction.update(dashboardPayload(ctx.db, refreshedBusiness, sessionId, notice));
+  }
   const purchaseRateMatch = interaction.customId.match(/^gv:business:purchase:rate_select:([a-f0-9]{32})$/);
   if (purchaseRateMatch) {
     const purchase = getBusinessShopPurchase(ctx.db, purchaseRateMatch[1]);
@@ -1817,9 +1933,7 @@ async function handleBusinessSelect(interaction, ctx) {
       userId: interaction.user.id,
       rating: Number(interaction.values[0]),
     });
-    if (!result.ok) {
-      return interaction.update(businessManagerPayload('Business Rating', result.error));
-    }
+    if (!result.ok) return interaction.update(businessRatingNoticePayload('Business Rating', result.error));
     await interaction.deferUpdate();
     const listing = await tryRefreshBusinessListing(
       interaction.client, ctx.db, purchase.business_id, purchase.guild_id,
@@ -1868,7 +1982,7 @@ async function handleBusinessSelect(interaction, ctx) {
     const listing = result.ok
       ? await tryRefreshBusinessListing(interaction.client, ctx.db, rateMatch[1], interaction.guildId)
       : null;
-    return interaction.editReply(businessManagerPayload(
+    return interaction.editReply(businessRatingNoticePayload(
       'Business Rating',
       result.ok
         ? `Thanks for rating this business. Its rating is now ${result.counts.ratingPercent}%.${listing.ok ? ' The public listing was refreshed.' : ` Listing update failed: ${listing.error}`}`
@@ -1959,14 +2073,7 @@ async function handleBusinessSelect(interaction, ctx) {
     const item = listBusinessShopItems(ctx.db, shopMatch[1]).find((entry) => entry.item_id === interaction.values[0]);
     const business = getBusiness(ctx.db, shopMatch[1], interaction.guildId);
     if (!item || !business || business.status !== 'open') return interaction.reply({ content: 'That shop item is no longer available.', ephemeral: true });
-    return interaction.update(businessManagerPayload(
-      `Buy ${item.name}`,
-      `This item costs **${item.price.toLocaleString('en-US')}**. Your wallet is charged only when you confirm.`,
-      [new ActionRowBuilder().addComponents(
-        makeButton('Confirm Purchase', customId('shop_confirm', shopMatch[1], item.item_id), ButtonStyle.Success),
-        makeButton('Cancel', customId('shop', shopMatch[1]), ButtonStyle.Secondary),
-      )],
-    ));
+    return interaction.update(shopConfirmPayload(business, item));
   }
   return interaction.reply({ content: 'This business selection is no longer available.', ephemeral: true });
 }
@@ -2061,11 +2168,13 @@ async function handleBusinessModal(interaction, ctx) {
     if (!lock.acquired) {
       return interaction.reply({ content: 'This business is being updated. Wait a moment, then try again.', ephemeral: true });
     }
-    try {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    } catch (error) {
-      releaseBusinessBankruptcyLock(ctx.db, { businessId, token });
-      throw error;
+    if (!interaction.deferred && !interaction.replied) {
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      } catch (error) {
+        releaseBusinessBankruptcyLock(ctx.db, { businessId, token });
+        throw error;
+      }
     }
     try {
       const publishing = ctx.db.prepare(`
@@ -2221,7 +2330,7 @@ async function handleBusinessConfirmationButton(interaction, ctx) {
       itemId: purchaseMatch[2], idempotencyKey: interaction.id,
     });
     if (!result.ok) {
-      return interaction.update(businessManagerPayload('Shop Purchase', result.error));
+      return interaction.update(businessRatingNoticePayload('Shop Purchase', result.error));
     }
     const purchase = getBusinessShopPurchase(ctx.db, result.purchaseId);
     await interaction.update(businessPurchaseReceiptPayload(ctx.db, purchase));
@@ -2236,6 +2345,26 @@ async function handleBusinessConfirmationButton(interaction, ctx) {
 }
 
 async function handleBusinessButtonWithConfirmation(interaction, ctx) {
+  const businessRating = interaction.customId.match(/^gv:business:rate_button:([a-f0-9]{32}):([1-5])$/);
+  if (businessRating) {
+    const result = rateBusiness(ctx.db, {
+      businessId: businessRating[1],
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+      rating: Number(businessRating[2]),
+    });
+    await interaction.deferUpdate();
+    if (!result.ok) {
+      return interaction.editReply(businessRatingNoticePayload('Business Rating', result.error));
+    }
+    const listing = await tryRefreshBusinessListing(
+      interaction.client, ctx.db, businessRating[1], interaction.guildId,
+    );
+    return interaction.editReply(businessRatingNoticePayload(
+      'Business Rating',
+      `Thanks for rating this business. Its rating is now ${result.counts.ratingPercent}%.${listing.ok ? ' The public listing was refreshed.' : ` Listing update failed: ${listing.error}`}`,
+    ));
+  }
   const result = await handleBusinessConfirmationButton(interaction, ctx);
   if (result) return result;
   const shopMatch = interaction.customId.match(/^gv:business:shop:([a-f0-9]{32})$/);

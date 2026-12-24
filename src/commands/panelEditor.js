@@ -566,6 +566,11 @@ function createDraft(db, actorId, panelKey, now = new Date()) {
   if (reviewablePanelKeys.has(panelKey)) {
     data.reviewStyle = getPanelReviewSettings(db, config.SERVER_ID, panelKey).displayStyle;
   }
+  if (['business_listing', 'business_open'].includes(panelKey)) {
+    data.businessRatingStyle = getConfigValue(db, 'BUSINESS_RATING_STYLE') === 'dropdown'
+      ? 'dropdown'
+      : 'buttons';
+  }
   if (panelKey === 'social_update') {
     data.liveRatingStyle = getConfigValue(db, 'SOCIAL_YOUTUBE_LIVE_RATING_STYLE') === 'regular'
       ? 'regular'
@@ -692,6 +697,9 @@ function panelLayoutMenu(draft) {
     draft.panel_key === 'social_update'
       ? `YouTube LIVE: ${data.liveRatingStyle === 'regular' ? 'regular' : 'green meter'}`
       : '',
+    ['business_listing', 'business_open'].includes(draft.panel_key)
+      ? `Business ratings: ${data.businessRatingStyle === 'dropdown' ? 'dropdown' : 'star buttons'}`
+      : '',
   ].filter(Boolean).join(' • ');
   const imageDividerLabel = ['business_hub', 'business_listing'].includes(draft.panel_key)
     ? 'Image'
@@ -711,6 +719,12 @@ function panelLayoutMenu(draft) {
     options.push(
       { label: 'Rating design: Classic Stars', value: 'review_style_stars', default: data.reviewStyle !== 'bar' },
       { label: 'Rating design: Framed Meter', value: 'review_style_bar', default: data.reviewStyle === 'bar' },
+    );
+  }
+  if (['business_listing', 'business_open'].includes(draft.panel_key)) {
+    options.push(
+      { label: 'Business ratings: Five star buttons', value: 'business_rating_buttons', default: data.businessRatingStyle !== 'dropdown' },
+      { label: 'Business ratings: Dropdown', value: 'business_rating_dropdown', default: data.businessRatingStyle === 'dropdown' },
     );
   }
   if (draft.panel_key === 'social_update') {
@@ -939,11 +953,36 @@ function normalizeEditorV2Payload(interaction, draft, payload) {
   return payload;
 }
 
+function editorMessageIsV2(interaction) {
+  const messageFlags = interaction.message?.flags;
+  const messageFlagBits = Number(messageFlags?.bitfield ?? messageFlags ?? 0);
+  return Boolean(messageFlags?.has?.(MessageFlags.IsComponentsV2))
+    || Boolean(messageFlagBits & MessageFlags.IsComponentsV2)
+    || Boolean(interaction.message?.components?.some((component) => (
+      Number(component?.data?.type ?? component?.type) === 17
+    )));
+}
+
+async function clearLegacyEditorBeforeV2(interaction, payload) {
+  if (editorMessageIsV2(interaction) || !(payload?.flags & MessageFlags.IsComponentsV2)) return;
+  if (!interaction.deferred && !interaction.replied && typeof interaction.deferUpdate === 'function') {
+    await interaction.deferUpdate();
+    interaction.deferred = true;
+  }
+  if (typeof interaction.editReply === 'function') {
+    await interaction.editReply({ content: 'Updating editor...', embeds: [], components: [] });
+  }
+}
+
 async function editEditorReply(interaction, draft, payload) {
+  await clearLegacyEditorBeforeV2(interaction, payload);
   return interaction.editReply(normalizeEditorV2Payload(interaction, draft, payload));
 }
 
 async function updateEditorMessage(interaction, draft, payload) {
+  if (!editorMessageIsV2(interaction) && payload?.flags & MessageFlags.IsComponentsV2) {
+    return editEditorReply(interaction, draft, payload);
+  }
   const normalized = normalizeEditorV2Payload(interaction, draft, payload);
   return interaction.deferred && typeof interaction.editReply === 'function'
     ? interaction.editReply(normalized)
@@ -2194,13 +2233,13 @@ async function handlePanelEditorButton(interaction, ctx) {
   if (match[1] === 'position') {
     draft.data.headerImagePosition = draft.data.headerImagePosition === 'bottom' ? 'top' : 'bottom';
     saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
-    return interaction.update(normalizeEditorV2Payload(interaction, draft, editorPreview(draft, ctx.db)));
+    return updateEditorMessage(interaction, draft, editorPreview(draft, ctx.db));
   }
   if (match[1] === 'sections') return interaction.showModal(sectionsModal(draft));
   if (match[1] === 'cancel') {
     ctx.db.prepare('DELETE FROM panel_editor_drafts WHERE draft_id = ?').run(draft.draft_id);
     releaseEditLock(ctx.db, 'panel_editor', draft.panel_key, interaction.user.id);
-    return interaction.update({
+    return updateEditorMessage(interaction, draft, {
       flags: MessageFlags.IsComponentsV2,
       components: [new ContainerBuilder().setAccentColor(config.EMBED_COLORS.info)
         .addTextDisplayComponents(new TextDisplayBuilder().setContent('Panel customization cancelled. No saved configuration was changed.'))],
@@ -2312,6 +2351,21 @@ async function handlePanelEditorSelect(interaction, ctx) {
       await interaction.deferUpdate();
       interaction.deferred = true;
     }
+    const businessRatingStyle = {
+      business_rating_buttons: 'buttons',
+      business_rating_dropdown: 'dropdown',
+    }[option];
+    if (businessRatingStyle) {
+      if (!['business_listing', 'business_open'].includes(draft.panel_key)) {
+        return panelEditorSelectNotice(interaction, 'Business rating styles are only available in Business Listing and Business Open editors.');
+      }
+      setConfigValue(ctx.db, 'BUSINESS_RATING_STYLE', businessRatingStyle);
+      draft.data.businessRatingStyle = businessRatingStyle;
+      saveDraft(ctx.db, draft.draft_id, interaction.user.id, draft.data);
+      const preview = editorPreview(draft, ctx.db);
+      preview.content = `Business ratings saved as ${businessRatingStyle === 'buttons' ? 'five star buttons' : 'dropdown'}. The setting applies to businesses using the Panel Editor default.`;
+      return updateSelectionReply(draft, preview);
+    }
     const options = {
       title_divider_on: ['titleDividerEnabled', true],
       title_divider_off: ['titleDividerEnabled', false],
@@ -2386,10 +2440,19 @@ async function handlePanelEditorSelect(interaction, ctx) {
       embeds: [],
       components: [],
     });
-    return interaction.followUp({
-      ...preview,
-      flags: preview.flags | MessageFlags.Ephemeral,
-    });
+    try {
+      return await interaction.followUp({
+        ...preview,
+        flags: preview.flags | MessageFlags.Ephemeral,
+      });
+    } catch (error) {
+      console.error(`Could not open the ${panelKey} Panel Editor:`, error);
+      return interaction.editReply({
+        content: `Could not open the ${panelDefinitions[panelKey].label} editor. Please retry; the error has been logged.`,
+        embeds: [],
+        components: [],
+      });
+    }
   }
   return updateSelectionReply(draft, preview);
 }

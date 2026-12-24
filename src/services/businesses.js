@@ -883,12 +883,17 @@ function purchaseBusinessItem(db, { businessId, guildId, buyerId, itemId, quanti
     if (!Number.isSafeInteger(total) || total > ECONOMY_MAX_BALANCE) return { ok: false, error: 'That purchase exceeds the economy balance limit.' };
     const buyer = ensureEconomyAccount(db, buyerId, now);
     const account = db.prepare('SELECT * FROM business_accounts WHERE business_id = ?').get(businessId);
-    if (buyer.wallet_balance < total) return { ok: false, error: 'Your wallet does not have enough money.' };
+    if (buyer.wallet_balance + buyer.bank_balance < total) {
+      return { ok: false, error: 'Your combined wallet and bank balance does not have enough money.' };
+    }
     if (!account || account.balance + total > ECONOMY_MAX_BALANCE) return { ok: false, error: 'The business account cannot receive this payment right now.' };
-    const walletAfter = buyer.wallet_balance - total;
+    const walletPaid = Math.min(buyer.wallet_balance, total);
+    const bankPaid = total - walletPaid;
+    const walletAfter = buyer.wallet_balance - walletPaid;
+    const bankAfter = buyer.bank_balance - bankPaid;
     const businessBalance = account.balance + total;
-    db.prepare('UPDATE economy_accounts SET wallet_balance = ?, total_spent = total_spent + ? WHERE user_id = ?')
-      .run(walletAfter, total, buyerId);
+    db.prepare('UPDATE economy_accounts SET wallet_balance = ?, bank_balance = ?, total_spent = total_spent + ? WHERE user_id = ?')
+      .run(walletAfter, bankAfter, total, buyerId);
     db.prepare('UPDATE business_accounts SET balance = ?, updated_at = ? WHERE business_id = ?')
       .run(businessBalance, now, businessId);
     if (item.stock !== -1) {
@@ -906,7 +911,7 @@ function purchaseBusinessItem(db, { businessId, guildId, buyerId, itemId, quanti
       type: 'business_shop_purchase',
       amount: total,
       walletAfter,
-      bankAfter: buyer.bank_balance,
+      bankAfter,
       description: `Purchased ${item.name} from ${item.business_name}.`,
       metadata: { businessId, itemId, quantity, purchaseId },
       idempotencyKey,
@@ -921,7 +926,10 @@ function purchaseBusinessItem(db, { businessId, guildId, buyerId, itemId, quanti
     insertBusinessAudit(db, businessId, buyerId, 'shop_purchase_created', {
       purchaseId, itemId, itemName: item.name, quantity, total,
     }, now);
-    return { ok: true, purchaseId, item, quantity, total, walletAfter, businessBalance };
+    return {
+      ok: true, purchaseId, item, quantity, total, walletAfter, bankAfter,
+      walletPaid, bankPaid, businessBalance,
+    };
   })();
 }
 
@@ -1030,7 +1038,6 @@ function rateBusiness(db, { businessId, guildId, userId, rating }, now = new Dat
   if (!Number.isSafeInteger(rating) || rating < 1 || rating > 5) return { ok: false, error: 'Choose a rating from 1 to 5 stars.' };
   const business = getBusiness(db, businessId, guildId);
   if (!business) return { ok: false, error: 'That business is no longer available.' };
-  if (business.owner_id === userId) return { ok: false, error: 'Business owners cannot rate their own business.' };
   db.transaction(() => {
     db.prepare(`
       INSERT INTO business_ratings (business_id, user_id, rating, created_at, updated_at)
@@ -1040,6 +1047,23 @@ function rateBusiness(db, { businessId, guildId, userId, rating }, now = new Dat
     insertBusinessAudit(db, businessId, userId, 'rating_submitted', { rating }, now);
   })();
   return { ok: true, counts: businessCounts(db, businessId) };
+}
+
+function setBusinessRatingStyle(db, { businessId, ownerId, style }, now = new Date().toISOString()) {
+  if (!['default', 'buttons', 'dropdown'].includes(style)) {
+    return { ok: false, error: 'Choose the default rating style, star buttons, or dropdown.' };
+  }
+  const changed = db.transaction(() => {
+    const result = db.prepare(`
+      UPDATE businesses SET rating_style = ?, updated_at = ?
+      WHERE business_id = ? AND owner_id = ?
+    `).run(style, now, businessId, ownerId);
+    if (!result.changes) return false;
+    insertBusinessAudit(db, businessId, ownerId, 'rating_style_changed', { style }, now);
+    return true;
+  })();
+  if (!changed) return { ok: false, error: 'That business is unavailable or you do not own it.' };
+  return { ok: true, style };
 }
 
 module.exports = {
@@ -1080,6 +1104,7 @@ module.exports = {
   setBusinessJobActive,
   setBusinessShopItemActive,
   setBusinessStatus,
+  setBusinessRatingStyle,
   updateBusinessShopItem,
   updateBusinessProfile,
   validateProfile,

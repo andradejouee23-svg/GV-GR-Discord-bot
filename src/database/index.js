@@ -874,6 +874,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       custom_info TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'closed' CHECK(status IN ('open', 'closed')),
       revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
+      rating_style TEXT NOT NULL DEFAULT 'default' CHECK(rating_style IN ('default', 'buttons', 'dropdown')),
       public_channel_id TEXT,
       public_thread_id TEXT,
       public_message_id TEXT,
@@ -1777,6 +1778,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   const businessColumns = new Set(db.pragma('table_info(businesses)').map((column) => column.name));
   if (!businessColumns.has('employee_role_id')) {
     db.exec("ALTER TABLE businesses ADD COLUMN employee_role_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!businessColumns.has('rating_style')) {
+    db.exec("ALTER TABLE businesses ADD COLUMN rating_style TEXT NOT NULL DEFAULT 'default' CHECK(rating_style IN ('default', 'buttons', 'dropdown'))");
   }
   if (!panelEditorColumns.has('fields_json')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN fields_json TEXT NOT NULL DEFAULT '[]'");
   if (!panelEditorColumns.has('fields_replace')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN fields_replace INTEGER NOT NULL DEFAULT 0');

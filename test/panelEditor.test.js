@@ -275,6 +275,43 @@ test('business editor dropdowns acknowledge and render their selected business',
   }
 });
 
+test('business editor upgrades a legacy preview before editing it as Components V2', async (t) => {
+  const env = setup(t);
+  const business = createBusiness(env.db, {
+    guildId: config.SERVER_ID,
+    ownerId: managerId,
+    name: 'Legacy Preview Business',
+    logoUrl: 'https://example.com/logo.png',
+  });
+  assert.equal(business.ok, true, business.error);
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: 'gv:panel_editor:select',
+    values: ['business_listing'],
+    deferUpdate: async function deferUpdate() { this.deferred = true; },
+    editReply: async (payload) => payload,
+    followUp: async (payload) => payload,
+  }), { db: env.db });
+  const draftId = env.db.prepare("SELECT draft_id FROM panel_editor_drafts WHERE panel_key = 'business_listing'")
+    .get().draft_id;
+
+  const edits = [];
+  let acknowledged = false;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    customId: `gv:panel_editor:business:${draftId}`,
+    values: [business.business.business_id],
+    message: { flags: { bitfield: 0 }, embeds: [{}], components: [] },
+    deferUpdate: async () => { acknowledged = true; },
+    editReply: async (payload) => { edits.push(payload); return payload; },
+  }), { db: env.db });
+
+  assert.equal(acknowledged, true);
+  assert.equal(edits.length, 2, 'legacy content should be cleared before the V2 preview is sent');
+  assert.deepEqual(edits[0], { content: 'Updating editor...', embeds: [], components: [] });
+  assert.ok(edits[1].flags & MessageFlags.IsComponentsV2);
+  assert.equal('embeds' in edits[1], false);
+  assert.match(JSON.stringify(edits[1].components), /Legacy Preview Business/);
+});
+
 test('business editor can reset its unsaved draft and contact staff', async (t) => {
   const env = setup(t);
   let preview;
@@ -544,6 +581,17 @@ test('Business Open Announcement is editable separately and saves its announceme
   env.client.channels.fetch = async (id) => id === openChannelId ? channel : null;
   const draftId = env.db.prepare("SELECT draft_id FROM panel_editor_drafts WHERE panel_key = 'business_open'")
     .get().draft_id;
+  let ratingStylePreview;
+  await handlePanelEditorSelect(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: `gv:panel_editor:layout:${draftId}`,
+    values: ['business_rating_dropdown'],
+    deferUpdate: async function deferUpdate() { this.deferred = true; },
+    editReply: async (payload) => { ratingStylePreview = payload; return payload; },
+  }), { db: env.db });
+  assert.equal(getConfigValue(env.db, 'BUSINESS_RATING_STYLE'), 'dropdown');
+  assert.match(JSON.stringify(ratingStylePreview.components), /Business ratings saved as dropdown/);
+
   let channelPreview;
   await handlePanelEditorChannelSelect(managerInteraction(env, {
     guildId: config.SERVER_ID,
@@ -564,6 +612,21 @@ test('Business Open Announcement is editable separately and saves its announceme
   assert.equal(getConfigValue(env.db, 'BUSINESS_OPEN_ALERT_CHANNEL_ID'), openChannelId);
   assert.match(saved.content, /Business Open Announcement customization saved/);
   assert.deepEqual(saved.components, []);
+});
+
+test('Business Open Editor shows a retry message if its private panel cannot be delivered', async (t) => {
+  const env = setup(t);
+  const edits = [];
+  await handlePanelEditorSelect(managerInteraction(env, {
+    guildId: config.SERVER_ID,
+    customId: 'gv:panel_editor:select',
+    values: ['business_open'],
+    update: async () => {},
+    editReply: async (payload) => { edits.push(payload); return payload; },
+    followUp: async () => { throw new Error('Discord rejected the preview'); },
+  }), { db: env.db });
+  assert.match(edits.at(-1).content, /Could not open the Business Open Announcement editor/i);
+  assert.deepEqual(edits.at(-1).components, []);
 });
 
 test('older Panel Editor drafts cannot overwrite a newer saved version', async (t) => {

@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const Database = require('better-sqlite3');
-const { ChannelType } = require('discord.js');
+const { ChannelType, MessageFlags } = require('discord.js');
 const config = require('../config');
 const { createDatabase } = require('../src/database');
 const { setConfigValue } = require('../src/utils/discord');
@@ -31,6 +31,7 @@ const {
   releaseBusinessLock,
   removeBusinessShopItem,
   saveBusinessCustomFields,
+  setBusinessRatingStyle,
   setBusinessStatus,
   updateBusinessShopItem,
   updateBusinessProfile,
@@ -391,7 +392,7 @@ test('business panel actions are rendered in V2 containers with internal control
   }).ok, true);
 
   const assertV2Panel = (payload, requireControls = true) => {
-    assert.equal(payload.flags, 32768);
+    assert.ok(payload.flags & MessageFlags.IsComponentsV2);
     assert.equal(payload.components.length, 1);
     const serialized = serializedComponents(payload);
     assert.equal(serialized[0].type, 17);
@@ -812,7 +813,151 @@ test('business payroll charges owner wallet and shop purchases update balances a
   assert.equal(listBusinessShopItems(db, business.business_id).length, 0);
 });
 
-test('business shop orders have single-winner fulfillment, announcement claims, and reversible record hiding', (t) => {
+test('business shop purchase uses wallet then bank and permits owner ratings', (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  assert.equal(setBusinessStatus(db, {
+    businessId: business.business_id, guildId, ownerId, status: 'open',
+  }).ok, true);
+  const item = createBusinessShopItem(db, {
+    businessId: business.business_id, ownerId, name: 'Starter Tool', price: 10, stock: 1,
+  });
+  ensureEconomyAccount(db, buyerId);
+  db.prepare('UPDATE economy_accounts SET wallet_balance = 3, bank_balance = 20 WHERE user_id = ?').run(buyerId);
+
+  const purchase = purchaseBusinessItem(db, {
+    businessId: business.business_id, guildId, buyerId, itemId: item.item.item_id,
+    idempotencyKey: 'wallet-bank-shop-purchase',
+  });
+  assert.equal(purchase.ok, true, purchase.error);
+  assert.equal(purchase.walletPaid, 3);
+  assert.equal(purchase.bankPaid, 7);
+  assert.equal(purchase.walletAfter, 0);
+  assert.equal(purchase.bankAfter, 13);
+  assert.deepEqual(
+    db.prepare('SELECT wallet_balance, bank_balance FROM economy_accounts WHERE user_id = ?').get(buyerId),
+    { wallet_balance: 0, bank_balance: 13 },
+  );
+
+  const ownerRating = rateBusiness(db, {
+    businessId: business.business_id, guildId, userId: ownerId, rating: 5,
+  });
+  assert.equal(ownerRating.ok, true, ownerRating.error);
+  assert.equal(ownerRating.counts.ratingPercent, 100);
+  assert.equal(setBusinessRatingStyle(db, {
+    businessId: business.business_id, ownerId, style: 'dropdown',
+  }).ok, true);
+  assert.equal(db.prepare('SELECT rating_style FROM businesses WHERE business_id = ?')
+    .get(business.business_id).rating_style, 'dropdown');
+});
+
+test('business owner dashboard saves rating style and applies dropdown override', async (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  const sessionId = 'b'.repeat(12);
+  let styleMenu;
+  await handleBusinessButton({
+    customId: `gv:business:manage:${business.business_id}:${sessionId}:rating_style`,
+    guildId,
+    user: { id: ownerId },
+    reply: async (payload) => { styleMenu = payload; return payload; },
+  }, { db });
+  assert.match(JSON.stringify(styleMenu.components), /gv:business:rating_style/);
+
+  await handleBusinessSelect({
+    customId: `gv:business:rating_style:${business.business_id}:${sessionId}`,
+    guildId,
+    user: { id: ownerId },
+    values: ['dropdown'],
+    client: { channels: { fetch: async () => null } },
+    update: async (payload) => payload,
+  }, { db });
+  assert.equal(db.prepare('SELECT rating_style FROM businesses WHERE business_id = ?')
+    .get(business.business_id).rating_style, 'dropdown');
+
+  let ratingPanel;
+  const currentRevision = db.prepare('SELECT revision FROM businesses WHERE business_id = ?')
+    .get(business.business_id).revision;
+  await handleBusinessButton({
+    customId: `gv:business:do:${business.business_id}:rate:${currentRevision}`,
+    guildId,
+    user: { id: ownerId },
+    reply: async (payload) => { ratingPanel = payload; return payload; },
+  }, { db });
+  assert.match(JSON.stringify(ratingPanel.components), /gv:business:rate_select/);
+  assert.doesNotMatch(JSON.stringify(ratingPanel.components), /rate_button/);
+});
+
+test('shop selection stays in Components V2 and purchase receipts offer five star buttons', async (t) => {
+  const db = createEnvironment(t);
+  const business = createSampleBusiness(db);
+  assert.equal(setBusinessStatus(db, {
+    businessId: business.business_id, guildId, ownerId, status: 'open',
+  }).ok, true);
+  const item = createBusinessShopItem(db, {
+    businessId: business.business_id, ownerId, name: 'Test Purchase', price: 10, stock: 100,
+  });
+  ensureEconomyAccount(db, buyerId);
+  db.prepare('UPDATE economy_accounts SET wallet_balance = 3, bank_balance = 20 WHERE user_id = ?').run(buyerId);
+
+  let confirmation;
+  await handleBusinessSelect({
+    customId: `gv:business:shop_select:${business.business_id}`,
+    guildId,
+    user: { id: buyerId },
+    values: [item.item.item_id],
+    update: async (payload) => { confirmation = payload; return payload; },
+    reply: async (payload) => payload,
+  }, { db });
+  assert.ok(confirmation.flags & MessageFlags.IsComponentsV2);
+  assert.equal('embeds' in confirmation, false);
+  assert.match(JSON.stringify(confirmation.components), /shop_confirm/);
+
+  let receipt;
+  await handleBusinessButton({
+    customId: `gv:business:shop_confirm:${business.business_id}:${item.item.item_id}`,
+    guildId,
+    user: { id: buyerId },
+    id: 'shop-confirm-interaction',
+    client: {
+      users: {
+        fetch: async () => ({
+          send: async () => ({ id: 'order-message', channelId: 'order-channel' }),
+        }),
+      },
+    },
+    update: async (payload) => { receipt = payload; return payload; },
+  }, { db });
+  assert.ok(receipt.flags & MessageFlags.IsComponentsV2);
+  assert.equal('embeds' in receipt, false);
+  const purchase = db.prepare('SELECT purchase_id FROM business_shop_purchases WHERE item_id = ?')
+    .get(item.item.item_id);
+  assert.ok(purchase);
+
+  let ratingPanel;
+  await handleBusinessButton({
+    customId: `gv:business:purchase:rate:${purchase.purchase_id}`,
+    user: { id: buyerId },
+    reply: async (payload) => { ratingPanel = payload; return payload; },
+  }, { db });
+  const ratingButtons = nestedComponents(ratingPanel)
+    .filter((component) => component.type === 2 && component.emoji?.name === '⭐');
+  assert.deepEqual(ratingButtons.map((button) => button.label), ['1', '2', '3', '4', '5']);
+  let ratingConfirmation;
+  await handleBusinessButton({
+    customId: `gv:business:purchase:rate_button:${purchase.purchase_id}:5`,
+    guildId,
+    user: { id: buyerId },
+    client: { channels: { fetch: async () => null } },
+    deferUpdate: async () => {},
+    editReply: async (payload) => { ratingConfirmation = payload; return payload; },
+  }, { db });
+  assert.ok(ratingConfirmation.flags & MessageFlags.IsComponentsV2);
+  assert.equal(db.prepare('SELECT rating FROM business_ratings WHERE business_id = ? AND user_id = ?')
+    .get(business.business_id, buyerId).rating, 5);
+});
+
+test('business shop orders have single-winner fulfillment, announcement claims, and reversible record hiding', async (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
   assert.equal(setBusinessStatus(db, {
@@ -829,6 +974,15 @@ test('business shop orders have single-winner fulfillment, announcement claims, 
   });
   assert.equal(purchase.ok, true, purchase.error);
   assert.ok(purchase.purchaseId);
+
+  let hidePrompt;
+  await handleBusinessButton({
+    customId: `gv:business:purchase:order:hide:${purchase.purchaseId}`,
+    user: { id: ownerId },
+    update: async (payload) => { hidePrompt = payload; return payload; },
+  }, { db });
+  assert.ok(hidePrompt.flags & MessageFlags.IsComponentsV2);
+  assert.equal('embeds' in hidePrompt, false);
 
   const fulfillment = fulfillBusinessShopPurchase(db, {
     purchaseId: purchase.purchaseId, actorId: workerId,
@@ -1053,12 +1207,12 @@ test('fulfilled purchases publish once in the business forum and ratings refresh
     user: { id: buyerId },
     reply: async (payload) => { ratingPanel = payload; },
   }, { db });
-  const selectId = panelRows(ratingPanel).flatMap((row) => row.components)
-    .find((component) => component.type === 3).custom_id;
+  const ratingButton = panelRows(ratingPanel).flatMap((row) => row.components)
+    .find((component) => component.type === 2 && component.label === '5');
   let ratingReceipt;
-  await handleBusinessSelect({
-    customId: selectId,
-    values: ['5'],
+  await handleBusinessButton({
+    customId: ratingButton.custom_id,
+    guildId,
     user: { id: buyerId },
     client,
     deferUpdate: async () => {},
@@ -1284,7 +1438,9 @@ test('Open Announcement is a separate variable-driven panel and stale listing bu
     const db = createEnvironment(t);
     const business = createSampleBusiness(db);
     const openPanel = businessOpenPayload(db, business, 'Quick Start', { includeVariableGuide: true });
-    assert.doesNotThrow(() => businessOpenPayload(db, { ...business, logo_url: '' }, 'Quick Start'));
+    const noLogoOpenPanel = businessOpenPayload(db, { ...business, logo_url: '' }, 'Quick Start');
+    assert.doesNotThrow(() => JSON.stringify(noLogoOpenPanel.components.map((component) => component.toJSON())));
+    assert.doesNotMatch(JSON.stringify(noLogoOpenPanel.components), /"type":9/);
     assert.equal(openPanel.flags, 32768);
     const serialized = JSON.stringify(openPanel.components[0].toJSON());
     assert.match(serialized, /Greenville Market is Open/);
@@ -1457,7 +1613,8 @@ test('business owner confirms bankruptcy by exact name and removes linked public
     delete: async () => { deleted.thread = true; },
   };
   let response;
-  let deferred = false;
+  let deferred = true;
+  let deferCalls = 0;
   await handleBusinessModal({
     customId: modal.data.custom_id,
     guildId,
@@ -1469,11 +1626,13 @@ test('business owner confirms bankruptcy by exact name and removes linked public
       },
     },
     fields: { getTextInputValue: () => business.name },
-    deferReply: async () => { deferred = true; },
+    deferred: true,
+    deferReply: async () => { deferCalls += 1; },
     editReply: async (payload) => { response = payload; return payload; },
   }, { db });
 
   assert.equal(deferred, true);
+  assert.equal(deferCalls, 0);
   assert.deepEqual(deleted, { announcement: true, thread: true });
   assert.match(response.content, /filed for bankruptcy/i);
   assert.equal(db.prepare('SELECT 1 FROM businesses WHERE business_id = ?').get(business.business_id), undefined);

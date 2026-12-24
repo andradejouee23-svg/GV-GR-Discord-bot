@@ -73,6 +73,13 @@ function managerInteraction(customId, db, client) {
   };
 }
 
+function flattenComponents(components) {
+  return components.flatMap((component) => [
+    component,
+    ...flattenComponents(component.components ?? []),
+  ]);
+}
+
 test('management can create and edit a custom panel and save validated buttons', async (t) => {
   const db = openStore(t);
   setConfigValue(db, 'role_management', [managerRoleId]);
@@ -99,9 +106,9 @@ test('management can create and edit a custom panel and save validated buttons',
     ...managerInteraction('gv:custom_panel:select', db, client),
     values: [panel.panel_id],
   }, { db });
-  assert.ok(controls.components.flatMap((row) => row.components)
+  assert.ok(flattenComponents(controls.components)
     .some((button) => button.data.custom_id === `gv:custom_panel:guide:${panel.panel_id}`));
-  assert.ok(controls.components.flatMap((row) => row.components)
+  assert.ok(flattenComponents(controls.components)
     .some((button) => button.data.custom_id === `gv:custom_panel:delete:${panel.panel_id}`
       && button.data.label === 'Delete Panel'));
   const guide = await handleCustomPanelButton(managerInteraction(`gv:custom_panel:guide:${panel.panel_id}`, db, client), { db });
@@ -158,13 +165,31 @@ test('managing a custom panel acknowledges its dropdown before authorization', a
     response = payload;
     return payload;
   };
+  let editorPanel;
+  interaction.followUp = async (payload) => {
+    order.push('opened');
+    editorPanel = payload;
+    return payload;
+  };
   interaction.values = [panelId];
 
   await handleCustomPanelSelect(interaction, { db });
 
-  assert.deepEqual(order, ['acknowledged', 'authorization', 'updated']);
-  assert.ok(response.flags & MessageFlags.IsComponentsV2);
-  assert.equal('embeds' in response, false);
+  assert.deepEqual(order, ['acknowledged', 'authorization', 'updated', 'opened']);
+  assert.match(response.content, /editor opened/i);
+  assert.deepEqual(response.components, []);
+  assert.ok(editorPanel.flags & MessageFlags.IsComponentsV2);
+  assert.equal('embeds' in editorPanel, false);
+  assert.ok(flattenComponents(editorPanel.components)
+    .some((component) => component.data?.custom_id === `gv:custom_panel:guide:${panelId}`));
+
+  const failedFollowUp = managerInteraction('gv:custom_panel:select', db, {});
+  failedFollowUp.values = [panelId];
+  failedFollowUp.followUp = async () => { throw new Error('Discord rejected the editor panel'); };
+  let visibleError;
+  failedFollowUp.editReply = async (payload) => { visibleError = payload; return payload; };
+  await handleCustomPanelSelect(failedFollowUp, { db });
+  assert.match(visibleError.content, /Could not open the Test panel editor/i);
 });
 
 test('custom panel Add Action offers supported presets and saves a selected feature action', async (t) => {
@@ -250,8 +275,8 @@ test('custom panel Add Action offers supported presets and saves a selected feat
     ...managerInteraction(`gv:custom_panel:select`, db, client),
     values: [panelId],
   }, { db });
-  assert.ok(!panelControlPreview.components.flatMap((row) => row.components)
-    .some((button) => button.data.custom_id.includes(':versions:')));
+  assert.ok(!flattenComponents(panelControlPreview.components)
+    .some((button) => button.data?.custom_id?.includes(':versions:')));
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM custom_panel_versions WHERE panel_id = ?')
     .get(panelId).count, 0);
 
