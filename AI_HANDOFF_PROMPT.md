@@ -18,6 +18,28 @@ You are helping continue development of **GV GR Staff Bot**, a production Discor
 - Run the smallest relevant test first, then the full suite when the change could affect shared infrastructure. The project test command is `npm test` (`node --test`); Node.js 20+ is required.
 - Do not put credentials, tokens, private keys, or real secrets in source, tests, documentation, or tool output.
 
+### Immediate handoff: current state and priorities
+
+The current worktree already contains uncommitted changes. **Do not reset, overwrite, or discard them.** Before this handoff document was edited, these four code/test files were modified:
+
+- `src/commands/businesses.js`
+- `src/services/businesses.js`
+- `test/businesses.test.js`
+- `test/panelEditor.test.js`
+
+Those changes add owner-dashboard support contact, green Shop actions, worker access to pending shop orders and fulfillment, and improved purchase availability messages/order-notification refresh. The existing custom-panel Add Action presets and Action Guide were verified; no changes were needed there. Inspect the actual diff before continuing because this note can become stale.
+
+Most recent validation of that work: `npm test` reported **339 passing, 0 failing**; the focused business/custom-panel/Panel Editor run reported **118 passing, 0 failing**; `git diff --check` passed. These are automated tests only, not a live Discord test or deployment.
+
+Outstanding user-reported items to keep visible:
+
+1. The user wants the business listing forum post image to use the **business logo**, not the banner. Current code uses the banner/header as the first large gallery image and the logo as the small thumbnail in the business-information section. Do not claim the forum-cover behavior is fixed. Confirm which image should be the large forum cover before changing the layout: a square logo may be enlarged/cropped where the banner currently appears.
+2. The user wants customizable actions for each business's worker/shop panels. The existing Custom Panel Editor has shared, allowlisted action presets and an Action Guide, but that is not the same as per-business worker/shop actions. This design remains unresolved; ask whether to bind an existing custom panel to each business or create separate business-specific action lists before implementing it.
+3. Earlier reports of bankruptcy filing leaving the interaction stuck on “GV GR is thinking,” a business purchase saying an active/in-stock item is unavailable, and business-panel editor selections not opening must be treated as issues to verify—not as live-tested fixes. Exercise each route and check prompt acknowledgment, persistence, permissions, and failure feedback.
+4. The user's latest message referenced `src/index.js`; central button/select/modal dispatch is important to verify when diagnosing a route, but `src/index.js` was not modified in the current work.
+
+No new log text accompanied the latest handoff request. Sanitized historical error signatures and the relevant investigation notes are recorded under **Discord error history** below. Never copy interaction webhook URLs/tokens or other credentials from raw logs into this file or another report.
+
 ### Project at a glance
 
 - Runtime: Node.js 20+, Discord.js 14, SQLite through `better-sqlite3`; package scripts are `npm start` and `npm test`.
@@ -30,6 +52,19 @@ You are helping continue development of **GV GR Staff Bot**, a production Discor
 - Feature code is usually in `src/commands/`; reusable business/economy/clock logic lives in `src/services/`; focused tests are in `test/`.
 - The current repository includes staff operations, sessions/events, Universal Forms and tests, vehicle registration and insurance, citations/Police Dashboard, Economy and games, Town Jobs/payroll, social-media updates, custom panels, giveaways, business management, moderation/report workflows, reminders, safety controls, and emergency recovery. Read the relevant module and README before assuming behavior.
 
+### Panel appearance and interaction conventions
+
+Use the current implementation in `src/commands/panelEditor.js`, `src/commands/businesses.js`, and nearby tests as the source of truth. The owner repeatedly asks for controls to be **inside one panel**, separated into clear groups, with short but understandable labels.
+
+- For Components V2 panels, use a `ContainerBuilder` with a deliberate accent color, a `TextDisplayBuilder` `##` heading, concise explanatory text, small separators between title/details/actions, and action rows inside the container unless that panel intentionally supports outside buttons. Use a `SectionBuilder` thumbnail only when a valid image URL exists; fall back to text when the logo is absent/invalid.
+- Keep buttons and selects visually grouped with their related content. Prefer concise action labels with familiar emoji; do not duplicate actions with two buttons that perform the same thing. Use green/success for positive actions such as Shop, blue/primary for normal navigation, neutral/secondary for back/cancel, and red/danger for destructive actions.
+- Business Hub and Business Listing default to blue (`#4388D1`); Business Open defaults to green (`#36A765`). Other template defaults (for example Staff Duty/Town Jobs purple, Economy blue, warning/giveaway gold, social red or Twitch purple) are defined in `panelDefinitions`; do not invent a second color map.
+- A public business listing and an Open-in-Current-Session announcement are separate panels and workflows. A listing publishes/updates a forum thread; an open announcement goes to the configured business-open alert channel for the active RP session. Do not conflate their destinations or actions.
+- Business listing composition currently puts the configured banner/header in the first `MediaGallery`, then the title/body, a divider, and business details with the logo as a thumbnail when valid; rating and configured buttons follow. The forum preview uses the first gallery image. This explains the user's logo-versus-banner report; resolve it deliberately rather than swapping fields without checking the preview consequence.
+- Business owner and worker/order screens are private. Keep owner support in the owner dashboard, not on the public listing. The worker flow includes pending orders and fulfillment; purchase/order details should retain business identity and must not expose private buyer/staff controls publicly.
+- Custom Panel Editor management screens may use legacy embeds/action rows, while saved/public panels may use Components V2. A single message payload must never combine `MessageFlags.IsComponentsV2` with legacy `content` or `embeds`.
+- Discord limits still apply: at most five action rows/components rows per message and at most five rows in a modal. Keep modal input within that limit; put navigation/action controls in the panel instead of adding modal rows.
+
 ### Business system: what it does
 
 The business feature is an additive system for civilian-owned businesses. It is designed to work through the existing Panel Editor and SQLite, rather than replacing older panels or economy/shop systems.
@@ -37,20 +72,22 @@ The business feature is an additive system for civilian-owned businesses. It is 
 **Member-facing entry and public listings**
 
 1. Management configures and publishes the **Business Create / Manage Hub** from `/panel-editor`. It is a reusable panel in a text or announcement channel with **Create a Business** and **Manage My Business** buttons.
-2. A member can own up to three businesses per server. Business names are normalized and unique within that server. A new profile requires a public HTTPS banner; the logo is optional.
-3. Members create and edit their profile through private modals and a private owner dashboard. The banner is the forum post's large image; the optional logo is displayed as a thumbnail beside the owner/business information.
+2. A member can own up to three businesses per server. Business names are normalized and unique within that server. A new profile requires a valid public HTTPS logo; a banner is optional.
+3. Members create and edit their profile through private modals and a private owner dashboard. **The logo is required and the banner is optional** in the current create flow. Both image URLs, when supplied, must be public HTTPS URLs. The banner is the forum post's large image; the logo is displayed as a thumbnail beside the owner/business information.
 4. The **Public Business Listing** template is customized in `/panel-editor` and targets a forum. A business owner can publish or refresh their own listing. Existing forum threads are edited when possible; a new forum post is created when there is no usable saved thread. Saving shared listing-template settings refreshes existing published listings.
 5. A public listing shows the editable template text plus business profile data, owner, industry/location, open/closed state, active employee count, rating percentage, logo/banner, custom information, and configured action buttons. The editor can preview a selected business.
 
 **Owner and worker features**
 
-- An owner dashboard can edit profile/images, set open/closed status, configure up to five custom public information fields and up to five public buttons, manage jobs and applications, manage employees and payroll, manage shop items, deposit wallet funds into the separate business account, notify employees that opening is soon, announce the business in the active RP session, and publish/refresh the listing.
+- An owner dashboard can edit profile/images, set open/closed status, configure up to five custom public information fields and up to five public buttons, manage jobs and applications, manage employees and payroll, manage shop items, deposit wallet funds into the separate business account, notify employees that opening is soon, announce the business in the active RP session, publish/refresh the listing, and contact staff for support. Contact Staff belongs in the private owner dashboard, not on the public listing.
 - The supported public action types are `apply`, `worker`, `shop`, and an HTTPS `link`. Arbitrary executable actions are not supported. If no custom rate action exists, the listing adds a rating button.
 - Each business can have up to 25 jobs and 25 shop items. Jobs have position counts and a configured salary amount. Owners review applications; acceptance is constrained by available job positions. The business and job must be open/active for applications, and the business must be open for shop purchases.
-- Applications are reviewed by the business owner. Accepted applicants become active employees. The Worker Panel is private and is available only to approved, active employees.
+- Applications are reviewed by the business owner. Accepted applicants become active employees. The Worker Panel is private; owner, approved active employees, configured employee roles, and management admins have access where the relevant handler allows it. Check authorization in the handler, not just which buttons are shown.
 - Payroll is manually initiated by the owner; it is not an automatic job salary schedule. A paycheck charges the owner's Economy wallet first, then the bank for any shortfall. If the combined wallet and bank balances are insufficient, reject the entire payment without changing either balance and explain the amount still needed. The paycheck is credited to the employee's wallet and recorded in both Economy transaction histories plus the business payroll ledger. Prevent duplicate processing with the interaction idempotency key. Deposited funds and shop sales remain in the separate business account; they are not the source of payroll. The business and Economy balance ceiling is 50,000,000,000. Shop purchases debit a buyer's Economy wallet, decrement limited stock, credit the business account, and write ledger/economy transaction records. Stock `-1` means unlimited; `0` means sold out.
 - Members can submit one 1–5-star rating per business and later update it. The displayed rating is the average expressed as a percentage.
-- **Open in Current Session** requires an active RP session and publishes a Components V2 announcement in the configured Business Hub channel, with business details and view/apply/shop buttons.
+- Shop uses a green action button when active items exist. A purchase sends owner/active-worker order panels by DM; workers can open Pending Orders, select an order, and use the fulfillment controls. Fulfillment/hide/publish state is synchronized to saved order notifications, with a single-winner claim for contested actions. Verify delivery and missing/closed/out-of-stock cases separately; a successful purchase transaction and a failed DM are different outcomes.
+- **Open in Current Session** requires an active RP session and publishes a Components V2 announcement in the configured business-open alert channel, with business details and view/apply/shop buttons. It is distinct from forum listing publication.
+- Bankruptcy is a separate business lifecycle action. It must acknowledge promptly, prevent conflicting edits/orders, remove or close the business and its related records according to the established service transaction, and report Discord-side cleanup failures explicitly. Do not assume the historical “thinking” timeout is fixed without exercising the interaction path.
 - Employees can be notified by DM. A failed DM does not imply the profile or status update failed; inspect the user-facing result and logs.
 
 **Business concurrency and persistence**
@@ -63,7 +100,7 @@ The business feature is an additive system for civilian-owned businesses. It is 
 - Tests: `test/businesses.test.js`.
 - Business-specific settings include the hub text-channel/message IDs and listing forum configuration; inspect Panel Editor/config persistence before changing them.
 - Owner edit sessions use an expiring business lock (about ten minutes) so a second editor is asked to wait. Profile writes also use a revision check so stale forms cannot silently overwrite a newer profile. Publish locks prevent overlapping listing publications. Keep both safeguards intact.
-- Public listing order: business profile facts first; additional business/template text follows on the left with the square business logo thumbnail on the right; rating comes next, then the configured divider and action buttons. The configurable banner remains the listing's large image. Do not mix up `business_banner_url` with `business_logo_url` or move the logo into the banner slot.
+- Public listing order: optional banner gallery, title, template/business description, divider, then owner/industry/location/status/employees/jobs/rating/custom information with the square business logo thumbnail on the right when valid; rating controls and configured action buttons follow. The configurable banner remains the large image. Do not mix up `business_banner_url` with `business_logo_url` or move the logo into the banner slot without confirming the forum-cover behavior.
 - Balance, stock, hiring/application capacity, awards, and other contested writes should remain transactional/idempotent where the existing service uses that pattern. Do not move multi-step money operations outside their transaction.
 - When a successful business change should affect the listing, refresh the saved listing and report any refresh failure separately from the already-saved profile/status change.
 
@@ -105,6 +142,16 @@ Use this as a map, not a substitute for reading the relevant implementation and 
 - Network calls (Discord DMs, message edits, role assignment, external social APIs) cannot share a SQLite transaction. Persist intent/state before or after network calls according to the existing idempotent retry design; do not hold SQLite transactions open across `await`.
 - Keep private replies private, avoid accidental role/user mentions, and preserve `allowedMentions` behavior where the code already restricts pings.
 
+### Discord error history from the user's deployment logs
+
+These are sanitized signatures from logs supplied earlier in the conversation; no raw interaction URLs, webhook tokens, or credentials are retained here.
+
+- `50035 Invalid Form Body` with `embeds[MESSAGE_CANNOT_USE_LEGACY_FIELDS_WITH_COMPONENTS_V2]` occurred when the Panel Editor selected a business template and updated/edited a V2 message while carrying legacy embed fields. The reported path included `handlePanelEditorSelect` in `src/commands/panelEditor.js`. Keep the editor response consistent with the existing V2/legacy transition helper (`editorMessageIsV2`, `clearLegacyEditorBeforeV2`, `editEditorReply`); test both selecting a V2 preview and upgrading an existing legacy preview.
+- `CombinedError` from `SectionBuilder.toJSON` expected a `ButtonBuilder` or `ThumbnailBuilder` but received `undefined`; a related `ThumbnailBuilder.setURL` error rejected an empty URL. These came from a business panel with missing/empty logo media. Validate image URLs and use a plain text section when no valid logo exists; never construct an empty thumbnail accessory.
+- A Discord modal validation error reported that components must be five or fewer. Keep modal rows under Discord's five-row limit; move action controls out of the modal.
+- The user also reported timeouts/“GV GR didn't respond” or a select menu that stayed selected without opening the editor, plus active shop items reported unavailable. Those reports did not include enough trace data to establish a separate root cause. Check `src/index.js` routing, ensure the handler acknowledges before slow work, and add a focused test for the exact selected custom ID and resulting payload/error path.
+- The latest request did not include new logs; do not imply any log from a different session was inspected. If a fresh log is provided, redact credentials and interaction webhook tokens before quoting or documenting it.
+
 ### Testing and completion checklist
 
 1. Inspect the worktree and the exact code path before editing.
@@ -116,7 +163,9 @@ Use this as a map, not a substitute for reading the relevant implementation and 
 
 ### Current handoff note
 
-The latest full-suite result for this work was **295 tests passing, 0 failing**; the focused business and Economy regression run passed **42 tests**. Syntax checks and `git diff --check` also passed. These tests do not verify live Discord interactions, permissions, forum previews, external APIs, or production deployment. Prior work included changes to other delicate systems (custom panels, staff announcements, Economy, social updates, vehicles/forms, and panel rendering), so inspect the current worktree and nearby tests instead of assuming only business files are modified.
+The latest full-suite result for the current business/shop work was **339 tests passing, 0 failing**. The focused business, custom-panel, and Panel Editor run passed **118 tests**, and `git diff --check` passed. Re-run tests against the actual current checkout before relying on those counts. No live Discord interaction, production forum post, permissions behavior, deployment, or external API was tested.
+
+Preserve and inspect the four existing uncommitted business/test files listed at the top before making another change. The immediate unresolved product question is how per-business worker/shop custom actions should attach to the existing allowlisted Custom Panel Editor. The forum cover image (banner vs. logo) also needs a deliberate choice. Do not use the broad user request as permission to rewrite unrelated panels. For panel selection regressions, test `business_hub`, `business_listing`, and `business_open` through the actual Panel Editor selection route, confirm the interaction is acknowledged, and assert the returned V2 payload has no legacy `embeds` field.
 
 ---
 

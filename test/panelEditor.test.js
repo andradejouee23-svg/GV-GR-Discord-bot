@@ -531,7 +531,7 @@ test('business-specific fields and buttons edit only the selected business and r
     customId: fieldsModal.data.custom_id,
     fields: { getTextInputValue: (key) => ({
       fields: 'Phone | 555-0100\nHours | Daily',
-      actions: 'Apply | 📝 | primary | apply\nContact Staff | 🎫 | secondary | contact',
+      actions: 'Apply | 📝 | primary | apply\nShop | 🛍️ | success | shop',
     })[key] },
     reply: async (payload) => { response = payload; return payload; },
   }), { db: env.db });
@@ -546,7 +546,7 @@ test('business-specific fields and buttons edit only the selected business and r
     SELECT label, action_type FROM business_panel_actions WHERE business_id = ? ORDER BY position
   `).all(business.business.business_id), [
     { label: 'Apply', action_type: 'apply' },
-    { label: 'Contact Staff', action_type: 'contact' },
+    { label: 'Shop', action_type: 'shop' },
   ]);
 
   let staleResponse;

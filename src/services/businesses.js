@@ -122,7 +122,7 @@ function createBusiness(db, { guildId, ownerId, ...profile }, now = new Date().t
   const defaults = [
     ['Apply for a Job', '📝', 'primary', 'apply', ''],
     ['Worker Panel', '👷', 'secondary', 'worker', ''],
-    ['Contact Staff', '🎫', 'secondary', 'contact', ''],
+    ['Shop', '🛍️', 'success', 'shop', ''],
   ];
   try {
     const result = db.transaction(() => {
@@ -247,12 +247,6 @@ function createDemoBusinesses(db, { guildId, ownerId }, now = new Date().toISOSt
           fields: definition.fields,
         }, now);
         if (!fields.ok) throw new Error(`DEMO_BUSINESS_SETUP:${fields.error}`);
-        const addShopAction = db.prepare(`
-          INSERT INTO business_panel_actions
-            (business_id, position, label, emoji, style, action_type, action_value)
-          VALUES (?, 3, 'Shop', '🛍️', 'secondary', 'shop', '')
-        `);
-        addShopAction.run(business.business_id);
         for (const job of definition.jobs) {
           const result = createBusinessJob(db, { businessId: business.business_id, ownerId, ...job }, now);
           if (!result.ok) throw new Error(`DEMO_BUSINESS_SETUP:${result.error}`);
@@ -876,9 +870,15 @@ function purchaseBusinessItem(db, { businessId, guildId, buyerId, itemId, quanti
       FROM business_shop_items i JOIN businesses b ON b.business_id = i.business_id
       WHERE i.item_id = ? AND i.business_id = ? AND b.guild_id = ? AND i.deleted = 0
     `).get(itemId, businessId, guildId);
-    if (!item || !item.active || item.business_status !== 'open') return { ok: false, error: 'This business item is not available right now.' };
+    if (!item) return { ok: false, error: 'This item is no longer in this business shop.' };
+    if (!item.active) return { ok: false, error: 'This shop item is closed and cannot be purchased.' };
+    if (item.stock !== -1 && item.stock < quantity) {
+      return { ok: false, error: 'There is not enough stock to complete that purchase.' };
+    }
+    if (item.business_status !== 'open') {
+      return { ok: false, error: 'This business shop is closed. The owner must open the business before purchases can be made.' };
+    }
     if (item.owner_id === buyerId) return { ok: false, error: 'Business owners cannot buy items from their own shop.' };
-    if (item.stock !== -1 && item.stock < quantity) return { ok: false, error: 'There is not enough stock to complete that purchase.' };
     const total = item.price * quantity;
     if (!Number.isSafeInteger(total) || total > ECONOMY_MAX_BALANCE) return { ok: false, error: 'That purchase exceeds the economy balance limit.' };
     const buyer = ensureEconomyAccount(db, buyerId, now);
@@ -943,6 +943,19 @@ function getBusinessShopPurchase(db, purchaseId) {
     JOIN businesses b ON b.business_id = p.business_id
     WHERE p.purchase_id = ?
   `).get(purchaseId);
+}
+
+function listBusinessShopPurchases(db, businessId, { pendingOnly = true } = {}) {
+  return db.prepare(`
+    SELECT p.purchase_id, p.buyer_id, p.quantity, p.total, p.created_at,
+      p.fulfilled_at, i.name AS item_name
+    FROM business_shop_purchases p
+    JOIN business_shop_items i ON i.item_id = p.item_id
+    WHERE p.business_id = ? AND p.deleted_at IS NULL
+      ${pendingOnly ? 'AND p.fulfilled_at IS NULL' : ''}
+    ORDER BY p.created_at DESC
+    LIMIT 25
+  `).all(businessId);
 }
 
 function fulfillBusinessShopPurchase(db, { purchaseId, actorId }, now = new Date().toISOString()) {
@@ -1089,6 +1102,7 @@ module.exports = {
   insertBusinessAudit,
   listBusinessesForOwner,
   listBusinessJobs,
+  listBusinessShopPurchases,
   listBusinessShopItems,
   makeId,
   normalizeImageUrl,

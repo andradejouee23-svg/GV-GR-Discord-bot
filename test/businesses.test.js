@@ -23,6 +23,7 @@ const {
   fundBusiness,
   listBusinessShopItems,
   getBusinessShopPurchase,
+  listBusinessShopPurchases,
   fulfillBusinessShopPurchase,
   hideBusinessShopPurchase,
   payBusinessEmployee,
@@ -322,51 +323,59 @@ test('Business Hub creates the confirmed demo pair for the clicking user', async
   assert.match(panelText(dashboard), /Owner Dashboard/);
 });
 
-test('business panel supports Contact Staff and routes it to support tickets', async (t) => {
+test('business support is in the owner dashboard, not the public listing', async (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
   const defaultActions = db.prepare(`
-    SELECT position, label, action_type FROM business_panel_actions
+    SELECT position, label, action_type, style FROM business_panel_actions
     WHERE business_id = ? ORDER BY position
   `).all(business.business_id);
   assert.deepEqual(defaultActions.map(({ label, action_type }) => [label, action_type]), [
     ['Apply for a Job', 'apply'],
     ['Worker Panel', 'worker'],
-    ['Contact Staff', 'contact'],
+    ['Shop', 'shop'],
   ]);
+  assert.equal(defaultActions[2].style, 'success');
 
-  const parsedActions = parseBusinessActions('Contact Staff | 🎫 | secondary | contact');
-  assert.ok(parsedActions.actions);
-  assert.equal(saveBusinessCustomFields(db, {
-    businessId: business.business_id, ownerId, fields: [],
-  }).ok, true);
-  assert.equal(saveBusinessActions(db, business.business_id, ownerId, parsedActions.actions).ok, true);
-  assert.deepEqual(db.prepare(`
-    SELECT label, action_type FROM business_panel_actions
-    WHERE business_id = ? ORDER BY position
-  `).all(business.business_id), [{ label: 'Contact Staff', action_type: 'contact' }]);
+  assert.match(parseBusinessActions('Contact Staff | 🎫 | secondary | contact').error, /apply, worker, shop/);
+  const listing = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
+  assert.ok(!panelRows(listing).flatMap((row) => row.components)
+    .some((button) => button.label === 'Contact Staff'));
 
   const customPanels = require('../src/commands/customPanels');
   const originalOpenSupportTicket = customPanels.openSupportTicket;
   let ticketContext;
+  let supportOpened = false;
   customPanels.openSupportTicket = async (interaction, context) => {
     ticketContext = { interaction, context };
+    supportOpened = true;
     return 'support ticket opened';
   };
   try {
     let result;
     const interaction = {
-      customId: `gv:business:action:${business.business_id}:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}:0`,
+      customId: 'gv:business:manage',
       guildId,
-      user: { id: workerId },
+      user: { id: ownerId },
       reply: async (payload) => { result = payload; return payload; },
     };
+    await handleBusinessButton(interaction, { db });
+    const supportButton = panelRows(result).flatMap((row) => row.components)
+      .find((button) => button.label === 'Contact Staff');
+    assert.ok(supportButton, 'the owner dashboard contains Contact Staff');
     const ctx = { db };
-    const output = await handleBusinessButton(interaction, ctx);
-    assert.equal(ticketContext.interaction, interaction);
+    const ownerSupportInteraction = {
+      customId: supportButton.custom_id,
+      guildId,
+      user: { id: ownerId },
+      reply: async (payload) => payload,
+    };
+    const output = await handleBusinessButton(ownerSupportInteraction, ctx);
+    assert.equal(ticketContext.interaction, ownerSupportInteraction);
     assert.equal(ticketContext.context, ctx);
     assert.equal(output, 'support ticket opened');
-    assert.equal(result, undefined);
+
+    assert.equal(supportOpened, true);
   } finally {
     customPanels.openSupportTicket = originalOpenSupportTicket;
   }
@@ -410,6 +419,9 @@ test('business panel actions are rendered in V2 containers with internal control
     reply: async (payload) => { dashboard = payload; return payload; },
   }, { db });
   assertV2Panel(dashboard);
+  const dashboardSupport = panelRows(dashboard).flatMap((row) => row.components)
+    .find((button) => button.label === 'Contact Staff');
+  assert.ok(dashboardSupport, 'the owner dashboard contains private staff support');
 
   let workerPanel;
   await handleBusinessButton({
@@ -420,6 +432,8 @@ test('business panel actions are rendered in V2 containers with internal control
   assertV2Panel(workerPanel);
   assert.ok(panelRows(workerPanel).flatMap((row) => row.components)
     .some((button) => button.label === 'Contact Staff'));
+  assert.ok(panelRows(workerPanel).flatMap((row) => row.components)
+    .some((button) => button.label === 'Pending Orders'));
 
   for (const action of ['apply', 'shop', 'rate']) {
     let panel;
@@ -430,6 +444,10 @@ test('business panel actions are rendered in V2 containers with internal control
     }, { db });
     assertV2Panel(panel);
   }
+  const publicListing = businessPublicPayload(db, business.business_id, { variables: { guild_id: guildId } });
+  const publicButtons = panelRows(publicListing).flatMap((row) => row.components);
+  assert.ok(publicButtons.some((button) => button.label === 'Shop' && button.style === 3));
+  assert.ok(!publicButtons.some((button) => button.label === 'Contact Staff'));
   let applyPanel;
   await handleBusinessButton({
     customId: `gv:business:do:${business.business_id}:apply:${db.prepare('SELECT revision FROM businesses WHERE business_id = ?').get(business.business_id).revision}`,
@@ -502,6 +520,7 @@ test('business action migration preserves existing actions and enables Contact S
   assert.deepEqual(historical.map(({ label, action_type }) => [label, action_type]), [
     ['Apply for a Job', 'apply'],
     ['Worker Panel', 'worker'],
+    ['Shop', 'shop'],
   ]);
   assert.equal(db.prepare(`
     SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'business_panel_actions'
@@ -618,7 +637,7 @@ test('business shop items can be edited and removed without deleting purchase hi
     .get(created.item.item_id).count, 1);
   assert.match(purchaseBusinessItem(db, {
     businessId: business.business_id, guildId, buyerId, itemId: created.item.item_id, idempotencyKey: 'removed-item',
-  }).error, /not available/);
+  }).error, /no longer in this business shop/);
 });
 
 test('business owner shop selection opens edit and delete controls', async (t) => {
@@ -800,7 +819,7 @@ test('business payroll charges owner wallet and shop purchases update balances a
   assert.equal(purchaseBusinessItem(db, {
     businessId: business.business_id, guildId: `${guildId}-other`,
     buyerId, itemId: item.item.item_id, quantity: 1, idempotencyKey: 'cross-guild-purchase',
-  }).error, 'This business item is not available right now.');
+  }).error, 'This item is no longer in this business shop.');
   assert.equal(purchaseBusinessItem(db, {
     businessId: business.business_id, guildId, buyerId, itemId: item.item.item_id, quantity: 2, idempotencyKey: 'purchase-test',
   }).total, 40);
@@ -1099,16 +1118,51 @@ test('business purchase confirmation sends a receipt and synchronized owner/work
   const purchaseId = db.prepare('SELECT purchase_id FROM business_shop_purchases').get().purchase_id;
   assert.equal(panelText(sentMessages.get(`dm-${ownerId}:order-${ownerId}`).payload).includes('Awaiting fulfillment'), true);
   assert.equal(panelText(sentMessages.get(`dm-${workerId}:order-${workerId}`).payload).includes('Awaiting fulfillment'), true);
+  assert.equal(listBusinessShopPurchases(db, business.business_id).length, 1);
 
+  const revision = db.prepare('SELECT revision FROM businesses WHERE business_id = ?')
+    .get(business.business_id).revision;
   let workerPanel;
   await handleBusinessButton({
-    customId: `gv:business:purchase:order:fulfill:${purchaseId}`,
+    customId: `gv:business:do:${business.business_id}:worker:${revision}`,
+    guildId,
+    user: { id: workerId },
+    reply: async (payload) => { workerPanel = payload; },
+  }, { db });
+  const ordersButton = panelRows(workerPanel).flatMap((row) => row.components)
+    .find((button) => button.label === 'Pending Orders');
+  let ordersPanel;
+  await handleBusinessButton({
+    customId: ordersButton.custom_id,
+    guildId,
+    user: { id: workerId },
+    reply: async (payload) => { ordersPanel = payload; },
+  }, { db });
+  const orderSelect = nestedComponents(ordersPanel)
+    .find((component) => component.type === 3 && component.custom_id.includes('worker_orders_select'));
+  assert.ok(orderSelect);
+  let workerOrder;
+  await handleBusinessSelect({
+    customId: orderSelect.custom_id,
+    guildId,
+    user: { id: workerId },
+    values: [purchaseId],
+    update: async (payload) => { workerOrder = payload; },
+  }, { db });
+  const fulfillButton = panelRows(workerOrder).flatMap((row) => row.components)
+    .find((button) => button.label === 'Fulfill Order');
+  assert.ok(fulfillButton);
+  await handleBusinessButton({
+    customId: fulfillButton.custom_id,
+    guildId,
     user: { id: workerId },
     client,
+    message: { id: 'ephemeral-worker-order-panel' },
     update: async (payload) => { workerPanel = payload; },
   }, { db });
   assert.match(panelText(workerPanel), /Fulfilled by/);
   assert.match(panelText(sentMessages.get(`dm-${ownerId}:order-${ownerId}`).payload), /Fulfilled by/);
+  assert.match(panelText(sentMessages.get(`dm-${workerId}:order-${workerId}`).payload), /Fulfilled by/);
   assert.equal(getBusinessShopPurchase(db, purchaseId).fulfilled_by, workerId);
 });
 
