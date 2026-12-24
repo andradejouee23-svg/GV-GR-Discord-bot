@@ -166,12 +166,17 @@ function businessVariables(db, business, customFieldsOverride = null) {
 }
 
 function publicActionRows(db, businessId, revision, preview = false) {
-  const hasShopItems = listBusinessShopItems(db, businessId).length > 0;
+  const openJobCount = db.prepare(`
+    SELECT COUNT(*) AS count FROM business_jobs
+    WHERE business_id = ? AND active = 1
+  `).get(businessId).count;
   const actions = db.prepare(`
     SELECT * FROM business_panel_actions
     WHERE business_id = ? ORDER BY position LIMIT 5
   `).all(businessId).filter((action) => (
-    action.action_type !== 'contact' && (action.action_type !== 'shop' || hasShopItems)
+    action.action_type !== 'contact'
+      && (action.action_type !== 'apply' || openJobCount > 0)
+      && (action.action_type !== 'shop' || listBusinessShopItems(db, businessId).length > 0)
   ));
   const buttons = actions.map((action) => {
     const style = action.action_type === 'shop'
@@ -187,7 +192,7 @@ function publicActionRows(db, businessId, revision, preview = false) {
     else button.setCustomId(customId('action', businessId, String(revision), String(action.position)));
     return button;
   });
-  if (!actions.some((action) => action.action_type === 'shop') && hasShopItems) {
+  if (!actions.some((action) => action.action_type === 'shop')) {
     buttons.push(makeButton(
       'Shop',
       customId('do', businessId, 'shop', String(revision)),
@@ -228,6 +233,7 @@ function businessPublicPayload(db, businessId, {
   includeActions = true,
   variables = {},
   settingsOverride = null,
+  forumLogoCover = false,
 } = {}) {
   const guildId = variables.guild_id ?? config.SERVER_ID;
   const samplePreview = preview && !businessId;
@@ -249,10 +255,12 @@ function businessPublicPayload(db, businessId, {
   })));
   const renderedVariables = { ...businessData, ...variables };
   const container = new ContainerBuilder().setAccentColor(color);
-  const headerImage = business.logo_url;
+  const headerImage = forumLogoCover
+    ? business.logo_url
+    : (business.banner_url || settings.headerImageUrl);
   const headerGallery = headerImage
     ? new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(headerImage)
-      .setDescription(settings.headerImageAltText || `${business.name} logo`))
+      .setDescription(settings.headerImageAltText || `${business.name} header image`))
     : null;
   const title = safeText(interpolate(settings.title === undefined ? '{{business_name}}' : settings.title, renderedVariables), 240);
   if (headerGallery) container.addMediaGalleryComponents(headerGallery);
@@ -284,7 +292,12 @@ function businessPublicPayload(db, businessId, {
   const body = safeText(bodyParts.join('\n\n'));
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(body || businessDescription || 'Business information coming soon.'));
   container.addSeparatorComponents(separator());
-  const businessInformation = businessDetailsText(business, businessData, customFields);
+  const customFieldLines = customFields.map((field) =>
+    `**${field.label}:** ${renderedVariables[`business_custom_${field.field_key}`] ?? field.value}`,
+  ).join('\n');
+  const businessInformation = settings.businessInfoTemplate
+    ? safeText([interpolate(settings.businessInfoTemplate, renderedVariables), customFieldLines].filter(Boolean).join('\n'), 3500)
+    : businessDetailsText(business, businessData, customFields);
   addBusinessInfoSection(container, businessInformation, business.logo_url, business.name);
   if (includeVariableGuide) {
     container.addSeparatorComponents(separator());
@@ -523,7 +536,7 @@ function businessPurchaseAnnouncementPayload(db, purchaseId, { allowBuyerMention
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 🛍️ ${safeText(purchase.business_name, 80)} • Purchase`))
     .addSeparatorComponents(separator())
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-      `<@${purchase.buyer_id}> purchased **${safeText(purchase.item_name, 80)} × ${purchase.quantity}** for **${purchase.total.toLocaleString('en-US')}**.`,
+      `<@${purchase.buyer_id}> purchased **${safeText(purchase.item_name, 80)} × ${purchase.quantity}** for **${purchase.total.toLocaleString('en-US')}**.\n**Purchase ID:** \`${purchase.purchase_id}\``,
     ))
     .addSeparatorComponents(separator());
   addBusinessInfoSection(
@@ -590,11 +603,20 @@ function businessOpenPayload(db, business, sessionName, {
   container.addSeparatorComponents(separator());
   addBusinessInfoSection(
     container,
-    businessDetailsText(business, businessData,
-      sampleFields
-        ? sampleFields.map((field) => ({ ...field, label: field.field_key[0].toUpperCase() + field.field_key.slice(1) }))
-        : db.prepare('SELECT label, value FROM business_custom_fields WHERE business_id = ? ORDER BY position')
-          .all(business.business_id)),
+    settings.businessInfoTemplate
+      ? safeText([
+        interpolate(settings.businessInfoTemplate, variables),
+        (sampleFields
+          ? sampleFields
+          : db.prepare('SELECT label, value, field_key FROM business_custom_fields WHERE business_id = ? ORDER BY position')
+            .all(business.business_id)
+        ).map((field) => `**${field.label ?? field.field_key}:** ${field.value}`).join('\n'),
+      ].filter((text) => text).join('\n'), 3500)
+      : businessDetailsText(business, businessData,
+        sampleFields
+          ? sampleFields.map((field) => ({ ...field, label: field.field_key[0].toUpperCase() + field.field_key.slice(1) }))
+          : db.prepare('SELECT label, value FROM business_custom_fields WHERE business_id = ? ORDER BY position')
+            .all(business.business_id)),
     business.logo_url,
     business.name,
   );
@@ -897,6 +919,14 @@ function ownerModal(action, business, sessionId, db) {
       { id: 'message', label: 'Why are you a good fit? (optional)', paragraph: true, maxLength: 2000 },
     ]);
   }
+  if (action === 'application_questions') {
+    return formModal(prefix, 'Configure Job Application Questions', [
+      { id: 'question_1', label: 'Question 1', required: false, maxLength: 200 },
+      { id: 'question_2', label: 'Question 2', required: false, maxLength: 200 },
+      { id: 'question_3', label: 'Question 3', required: false, maxLength: 200 },
+      { id: 'question_4', label: 'Question 4', required: false, maxLength: 200 },
+    ]);
+  }
   return null;
 }
 
@@ -1029,7 +1059,7 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
       return { ok: false, error: 'Set a Business Listing Forum with `/staffconfig channel` before publishing business listings.' };
     }
     const payload = {
-      ...businessPublicPayload(db, businessId, { variables: { guild_id: guildId } }),
+      ...businessPublicPayload(db, businessId, { variables: { guild_id: guildId }, forumLogoCover: true }),
       allowedMentions: { parse: [] },
     };
     const oldThreadId = business.public_thread_id;
@@ -1077,6 +1107,7 @@ async function publishBusinessPanel(client, db, businessId, guildId) {
       name: business.name.slice(0, 100),
       message: payload,
       reason: `Publish business listing ${business.business_id}`,
+      applied_tags: [],
     });
     db.prepare(`
       UPDATE businesses SET public_channel_id = ?, public_thread_id = ?, public_message_id = NULL, updated_at = ?
@@ -1580,6 +1611,7 @@ function jobsPayload(db, business, sessionId) {
     : 'No job openings have been created yet.';
   const components = [new ActionRowBuilder().addComponents(
     makeButton('Create Job', customId('manage', business.business_id, sessionId, 'create_job'), ButtonStyle.Success, '➕'),
+    makeButton('Application Questions', customId('manage', business.business_id, sessionId, 'application_questions'), ButtonStyle.Secondary, '❓'),
   )];
   if (jobs.length) {
     components.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
@@ -2344,7 +2376,7 @@ async function handleOwnerButton(interaction, ctx, businessId, sessionId, action
       : result.error;
     return interaction.editReply(ownerShopPayload(ctx.db, business, sessionId, notice));
   }
-  if (['edit_profile', 'edit_images', 'fund', 'create_job', 'create_item'].includes(action)) {
+  if (['edit_profile', 'edit_images', 'fund', 'create_job', 'create_item', 'application_questions'].includes(action)) {
     return interaction.showModal(ownerModal(action, business, sessionId, ctx.db));
   }
   if (action === 'bankruptcy') return interaction.showModal(ownerModal(action, business, sessionId, ctx.db));
@@ -2581,9 +2613,19 @@ async function handleBusinessSelect(interaction, ctx) {
     const business = getBusiness(ctx.db, applyMatch[1], interaction.guildId);
     const job = listBusinessJobs(ctx.db, applyMatch[1], { activeOnly: true }).find((item) => item.job_id === jobId);
     if (!business || !job) return interaction.reply({ content: 'That job is no longer accepting applications.', ephemeral: true });
-    return interaction.showModal(formModal(customId('modal', 'apply', business.business_id, job.job_id), `Apply: ${job.title}`, [
-      { id: 'message', label: 'Why are you a good fit? (optional)', paragraph: true, maxLength: 2000 },
-    ]));
+    let questions = [];
+    try { questions = JSON.parse(job.application_questions || '[]'); } catch { questions = []; }
+    questions = questions.filter((question) => typeof question === 'string' && question.trim()).slice(0, 4);
+    const inputs = questions.length
+      ? questions.map((question, index) => ({
+        id: `answer_${index}`,
+        label: question.trim().slice(0, 45),
+        paragraph: true,
+        required: true,
+        maxLength: 1000,
+      }))
+      : [{ id: 'message', label: 'Why are you a good fit? (optional)', paragraph: true, required: false, maxLength: 2000 }];
+    return interaction.showModal(formModal(customId('modal', 'apply', business.business_id, job.job_id), `Apply: ${job.title}`, inputs));
   }
   const rateMatch = interaction.customId.match(/^gv:business:rate_select:([a-f0-9]{32})$/);
   if (rateMatch) {
@@ -2858,9 +2900,16 @@ async function handleBusinessModal(interaction, ctx) {
   if (action === 'apply') {
     const businessId = parts[4];
     const jobId = parts[5];
+    const job = ctx.db.prepare('SELECT application_questions FROM business_jobs WHERE job_id = ?').get(jobId);
+    let questions = [];
+    try { questions = JSON.parse(job?.application_questions || '[]'); } catch { questions = []; }
+    questions = questions.filter((question) => typeof question === 'string' && question.trim()).slice(0, 4);
+    const message = questions.length
+      ? questions.map((question, index) => `**${question}:** ${interaction.fields.getTextInputValue(`answer_${index}`)}`).join('\n')
+      : interaction.fields.getTextInputValue('message');
     const result = applyForBusinessJob(ctx.db, {
       businessId, guildId: interaction.guildId, jobId, applicantId: interaction.user.id,
-      message: interaction.fields.getTextInputValue('message'),
+      message,
     });
     return interaction.reply({
       content: result.ok ? 'Your job application was sent to the business owner.' : result.error,
@@ -2922,6 +2971,18 @@ async function handleBusinessModal(interaction, ctx) {
       const listing = await tryRefreshBusinessListing(interaction.client, ctx.db, businessId, interaction.guildId);
       if (!listing.ok) notice += ` Listing update failed: ${listing.error}`;
     }
+  } else if (action === 'application_questions') {
+    const questions = [1, 2, 3, 4]
+      .map((number) => interaction.fields.getTextInputValue(`question_${number}`).trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    ctx.db.prepare(`
+      UPDATE business_jobs SET application_questions = ?, updated_at = ?
+      WHERE business_id = ?
+    `).run(JSON.stringify(questions), new Date().toISOString(), businessId);
+    notice = questions.length
+      ? `Application questions saved for ${questions.length} questions and applied to all jobs.`
+      : 'Application questions cleared for all jobs.';
   } else if (action === 'create_item') {
     const price = parsePositiveInteger(interaction.fields.getTextInputValue('price'));
     const stockText = interaction.fields.getTextInputValue('stock').trim();

@@ -1394,7 +1394,7 @@ test('business payroll falls back to owner bank, is idempotent, and rejects insu
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM economy_transactions WHERE type IN ('business_salary_paid', 'business_salary')").get().count, 2);
 });
 
-test('ratings are updatable per user and public panels render business variables and V2 media', (t) => {
+test('ratings allow one review per user and public panels render business variables and V2 media', (t) => {
   const db = createEnvironment(t);
   const business = createSampleBusiness(db);
   assert.equal(saveBusinessCustomFields(db, {
@@ -1405,9 +1405,11 @@ test('ratings are updatable per user and public panels render business variables
   assert.equal(rateBusiness(db, {
     businessId: business.business_id, guildId, userId: workerId, rating: 5,
   }).counts.ratingPercent, 100);
-  assert.equal(rateBusiness(db, {
+  const duplicate = rateBusiness(db, {
     businessId: business.business_id, guildId, userId: workerId, rating: 4,
-  }).counts.ratingPercent, 80);
+  });
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.error, /already rated/i);
 
   const current = db.prepare('SELECT * FROM businesses WHERE business_id = ?').get(business.business_id);
   const updated = updateBusinessProfile(db, {
@@ -1440,8 +1442,8 @@ test('ratings are updatable per user and public panels render business variables
   assert.equal(variables.business_banner_url, 'https://example.com/updated-banner.png');
   assert.equal(variables.business_logo_url, 'https://example.com/updated-logo.png');
   assert.equal(variables.business_shop_item_count, '0');
-  assert.equal(variables.business_rating_percent, '80');
-  assert.equal(variables.business_rating_stars, '⭐⭐⭐⭐☆ (4.0/5)');
+  assert.equal(variables.business_rating_percent, '100');
+  assert.equal(variables.business_rating_stars, '⭐⭐⭐⭐⭐ (5.0/5)');
   assert.equal(variables.business_rating_count, '1');
   assert.equal(variables.business_status, 'Closed');
   const settings = {
@@ -1489,8 +1491,8 @@ test('ratings are updatable per user and public panels render business variables
   const buttonIndex = components.findIndex((component) => component.type === 1);
   assert.equal(mediaIndices.length, 1);
   assert.equal(mediaIndices[0], 0);
-  assert.match(JSON.stringify(components[mediaIndices[0]]), /updated-logo\.png/);
-  assert.doesNotMatch(JSON.stringify(components[mediaIndices[0]]), /updated-banner\.png/);
+  assert.match(JSON.stringify(components[mediaIndices[0]]), /updated-banner\.png/);
+  assert.doesNotMatch(JSON.stringify(components[mediaIndices[0]]), /updated-logo\.png/);
   assert.equal(titleIndex, 1);
   assert.equal(components[titleIndex + 1].type, 14);
   assert.ok(bodyIndex > titleIndex);
@@ -1499,10 +1501,16 @@ test('ratings are updatable per user and public panels render business variables
   assert.match(JSON.stringify(components[businessInfoIndex]), /https:\/\/example\.com\/updated-logo\.png/);
   assert.match(JSON.stringify(components[businessInfoIndex]), /Updated Retail/);
   assert.match(JSON.stringify(components[businessInfoIndex]), /North Greenville/);
-  assert.match(JSON.stringify(components[businessInfoIndex]), /80%/);
-  assert.match(JSON.stringify(components[businessInfoIndex]), /Downtown Greenville/);
+  assert.match(JSON.stringify(components[businessInfoIndex]), /100%/);
+  assert.match(JSON.stringify(components[businessInfoIndex]), /Delivery Area|Downtown Greenville/);
   assert.ok(businessInfoIndex < buttonIndex);
   assert.equal(components[buttonIndex - 1].type, 14);
+  const forumListing = businessPublicPayload(db, business.business_id, {
+    variables: { guild_id: guildId },
+    settingsOverride: settings,
+    forumLogoCover: true,
+  });
+  assert.match(JSON.stringify(forumListing.components[0].toJSON()), /updated-logo\.png/);
   assert.match(serializedComponents, /North Greenville/);
   assert.match(serializedComponents, /Parking is available/);
   assert.match(serializedComponents, /Listing for Greenville Market Updated/);

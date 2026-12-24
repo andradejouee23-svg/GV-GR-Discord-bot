@@ -418,6 +418,11 @@ function getPanelEditorConfig(db, panelKey) {
     fields: row ? JSON.parse(row.fields_json ?? '[]') : [],
     fieldsReplace: Boolean(row?.fields_replace),
     buttonLabels: row ? JSON.parse(row.button_labels_json) : [],
+    businessInfoTemplate: row?.business_info_template || (
+      panelKey === 'business_listing' || panelKey === 'business_open'
+        ? 'Owner: {{business_owner}}\nIndustry: {{business_industry}}\nLocation: {{business_location}}\nStatus: {{business_status}}\nEmployees: {{business_employee_count}}\nOpen jobs: {{business_open_job_count}}\nRating: {{business_rating_stars}} ({{business_rating_percent}}%)'
+        : ''
+    ),
     headerChannelId: row?.header_channel_id ?? null,
     headerMessageId: row?.header_message_id ?? null,
   };
@@ -1359,18 +1364,21 @@ function editorPreview(draft, db) {
 function textModal(draft) {
   const data = draft.data;
   if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
-    const businessVariablesHint = draft.panel_key === 'business_listing'
-      ? '{{business_name}} {{business_industry}} {{business_location}} {{business_status}}'
-      : draft.panel_key === 'business_open'
-        ? '{{business_name}} {{business_location}} {{business_status}} {{business_session_name}}'
-        : '';
-    return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle(`Edit ${panelDefinitions[draft.panel_key].label}`)
-      .addComponents(
+    const rows = [
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Panel title (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(data.title)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Panel description').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(4000).setValue(data.description).setPlaceholder(businessVariablesHint)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Panel description').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(4000).setValue(data.description)),
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('footer').setLabel('Footer text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(2048).setValue(data.footerText)),
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('author').setLabel('Author text (blank removes it)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(256).setValue(data.authorText)),
-      );
+    ];
+    if (['business_listing', 'business_open'].includes(draft.panel_key)) {
+      rows.push(new ActionRowBuilder().addComponents(new TextInputBuilder()
+        .setCustomId('business_info').setLabel('Business information fields')
+        .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(4000)
+        .setValue(data.businessInfoTemplate)
+        .setPlaceholder('Owner: {{business_owner}} | Variables: name, industry, location, status, employees, jobs, rating')));
+    }
+    return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle(`Edit ${panelDefinitions[draft.panel_key].label}`)
+      .addComponents(...rows);
   }
   if (draft.panel_key === 'welcome') {
     return new ModalBuilder().setCustomId(`gv:panel_editor:modal:text:${draft.draft_id}`).setTitle('Edit Welcome Panel Text')
@@ -1851,8 +1859,8 @@ function persistPanelEditorConfig(db, draft, actorId) {
   db.prepare(`
     INSERT INTO panel_editor_configs (panel_key, title, description, footer_text, author_text, color_hex,
       header_image_url, header_image_alt_text, header_image_position, image_divider_enabled, title_divider_enabled, button_divider_enabled, button_position,
-      fields_json, fields_replace, button_labels_json, updated_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      fields_json, fields_replace, button_labels_json, business_info_template, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(panel_key) DO UPDATE SET title = excluded.title, description = excluded.description,
       footer_text = excluded.footer_text, author_text = excluded.author_text, color_hex = excluded.color_hex,
       header_image_url = excluded.header_image_url, header_image_alt_text = excluded.header_image_alt_text,
@@ -1861,12 +1869,13 @@ function persistPanelEditorConfig(db, draft, actorId) {
       button_divider_enabled = excluded.button_divider_enabled, button_position = excluded.button_position,
       fields_json = excluded.fields_json, fields_replace = excluded.fields_replace,
       button_labels_json = excluded.button_labels_json,
+      business_info_template = excluded.business_info_template,
       updated_by = excluded.updated_by, updated_at = excluded.updated_at
   `).run(draft.panel_key, data.title, data.description, data.footerText, data.authorText, data.colorHex,
     data.headerImageUrl, data.headerImageAltText ?? '', data.headerImagePosition === 'bottom' ? 'bottom' : 'top',
     Number(Boolean(data.imageDividerEnabled)), Number(Boolean(data.titleDividerEnabled)), Number(Boolean(data.buttonDividerEnabled)),
     data.buttonPosition ?? 'auto', JSON.stringify(data.fields ?? []), data.fieldsReplace ? 1 : 0,
-    JSON.stringify(data.buttonLabels), actorId, now);
+    JSON.stringify(data.buttonLabels ?? []), data.businessInfoTemplate ?? '', actorId, now);
   return now;
 }
 
@@ -3011,12 +3020,15 @@ async function handlePanelEditorModal(interaction, ctx) {
         authorText: interaction.fields.getTextInputValue('author').trim(),
         buttonLabels: [],
       });
-    } else if (draft.panel_key === 'business_hub' || draft.panel_key === 'business_listing') {
+    } else if (['business_hub', 'business_listing', 'business_open'].includes(draft.panel_key)) {
       Object.assign(data, {
         title,
         description,
         footerText: interaction.fields.getTextInputValue('footer').trim(),
         authorText: interaction.fields.getTextInputValue('author').trim(),
+        businessInfoTemplate: ['business_listing', 'business_open'].includes(draft.panel_key)
+          ? interaction.fields.getTextInputValue('business_info').trim()
+          : data.businessInfoTemplate,
       });
     } else {
       const buttonText = interaction.fields.getTextInputValue('buttons').trim();

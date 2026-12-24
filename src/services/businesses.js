@@ -1129,11 +1129,13 @@ function rateBusiness(db, { businessId, guildId, userId, rating }, now = new Dat
   if (!Number.isSafeInteger(rating) || rating < 1 || rating > 5) return { ok: false, error: 'Choose a rating from 1 to 5 stars.' };
   const business = getBusiness(db, businessId, guildId);
   if (!business) return { ok: false, error: 'That business is no longer available.' };
+  if (db.prepare('SELECT 1 FROM business_ratings WHERE business_id = ? AND user_id = ?').get(businessId, userId)) {
+    return { ok: false, error: 'You have already rated this business. Multiple ratings are not allowed.' };
+  }
   db.transaction(() => {
     db.prepare(`
       INSERT INTO business_ratings (business_id, user_id, rating, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(business_id, user_id) DO UPDATE SET rating = excluded.rating, updated_at = excluded.updated_at
     `).run(businessId, userId, rating, now, now);
     insertBusinessAudit(db, businessId, userId, 'rating_submitted', { rating }, now);
   })();

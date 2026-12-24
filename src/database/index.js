@@ -747,6 +747,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       button_position TEXT NOT NULL DEFAULT 'auto' CHECK(button_position IN ('auto', 'inside', 'outside')),
       fields_json TEXT NOT NULL DEFAULT '[]',
       button_labels_json TEXT NOT NULL DEFAULT '[]',
+      business_info_template TEXT NOT NULL DEFAULT '',
       header_channel_id TEXT,
       header_message_id TEXT,
       updated_by TEXT NOT NULL,
@@ -922,6 +923,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
       salary INTEGER NOT NULL DEFAULT 0 CHECK(salary >= 0 AND salary <= 50000000000),
       slots INTEGER NOT NULL DEFAULT 1 CHECK(slots BETWEEN 1 AND 100),
       role_id TEXT NOT NULL DEFAULT '',
+      application_questions TEXT NOT NULL DEFAULT '[]',
       active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -1811,6 +1813,9 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
   if (!businessJobColumns.has('role_id')) {
     db.exec("ALTER TABLE business_jobs ADD COLUMN role_id TEXT NOT NULL DEFAULT ''");
   }
+  if (!businessJobColumns.has('application_questions')) {
+    db.exec("ALTER TABLE business_jobs ADD COLUMN application_questions TEXT NOT NULL DEFAULT '[]'");
+  }
   if (!panelEditorColumns.has('fields_json')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN fields_json TEXT NOT NULL DEFAULT '[]'");
   if (!panelEditorColumns.has('fields_replace')) db.exec('ALTER TABLE panel_editor_configs ADD COLUMN fields_replace INTEGER NOT NULL DEFAULT 0');
   if (!panelEditorColumns.has('header_image_alt_text')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN header_image_alt_text TEXT NOT NULL DEFAULT ''");
@@ -1824,6 +1829,7 @@ function createDatabase(databasePath = config.DATABASE_PATH) {
     db.exec('ALTER TABLE panel_editor_configs ADD COLUMN button_divider_enabled INTEGER CHECK(button_divider_enabled IN (0, 1))');
   }
   if (!panelEditorColumns.has('button_position')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN button_position TEXT NOT NULL DEFAULT 'auto'");
+  if (!panelEditorColumns.has('business_info_template')) db.exec("ALTER TABLE panel_editor_configs ADD COLUMN business_info_template TEXT NOT NULL DEFAULT ''");
   if (!customPanelColumns.has('button_position')) {
     db.exec("ALTER TABLE custom_panels ADD COLUMN button_position TEXT NOT NULL DEFAULT 'outside' CHECK(button_position IN ('inside', 'outside'))");
   }
