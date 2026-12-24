@@ -765,6 +765,43 @@ function officerReplyModal(ticketId, playerId) {
       .setRequired(true).setMaxLength(1000).setPlaceholder('Write your response to the player.')));
 }
 
+function plainTicketIdentity(value, fallback) {
+  const text = String(value || fallback || '').replace(/[\r\n]/g, ' ').replace(/[@<>{}[\]`*_~|]/g, '').trim();
+  return text || String(fallback || '').trim();
+}
+
+async function resolveTicketPlayer(client, ticket) {
+  let user = null;
+  try {
+    user = await client.users.fetch(ticket.user_id);
+  } catch {
+    user = null;
+  }
+  const username = plainTicketIdentity(user?.username, ticket.user_id);
+  let displayName = plainTicketIdentity(user?.globalName ?? user?.displayName ?? username, username);
+  try {
+    if (client.guilds?.fetch) {
+      const guild = await client.guilds.fetch(ticket.guild_id);
+      if (guild?.members?.fetch) {
+        const member = await guild.members.fetch(ticket.user_id);
+        displayName = plainTicketIdentity(member?.displayName ?? member?.user?.globalName ?? member?.user?.username, username);
+      }
+    }
+  } catch {
+    // A guild/member lookup failure should not prevent the DM identity fallback.
+  }
+  return { displayName, username };
+}
+
+function ticketServerUrl(ticket) {
+  const guildId = ticket.guild_id || config.SERVER_ID;
+  if (!guildId) return null;
+  if (ticket.public_channel_id) {
+    return `https://discord.com/channels/${guildId}/${ticket.public_channel_id}${ticket.public_message_id ? `/${ticket.public_message_id}` : ''}`;
+  }
+  return `https://discord.com/channels/${guildId}`;
+}
+
 async function handleTicketModal(interaction, ctx) {
     const contactMatch = interaction.customId.match(/^gv:ticket:contact_submit:(\d+)$/);
     const officerReplyMatch = interaction.customId.match(/^gv:ticket:officer_reply_submit:(\d+):(\d+)$/);
@@ -814,16 +851,18 @@ async function handleTicketModal(interaction, ctx) {
   }
   try {
     const officer = await interaction.client.users.fetch(ticket.issuer_id);
+    const player = await resolveTicketPlayer(interaction.client, ticket);
+    const serverUrl = ticketServerUrl(ticket);
+    const goToServerButton = serverUrl
+      ? new ButtonBuilder().setLabel('Go to Server').setStyle(ButtonStyle.Link).setURL(serverUrl)
+      : null;
     await officer.send({
       embeds: [makeEmbed(config.EMBED_COLORS.info, `✉️ Citation Question • Ticket #${ticketId}`,
-        `**From:** <@${ticket.user_id}>\n**Fine:** ${formatFine(ticket.fine_amount)}\n**Reason:** ${ticket.reason}\n\n**Message:**\n${message}`)],
+        `**Player:** ${player.displayName}\n**Username:** ${player.username}\n**Player ID:** ${ticket.user_id}\n**Fine:** ${formatFine(ticket.fine_amount)}\n**Citation reason:** ${ticket.reason}\n\n**Message:**\n${message}`)],
       allowedMentions: { parse: [] },
-      components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId(`gv:ticket:officer_reply:${ticketId}:${ticket.user_id}`)
-          .setLabel('Reply to Player')
-          .setStyle(ButtonStyle.Primary),
-      )],
+      components: goToServerButton
+        ? [new ActionRowBuilder().addComponents(goToServerButton)]
+        : [],
     });
   } catch (error) {
     console.error(`Could not forward contact request for citation #${ticketId}:`, error.message);

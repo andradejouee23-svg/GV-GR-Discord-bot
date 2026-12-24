@@ -137,7 +137,14 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   const client = {
     user: { id: 'bot-user' },
     channels: { fetch: async () => channel },
-    users: { fetch: async (id) => ({ id, send: async (payload) => dms.push({ id, payload }) }) },
+    users: {
+      fetch: async (id) => ({
+        id,
+        username: id === playerId ? 'PlayerUser' : 'OfficerUser',
+        globalName: id === playerId ? 'Player Display' : null,
+        send: async (payload) => dms.push({ id, payload }),
+      }),
+    },
   };
   const guild = { id: config.SERVER_ID, ownerId: 'server-owner', members: { me: {} } };
   let issuedReply;
@@ -226,7 +233,13 @@ test('police role can issue and void tickets; Economy Panel ticket payments stay
   assert.match(contactSent.content, /sent privately/);
   assert.equal(dms.at(-1).id, officerId);
   assert.match(JSON.stringify(dms.at(-1).payload), /question about this citation/);
-  assert.match(JSON.stringify(dms.at(-1).payload), /gv:ticket:officer_reply:\d+:\d+/);
+  assert.match(JSON.stringify(dms.at(-1).payload), /Go to Server/);
+  assert.match(JSON.stringify(dms.at(-1).payload), /discord\.com\/channels\//);
+  assert.match(JSON.stringify(dms.at(-1).payload), /Citation reason:/);
+  assert.match(JSON.stringify(dms.at(-1).payload), /Player ID:/);
+  assert.match(JSON.stringify(dms.at(-1).payload), /question about this citation/);
+  assert.match(JSON.stringify(dms.at(-1).payload), /Player Display/);
+  assert.match(JSON.stringify(dms.at(-1).payload), /PlayerUser/);
 
   let alreadyDeferredSent;
   let deferredAgain = false;
